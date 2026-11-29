@@ -1,0 +1,206 @@
+import { eq } from 'drizzle-orm';
+import { sendNotification } from 'web-push';
+import { getDb, pushSubscriptions, type Database } from '@/db';
+
+export interface PushSubscriptionInput {
+  endpoint: string;
+  keys: {
+    p256dh: string;
+    auth: string;
+  };
+}
+
+export interface PushPayload {
+  title: string;
+  body: string;
+  tag?: string;
+  url?: string;
+}
+
+export interface VapidConfig {
+  subject: string;
+  publicKey: string;
+  privateKey: string;
+}
+
+export interface WebPushClientLike {
+  sendNotification: typeof sendNotification;
+}
+
+/** Error thrown when Web Push subscription payloads fail validation. */
+export class PushValidationError extends Error {
+  readonly status = 400;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'PushValidationError';
+  }
+}
+
+/** Reads VAPID configuration from env lazily; returns null when Web Push is unconfigured. */
+export function getVapidConfig(): VapidConfig | null {
+  const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY?.trim();
+  const privateKey = process.env.VAPID_PRIVATE_KEY?.trim();
+  if (!publicKey || !privateKey) {
+    return null;
+  }
+  const subject = process.env.VAPID_SUBJECT?.trim() || 'mailto:admin@example.com';
+  return { subject, publicKey, privateKey };
+}
+
+/** Validates a browser PushSubscription JSON payload and returns normalized fields. */
+export function validatePushSubscriptionInput(raw: unknown): PushSubscriptionInput {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new PushValidationError('Subscription payload must be a JSON object');
+  }
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.endpoint !== 'string' || obj.endpoint.trim().length === 0) {
+    throw new PushValidationError('endpoint is required');
+  }
+  const endpoint = obj.endpoint.trim();
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(endpoint);
+  } catch {
+    throw new PushValidationError('endpoint must be a valid URL');
+  }
+  if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+    throw new PushValidationError('endpoint must use http or https protocol');
+  }
+
+  const keys = obj.keys as Record<string, unknown> | undefined;
+  if (!keys || typeof keys !== 'object' || Array.isArray(keys)) {
+    throw new PushValidationError('keys object with p256dh and auth is required');
+  }
+  if (typeof keys.p256dh !== 'string' || keys.p256dh.trim().length === 0) {
+    throw new PushValidationError('keys.p256dh is required');
+  }
+  if (typeof keys.auth !== 'string' || keys.auth.trim().length === 0) {
+    throw new PushValidationError('keys.auth is required');
+  }
+
+  return {
+    endpoint,
+    keys: {
+      p256dh: keys.p256dh.trim(),
+      auth: keys.auth.trim(),
+    },
+  };
+}
+
+/** Upserts a browser Web Push subscription keyed by endpoint. */
+export async function savePushSubscription(
+  rawInput: unknown,
+  options: { db?: Database } = {}
+): Promise<{ id: string; endpoint: string }> {
+  const input = validatePushSubscriptionInput(rawInput);
+  const db = options.db ?? getDb();
+
+  const [saved] = await db
+    .insert(pushSubscriptions)
+    .values({
+      endpoint: input.endpoint,
+      p256dh: input.keys.p256dh,
+      auth: input.keys.auth,
+    })
+    .onConflictDoUpdate({
+      target: pushSubscriptions.endpoint,
+      set: {
+        p256dh: input.keys.p256dh,
+        auth: input.keys.auth,
+      },
+    })
+    .returning({
+      id: pushSubscriptions.id,
+      endpoint: pushSubscriptions.endpoint,
+    });
+
+  if (!saved) {
+    throw new Error('Failed to save push subscription');
+  }
+
+  return saved;
+}
+
+/** Removes a stored Web Push subscription by endpoint, returning true if deleted. */
+export async function removePushSubscription(
+  endpoint: string,
+  options: { db?: Database } = {}
+): Promise<boolean> {
+  if (typeof endpoint !== 'string' || endpoint.trim().length === 0) {
+    throw new PushValidationError('endpoint is required');
+  }
+
+  const db = options.db ?? getDb();
+  const deleted = await db
+    .delete(pushSubscriptions)
+    .where(eq(pushSubscriptions.endpoint, endpoint.trim()))
+    .returning({ id: pushSubscriptions.id });
+
+  return deleted.length > 0;
+}
+
+/**
+ * Broadcasts a Web Push payload to all subscribed browsers using VAPID credentials,
+ * cleaning up expired (404/410) subscriptions automatically without throwing.
+ */
+export async function sendWebPushToAll(
+  payload: PushPayload,
+  options: {
+    db?: Database;
+    webPushClient?: WebPushClientLike;
+    vapidConfig?: VapidConfig | null;
+  } = {}
+): Promise<{ sent: number; failed: number; removedExpired: number }> {
+  const vapid = options.vapidConfig !== undefined ? options.vapidConfig : getVapidConfig();
+  if (!vapid) {
+    return { sent: 0, failed: 0, removedExpired: 0 };
+  }
+
+  const db = options.db ?? getDb();
+  const rows = await db.select().from(pushSubscriptions);
+  if (rows.length === 0) {
+    return { sent: 0, failed: 0, removedExpired: 0 };
+  }
+
+  const client = options.webPushClient ?? { sendNotification };
+  const serialized = JSON.stringify(payload);
+  let sent = 0;
+  let failed = 0;
+  let removedExpired = 0;
+
+  await Promise.all(
+    rows.map(async (sub) => {
+      try {
+        await client.sendNotification(
+          {
+            endpoint: sub.endpoint,
+            keys: {
+              p256dh: sub.p256dh,
+              auth: sub.auth,
+            },
+          },
+          serialized,
+          { vapidDetails: vapid }
+        );
+        sent++;
+      } catch (error) {
+        failed++;
+        const statusCode =
+          error && typeof error === 'object' && 'statusCode' in error
+            ? (error as { statusCode?: unknown }).statusCode
+            : null;
+        if (statusCode === 404 || statusCode === 410) {
+          await db
+            .delete(pushSubscriptions)
+            .where(eq(pushSubscriptions.endpoint, sub.endpoint));
+          removedExpired++;
+        } else {
+          console.error('Web Push delivery failed:', error);
+        }
+      }
+    })
+  );
+
+  return { sent, failed, removedExpired };
+}

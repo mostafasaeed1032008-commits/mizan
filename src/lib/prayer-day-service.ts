@@ -20,7 +20,7 @@ interface CachedBlocksPayload {
   needsNapWarning: boolean;
   blocks: DailyBlock[];
   prayerBuffers: PrayerBuffer[];
-  settingsSignature?: string;
+  settingsSignature: string;
 }
 
 export interface PrayerDayResult extends ScheduleResult {
@@ -61,7 +61,8 @@ function parseCachedBlocksPayload(raw: unknown): CachedBlocksPayload | null {
     typeof obj.overnightSleepMin !== 'number' ||
     typeof obj.needsNapWarning !== 'boolean' ||
     !Array.isArray(obj.blocks) ||
-    !Array.isArray(obj.prayerBuffers)
+    !Array.isArray(obj.prayerBuffers) ||
+    typeof obj.settingsSignature !== 'string'
   ) {
     return null;
   }
@@ -70,8 +71,7 @@ function parseCachedBlocksPayload(raw: unknown): CachedBlocksPayload | null {
     needsNapWarning: obj.needsNapWarning,
     blocks: obj.blocks as DailyBlock[],
     prayerBuffers: obj.prayerBuffers as PrayerBuffer[],
-    settingsSignature:
-      typeof obj.settingsSignature === 'string' ? obj.settingsSignature : undefined,
+    settingsSignature: obj.settingsSignature,
   };
 }
 
@@ -99,6 +99,40 @@ function mapRowToResult(
     excuseReason: row.excuseReason,
     excusedAt: row.excusedAt ? row.excusedAt.toISOString() : null,
   };
+}
+
+async function resolveTomorrowFajrMin(
+  db: Database,
+  tomorrowKey: string,
+  prayerCfg: PrayerConfig,
+  settingsSignature: string,
+  forceRefresh: boolean,
+  fetchImpl?: typeof fetch
+): Promise<number> {
+  if (!forceRefresh) {
+    const [tomorrowRow] = await db
+      .select({
+        fajrMin: prayerDays.fajrMin,
+        blocksJson: prayerDays.blocksJson,
+      })
+      .from(prayerDays)
+      .where(eq(prayerDays.date, tomorrowKey))
+      .limit(1);
+
+    if (tomorrowRow) {
+      const tomorrowCached = parseCachedBlocksPayload(tomorrowRow.blocksJson);
+      if (tomorrowCached && tomorrowCached.settingsSignature === settingsSignature) {
+        return tomorrowRow.fajrMin;
+      }
+    }
+  }
+
+  const tomorrowPrayers = await resolveDailyPrayerTimes(
+    tomorrowKey,
+    prayerCfg,
+    fetchImpl
+  );
+  return tomorrowPrayers.fajr;
 }
 
 /**
@@ -147,51 +181,22 @@ export async function ensurePrayerDay(
 
   if (existing && !options.forceRefresh) {
     const cached = parseCachedBlocksPayload(existing.blocksJson);
-    if (
-      cached &&
-      (cached.settingsSignature === undefined ||
-        cached.settingsSignature === settingsSignature)
-    ) {
+    if (cached && cached.settingsSignature === settingsSignature) {
       return mapRowToResult(existing, cached);
     }
   }
 
-  const todayPrayers = await resolveDailyPrayerTimes(
-    dateKey,
-    prayerCfg,
-    options.fetchImpl
-  );
-
-  let tomorrowFajrMin: number | null = null;
-  if (!options.forceRefresh) {
-    const [tomorrowRow] = await db
-      .select({
-        fajrMin: prayerDays.fajrMin,
-        blocksJson: prayerDays.blocksJson,
-      })
-      .from(prayerDays)
-      .where(eq(prayerDays.date, tomorrowKey))
-      .limit(1);
-
-    if (tomorrowRow) {
-      const tomorrowCached = parseCachedBlocksPayload(tomorrowRow.blocksJson);
-      if (
-        tomorrowCached?.settingsSignature === undefined ||
-        tomorrowCached.settingsSignature === settingsSignature
-      ) {
-        tomorrowFajrMin = tomorrowRow.fajrMin;
-      }
-    }
-  }
-
-  if (tomorrowFajrMin === null) {
-    const tomorrowPrayers = await resolveDailyPrayerTimes(
+  const [todayPrayers, tomorrowFajrMin] = await Promise.all([
+    resolveDailyPrayerTimes(dateKey, prayerCfg, options.fetchImpl),
+    resolveTomorrowFajrMin(
+      db,
       tomorrowKey,
       prayerCfg,
+      settingsSignature,
+      Boolean(options.forceRefresh),
       options.fetchImpl
-    );
-    tomorrowFajrMin = tomorrowPrayers.fajr;
-  }
+    ),
+  ]);
 
   const schedule = computeFiveBlocks(todayPrayers, tomorrowFajrMin, scheduleCfg);
   const blocksPayload: CachedBlocksPayload = {

@@ -27,9 +27,6 @@ function createInMemoryPrayerDayDb(initialRows: PrayerDayRow[] = []) {
     pairTokenFriend: null,
   };
 
-  let lastTable: unknown = null;
-  let lastWhereDate: string | null = null;
-
   const extractDateParam = (whereClause: unknown): string | null => {
     const visited = new Set<unknown>();
     const stack: unknown[] = [whereClause];
@@ -51,26 +48,23 @@ function createInMemoryPrayerDayDb(initialRows: PrayerDayRow[] = []) {
     settingsRow,
     rows,
     select: () => ({
-      from: (table: unknown) => {
-        lastTable = table;
-        return {
-          where: (clause: unknown) => {
-            lastWhereDate = extractDateParam(clause);
-            return {
-              limit: async () => {
-                if (lastTable === appSettings) {
-                  return [settingsRow];
-                }
-                if (lastTable === prayerDays && lastWhereDate) {
-                  const found = rows.get(lastWhereDate);
-                  return found ? [found] : [];
-                }
-                return [];
-              },
-            };
-          },
-        };
-      },
+      from: (table: unknown) => ({
+        where: (clause: unknown) => {
+          const whereDate = extractDateParam(clause);
+          return {
+            limit: async () => {
+              if (table === appSettings) {
+                return [settingsRow];
+              }
+              if (table === prayerDays && whereDate) {
+                const found = rows.get(whereDate);
+                return found ? [found] : [];
+              }
+              return [];
+            },
+          };
+        },
+      }),
     }),
     insert: (table: unknown) => ({
       values: (vals: unknown) => ({
@@ -175,5 +169,111 @@ describe('ensurePrayerDay DB cache service', () => {
     expect(refreshed.isExcused).toBe(true);
     expect(refreshed.excuseReason).toBe('ظرف عائلي');
     expect(refreshed.excusedAt).toBe('2026-11-29T08:00:00.000Z');
+  });
+
+  it('rejects corrupt blocksJson or missing settingsSignature on today and tomorrow rows', async () => {
+    const baseRow = (date: string, fajrMin: number, blocksJson: unknown): PrayerDayRow => ({
+      date,
+      fajrMin,
+      sunriseMin: 390,
+      dhuhrMin: 710,
+      asrMin: 880,
+      maghribMin: 1018,
+      ishaMin: 1099,
+      wakeMin: fajrMin - 20,
+      sleepMin: 1275,
+      blocksJson,
+      isExcused: false,
+      excuseReason: null,
+      excusedAt: null,
+      updatedAt: new Date('2026-11-29T00:00:00Z'),
+    });
+
+    const db = createInMemoryPrayerDayDb([
+      // Today has valid shape EXCEPT missing settingsSignature
+      baseRow('2026-11-29', 999, {
+        overnightSleepMin: 450,
+        needsNapWarning: false,
+        blocks: [],
+        prayerBuffers: [],
+      }),
+      // Tomorrow has corrupt blocksJson and stale fajrMin (should NOT be reused!)
+      baseRow('2026-11-30', 400, { corrupt: true }),
+    ]);
+
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({
+        data: {
+          timings: {
+            Fajr: '05:05',
+            Sunrise: '06:30',
+            Dhuhr: '11:50',
+            Asr: '14:40',
+            Maghrib: '16:58',
+            Isha: '18:19',
+          },
+        },
+      }),
+    }));
+
+    const res = await ensurePrayerDay('2026-11-29', {
+      db,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2); // re-fetched both today and tomorrow
+    expect(res.prayers.fajr).toBe(305);
+    expect(res.sleepMin).toBe(1275); // uses fresh tomorrow Fajr 305, NOT stale 400
+  });
+
+  it('resolves today and tomorrow prayer times concurrently via Promise.all', async () => {
+    const db = createInMemoryPrayerDayDb();
+    let inFlight = 0;
+    let peakInFlight = 0;
+    const pendingResolvers: Array<() => void> = [];
+
+    const makeResponse = () => ({
+      ok: true,
+      json: async () => ({
+        data: {
+          timings: {
+            Fajr: '05:05',
+            Sunrise: '06:30',
+            Dhuhr: '11:50',
+            Asr: '14:40',
+            Maghrib: '16:58',
+            Isha: '18:19',
+          },
+        },
+      }),
+    });
+
+    const deferredFetch = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          inFlight += 1;
+          peakInFlight = Math.max(peakInFlight, inFlight);
+          pendingResolvers.push(() => {
+            inFlight -= 1;
+            resolve(makeResponse() as unknown as Response);
+          });
+          // Only unblock once BOTH today and tomorrow fetches are in-flight concurrently
+          if (pendingResolvers.length === 2) {
+            while (pendingResolvers.length > 0) {
+              pendingResolvers.shift()!();
+            }
+          }
+        })
+    );
+
+    const res = await ensurePrayerDay('2026-11-29', {
+      db,
+      fetchImpl: deferredFetch as unknown as typeof fetch,
+    });
+
+    expect(deferredFetch).toHaveBeenCalledTimes(2);
+    expect(peakInFlight).toBe(2);
+    expect(res.wakeMin).toBe(285);
   });
 });

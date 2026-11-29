@@ -1,0 +1,798 @@
+import { expect, test, type Page } from '@playwright/test';
+
+const PRESERVED_DUA_TEXT =
+  '«اللهم بارك لي في وقتي، وأعنّي على ذكرك وشكرك وحسن عبادتك، ووفّقني لما تحب وترضى، وانفعني بما علّمتني وعلّمني ما ينفعني، وارزقني الإخلاص والقبول، واجعل علمي نافعًا وعملي صالحًا»';
+
+function getCairoDateKey(date: Date = new Date()): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Cairo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date);
+  const map: Record<string, string> = {};
+  for (const p of parts) {
+    if (p.type !== 'literal') map[p.type] = p.value;
+  }
+  return `${map.year}-${map.month}-${map.day}`;
+}
+
+function addDays(dateKey: string, delta: number): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + delta));
+  return dt.toISOString().slice(0, 10);
+}
+
+function formatSecondsHHMM(seconds: number): string {
+  const mins = Math.max(0, Math.floor(seconds / 60));
+  return `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`;
+}
+
+interface MockStateOptions {
+  isLocked?: boolean;
+  needsNapWarning?: boolean;
+  isBlock4Protected?: boolean;
+}
+
+async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) {
+  const todayKey = getCairoDateKey();
+  const tomorrowKey = addDays(todayKey, 1);
+
+  const subjects = [
+    { id: '11111111-1111-4111-8111-111111111111', key: 'chemistry', name: 'كيمياء', color: '#10b981', sortOrder: 1, isArchived: false },
+    { id: '22222222-2222-4222-8222-222222222222', key: 'physics', name: 'فيزياء', color: '#3b82f6', sortOrder: 2, isArchived: false },
+    { id: '33333333-3333-4333-8333-333333333333', key: 'biology', name: 'أحياء', color: '#8b5cf6', sortOrder: 3, isArchived: false },
+  ];
+
+  let settings = {
+    id: 1,
+    cityName: 'المحمودية، البحيرة، مصر',
+    lat: 31.1839,
+    lng: 30.5242,
+    prayerMethod: 5,
+    globalOffsetMin: 0,
+    prayerOffsetsJson: { Fajr: 0, Sunrise: 0, Dhuhr: 0, Asr: 0, Maghrib: 0, Isha: 0 },
+    wakeOffsetMin: 20,
+    sleepTargetMin: 450,
+    morningGraceMin: 50,
+    dailyXpTargetMin: 360,
+    reportMode: 'before_sleep' as 'before_sleep' | 'fixed',
+    reportFixedTime: '21:00',
+    theme: 'dark' as 'dark' | 'light',
+    userTelegramChatId: null as string | null,
+    friendTelegramChatId: null as string | null,
+    pairTokenUser: 'usr-token-123',
+    pairTokenFriend: 'frd-token-456',
+  };
+
+  let isExcused = false;
+  let excuseReason: string | null = null;
+  let excusedAt: string | null = null;
+  const isLocked = Boolean(opts.isLocked);
+
+  interface MockCalendarBlock {
+    id: string;
+    date: string | null;
+    recurrenceDays: number[] | null;
+    title: string;
+    kind: 'study_plan' | 'lesson' | 'other';
+    subjectId: string | null;
+    startMin: number;
+    endMin: number;
+    suppressesMonitoring: boolean;
+    notes: string | null;
+  }
+
+  let calendarBlocks: MockCalendarBlock[] = [
+    {
+      id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      date: todayKey,
+      recurrenceDays: null,
+      title: 'مراجعة الكيمياء العضوية',
+      kind: 'study_plan',
+      subjectId: subjects[0].id,
+      startMin: 540,
+      endMin: 660,
+      suppressesMonitoring: false,
+      notes: null,
+    },
+    {
+      id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      date: null,
+      recurrenceDays: [0, 1, 2, 3, 4, 5, 6],
+      title: 'درس الفيزياء الأسبوعي',
+      kind: 'lesson',
+      subjectId: subjects[1].id,
+      startMin: 960,
+      endMin: 1050,
+      suppressesMonitoring: true,
+      notes: null,
+    },
+  ];
+
+  interface SessionState {
+    id: string;
+    date: string;
+    subjectId: string | null;
+    subjectName: string | null;
+    subjectColor: string | null;
+    blockCode: 'block_1' | 'block_2' | 'block_3' | 'block_4' | 'block_5';
+    startedAt: string;
+    endedAt: string | null;
+    durationSeconds: number;
+    source: 'stopwatch' | 'manual';
+    manualReason: string | null;
+    notes: string | null;
+    lastHeartbeatAt: string;
+    isActive: boolean;
+  }
+
+  const sessions: SessionState[] = isLocked
+    ? [
+        {
+          id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+          date: todayKey,
+          subjectId: subjects[0].id,
+          subjectName: subjects[0].name,
+          subjectColor: subjects[0].color,
+          blockCode: 'block_1',
+          startedAt: new Date(Date.now() - 3600_000).toISOString(),
+          endedAt: new Date(Date.now() - 1800_000).toISOString(),
+          durationSeconds: 1800,
+          source: 'stopwatch',
+          manualReason: null,
+          notes: null,
+          lastHeartbeatAt: new Date(Date.now() - 1800_000).toISOString(),
+          isActive: false,
+        },
+      ]
+    : [];
+
+  let sessionSeq = 1;
+  let excuseRequestCount = 0;
+
+  const habits = [
+    {
+      id: 'h1111111-1111-4111-8111-111111111111',
+      key: 'prayer_fajr',
+      title: 'الفجر',
+      category: 'prayer' as const,
+      targetLabel: null,
+      tracksCount: false,
+      tracksMosque: true,
+      isActive: true,
+      sortOrder: 1,
+      completed: false,
+      countValue: 0,
+      inMosque: false,
+      completedAt: null as string | null,
+    },
+    {
+      id: 'h2222222-2222-4222-8222-222222222222',
+      key: 'adhkar_morning',
+      title: 'أذكار الصباح',
+      category: 'worship' as const,
+      targetLabel: null,
+      tracksCount: false,
+      tracksMosque: false,
+      isActive: true,
+      sortOrder: 7,
+      completed: false,
+      countValue: 0,
+      inMosque: false,
+      completedAt: null as string | null,
+    },
+    {
+      id: 'h3333333-3333-4333-8333-333333333333',
+      key: 'quran_daily',
+      title: 'ورد القرآن اليومي',
+      category: 'worship' as const,
+      targetLabel: 'صفحة واحدة يوميًا على الأقل',
+      tracksCount: true,
+      tracksMosque: false,
+      isActive: true,
+      sortOrder: 8,
+      completed: false,
+      countValue: 0,
+      inMosque: false,
+      completedAt: null as string | null,
+    },
+    {
+      id: 'h4444444-4444-4444-8444-444444444444',
+      key: 'dua_barakah',
+      title: 'دعاء البركة والتوفيق والنفع',
+      category: 'worship' as const,
+      targetLabel: PRESERVED_DUA_TEXT,
+      tracksCount: false,
+      tracksMosque: false,
+      isActive: true,
+      sortOrder: 9,
+      completed: false,
+      countValue: 0,
+      inMosque: false,
+      completedAt: null as string | null,
+    },
+    {
+      id: 'h5555555-5555-4555-8555-555555555555',
+      key: 'light_exercise',
+      title: 'الرياضة الخفيفة',
+      category: 'wellness' as const,
+      targetLabel: null,
+      tracksCount: false,
+      tracksMosque: false,
+      isActive: true,
+      sortOrder: 12,
+      completed: false,
+      countValue: 0,
+      inMosque: false,
+      completedAt: null as string | null,
+    },
+  ];
+
+  let tomorrowTasks: Array<{ id: string; forDate: string; position: number; title: string; completed: boolean }> = [];
+
+  function buildPrayerDay(dateKey: string) {
+    return {
+      date: dateKey,
+      prayers: { fajr: 285, sunrise: 375, dhuhr: 715, asr: 910, maghrib: 1085, isha: 1165 },
+      wakeMin: 265,
+      sleepMin: 1335,
+      overnightSleepMin: opts.needsNapWarning ? 390 : 450,
+      needsNapWarning: Boolean(opts.needsNapWarning),
+      blocks: [
+        { code: 'block_1', title: 'الاستيقاظ والعبادة والمذاكرة العميقة', startMin: 265, endMin: 700, priority: 'critical', accountability: 'strict' },
+        { code: 'block_2', title: 'الظهر والغداء والقيلولة والمراجعة', startMin: 715, endMin: 895, priority: 'normal', accountability: 'subblock_only' },
+        { code: 'block_3', title: 'العصر والمذاكرة والمساء', startMin: 910, endMin: 1165, priority: 'high', accountability: 'strict' },
+        { code: 'block_4', title: 'الأسرة والترفيه والراحة', startMin: 1170, endMin: 1320, priority: 'rest', accountability: 'none' },
+        { code: 'block_5', title: 'النوم والاستشفاء', startMin: 1335, endMin: 1705, priority: 'sleep', accountability: 'none' },
+      ],
+      prayerBuffers: [
+        { name: 'fajr', startMin: 285, endMin: 300 },
+        { name: 'dhuhr', startMin: 715, endMin: 730 },
+        { name: 'asr', startMin: 910, endMin: 925 },
+        { name: 'maghrib', startMin: 1085, endMin: 1100 },
+        { name: 'isha', startMin: 1165, endMin: 1180 },
+      ],
+      isExcused: dateKey === todayKey ? isExcused : false,
+      excuseReason: dateKey === todayKey ? excuseReason : null,
+      excusedAt: dateKey === todayKey ? excusedAt : null,
+    };
+  }
+
+  function computeXpSeconds() {
+    const nowMs = Date.now();
+    return sessions.reduce((acc, s) => {
+      const startMs = Date.parse(s.startedAt);
+      const endMs = s.endedAt ? Date.parse(s.endedAt) : nowMs;
+      return acc + Math.max(0, Math.floor((endMs - startMs) / 1000));
+    }, 0);
+  }
+
+  function buildStopwatchSnapshot() {
+    const nowMs = Date.now();
+    const mapped = sessions.map((s) => {
+      const startMs = Date.parse(s.startedAt);
+      const endMs = s.endedAt ? Date.parse(s.endedAt) : nowMs;
+      return {
+        ...s,
+        durationSeconds: Math.max(0, Math.floor((endMs - startMs) / 1000)),
+      };
+    });
+    const activeSession = mapped.find((s) => s.isActive) ?? null;
+    return {
+      dateKey: todayKey,
+      isLocked,
+      dailyXpTargetMin: settings.dailyXpTargetMin,
+      todayXpSeconds: computeXpSeconds(),
+      currentBlockCode: opts.isBlock4Protected ? 'block_4' : 'block_1',
+      isBlock4Protected: Boolean(opts.isBlock4Protected),
+      activeSession,
+      sessions: mapped,
+    };
+  }
+
+  await page.route(
+    /\/api\/(calendar|schedule|stopwatch|habits|tasks|day|reports|settings|subjects|push)(\/|$|\?)/,
+    async (route) => {
+      const req = route.request();
+      const url = new URL(req.url());
+      const pathname = url.pathname;
+      const method = req.method();
+
+      if (pathname === '/api/settings') {
+        if (method === 'PATCH') {
+          const patch = (req.postDataJSON() ?? {}) as Record<string, unknown>;
+          settings = { ...settings, ...patch };
+        }
+        return route.fulfill({ json: settings });
+      }
+
+      if (pathname === '/api/subjects') {
+        return route.fulfill({ json: { subjects } });
+      }
+
+      if (pathname === '/api/push/subscribe') {
+        return route.fulfill({
+          json: { configured: false, publicKey: null, subscriptionCount: 0 },
+        });
+      }
+
+      if (pathname === '/api/schedule/day') {
+        const d = url.searchParams.get('date') ?? todayKey;
+        return route.fulfill({ json: buildPrayerDay(d) });
+      }
+
+      if (pathname === '/api/calendar') {
+        if (method === 'GET') {
+          const start = url.searchParams.get('start') ?? todayKey;
+          const end = url.searchParams.get('end') ?? start;
+          const days = [];
+          let cur = start;
+          while (cur <= end && days.length < 14) {
+            const dow = new Date(`${cur}T12:00:00Z`).getUTCDay();
+            const dayBlocks = calendarBlocks.filter(
+              (b) => b.date === cur || (b.date === null && b.recurrenceDays?.includes(dow))
+            );
+            const daySessions =
+              cur === todayKey
+                ? sessions.map((s) => ({
+                    id: s.id,
+                    date: s.date,
+                    subjectId: s.subjectId,
+                    blockCode: s.blockCode,
+                    startedAt: s.startedAt,
+                    endedAt: s.endedAt,
+                    source: s.source,
+                    manualReason: s.manualReason,
+                    notes: s.notes,
+                    startMin: 540,
+                    endMin: 545,
+                    durationMin: Math.max(1, Math.round(s.durationSeconds / 60)),
+                    isActive: s.isActive,
+                  }))
+                : [];
+            days.push({
+              date: cur,
+              prayerDay: buildPrayerDay(cur),
+              blocks: dayBlocks,
+              sessions: daySessions,
+            });
+            cur = addDays(cur, 1);
+          }
+          return route.fulfill({
+            json: {
+              startDate: start,
+              endDate: end,
+              subjects,
+              calendarBlocks,
+              days,
+            },
+          });
+        }
+
+        if (method === 'POST') {
+          const body = (req.postDataJSON() ?? {}) as Record<string, unknown>;
+          const created = {
+            id: `dddddddd-dddd-4ddd-8ddd-${String(calendarBlocks.length + 1).padStart(12, '0')}`,
+            date: (body.date as string | null) ?? null,
+            recurrenceDays: (body.recurrenceDays as number[] | null) ?? null,
+            title: String(body.title ?? ''),
+            kind: (body.kind as 'study_plan' | 'lesson' | 'other') ?? 'study_plan',
+            subjectId: (body.subjectId as string | null) ?? null,
+            startMin: Number(body.startMin ?? 540),
+            endMin: Number(body.endMin ?? 600),
+            suppressesMonitoring: body.kind === 'lesson',
+            notes: (body.notes as string | null) ?? null,
+          };
+          calendarBlocks = [...calendarBlocks, created];
+          return route.fulfill({ status: 201, json: created });
+        }
+      }
+
+      if (pathname === '/api/stopwatch') {
+        return route.fulfill({ json: buildStopwatchSnapshot() });
+      }
+
+      if (pathname === '/api/stopwatch/start') {
+        if (isLocked) {
+          return route.fulfill({ status: 403, json: { error: 'Day is locked' } });
+        }
+        const body = (req.postDataJSON() ?? {}) as { subjectId?: string | null };
+        const existingOpen = sessions.find((s) => s.isActive);
+        if (!existingOpen) {
+          const subj = subjects.find((s) => s.id === body.subjectId) ?? null;
+          const nowIso = new Date().toISOString();
+          sessions.push({
+            id: `eeeeeeee-eeee-4eee-8eee-${String(sessionSeq++).padStart(12, '0')}`,
+            date: todayKey,
+            subjectId: subj?.id ?? null,
+            subjectName: subj?.name ?? null,
+            subjectColor: subj?.color ?? null,
+            blockCode: 'block_1',
+            startedAt: nowIso,
+            endedAt: null,
+            durationSeconds: 0,
+            source: 'stopwatch',
+            manualReason: null,
+            notes: null,
+            lastHeartbeatAt: nowIso,
+            isActive: true,
+          });
+        }
+        return route.fulfill({ json: buildStopwatchSnapshot() });
+      }
+
+      if (pathname === '/api/stopwatch/lap') {
+        if (isLocked) {
+          return route.fulfill({ status: 403, json: { error: 'Day is locked' } });
+        }
+        const body = (req.postDataJSON() ?? {}) as { subjectId?: string | null };
+        const open = sessions.find((s) => s.isActive);
+        if (open) {
+          const nowIso = new Date().toISOString();
+          open.endedAt = nowIso;
+          open.isActive = false;
+          open.durationSeconds = Math.max(1, Math.floor((Date.now() - Date.parse(open.startedAt)) / 1000));
+          const subj = subjects.find((s) => s.id === (body.subjectId ?? open.subjectId)) ?? null;
+          sessions.push({
+            id: `eeeeeeee-eeee-4eee-8eee-${String(sessionSeq++).padStart(12, '0')}`,
+            date: todayKey,
+            subjectId: subj?.id ?? null,
+            subjectName: subj?.name ?? null,
+            subjectColor: subj?.color ?? null,
+            blockCode: 'block_1',
+            startedAt: nowIso,
+            endedAt: null,
+            durationSeconds: 0,
+            source: 'stopwatch',
+            manualReason: null,
+            notes: null,
+            lastHeartbeatAt: nowIso,
+            isActive: true,
+          });
+        }
+        return route.fulfill({ json: buildStopwatchSnapshot() });
+      }
+
+      if (pathname === '/api/stopwatch/pause') {
+        if (isLocked) {
+          return route.fulfill({ status: 403, json: { error: 'Day is locked' } });
+        }
+        const open = sessions.find((s) => s.isActive);
+        if (open) {
+          const nowIso = new Date().toISOString();
+          open.endedAt = nowIso;
+          open.isActive = false;
+          open.durationSeconds = Math.max(1, Math.floor((Date.now() - Date.parse(open.startedAt)) / 1000));
+        }
+        return route.fulfill({ json: buildStopwatchSnapshot() });
+      }
+
+      if (pathname === '/api/stopwatch/heartbeat') {
+        return route.fulfill({ json: buildStopwatchSnapshot() });
+      }
+
+      if (pathname === '/api/stopwatch/manual') {
+        if (isLocked) {
+          return route.fulfill({ status: 403, json: { error: 'Day is locked' } });
+        }
+        const body = (req.postDataJSON() ?? {}) as {
+          subjectId?: string | null;
+          startMin?: number;
+          endMin?: number;
+          reason?: string;
+        };
+        if (!body.reason || body.reason.trim().length === 0) {
+          return route.fulfill({ status: 400, json: { error: 'Manual adjustment reason is required' } });
+        }
+        const durationSeconds = Math.max(60, ((body.endMin ?? 570) - (body.startMin ?? 540)) * 60);
+        const subj = subjects.find((s) => s.id === body.subjectId) ?? null;
+        const nowIso = new Date().toISOString();
+        sessions.push({
+          id: `eeeeeeee-eeee-4eee-8eee-${String(sessionSeq++).padStart(12, '0')}`,
+          date: todayKey,
+          subjectId: subj?.id ?? null,
+          subjectName: subj?.name ?? null,
+          subjectColor: subj?.color ?? null,
+          blockCode: 'block_1',
+          startedAt: new Date(Date.now() - durationSeconds * 1000).toISOString(),
+          endedAt: nowIso,
+          durationSeconds,
+          source: 'manual',
+          manualReason: body.reason.trim(),
+          notes: null,
+          lastHeartbeatAt: nowIso,
+          isActive: false,
+        });
+        return route.fulfill({ status: 201, json: buildStopwatchSnapshot() });
+      }
+
+      if (pathname === '/api/day/excuse') {
+        excuseRequestCount++;
+        const body = (req.postDataJSON() ?? {}) as { isExcused?: boolean; reason?: string };
+        if (body.isExcused && (!body.reason || body.reason.trim().length === 0)) {
+          return route.fulfill({ status: 400, json: { error: 'Excuse reason is required' } });
+        }
+        isExcused = Boolean(body.isExcused);
+        excuseReason = isExcused ? body.reason!.trim() : null;
+        excusedAt = isExcused ? new Date().toISOString() : null;
+        return route.fulfill({
+          json: { dateKey: todayKey, isExcused, excuseReason, excusedAt },
+        });
+      }
+
+      if (pathname === '/api/habits') {
+        return route.fulfill({
+          json: {
+            dateKey: todayKey,
+            tomorrowDateKey: tomorrowKey,
+            preservedDuaText: PRESERVED_DUA_TEXT,
+            habits,
+            allHabits: habits,
+            todayTasks: [],
+            tomorrowTasks,
+          },
+        });
+      }
+
+      if (pathname === '/api/habits/log') {
+        const body = (req.postDataJSON() ?? {}) as {
+          habitId: string;
+          completed: boolean;
+          countValue?: number;
+          inMosque?: boolean;
+        };
+        const target = habits.find((h) => h.id === body.habitId);
+        if (target) {
+          target.completed = body.completed;
+          target.countValue = target.tracksCount
+            ? body.completed
+              ? Math.max(1, Math.floor(body.countValue ?? 1))
+              : 0
+            : 0;
+          target.inMosque = target.tracksMosque && body.completed ? Boolean(body.inMosque) : false;
+          target.completedAt = body.completed ? new Date().toISOString() : null;
+        }
+        return route.fulfill({ json: { date: todayKey, ...(target ?? {}) } });
+      }
+
+      if (pathname === '/api/tasks/top3') {
+        const body = (req.postDataJSON() ?? {}) as { forDate: string; titles: string[] };
+        tomorrowTasks = (body.titles ?? [])
+          .map((t) => t.trim())
+          .filter(Boolean)
+          .slice(0, 3)
+          .map((title, idx) => ({
+            id: `tttttttt-tttt-4ttt-8ttt-${String(idx + 1).padStart(12, '0')}`,
+            forDate: body.forDate,
+            position: idx + 1,
+            title,
+            completed: false,
+          }));
+        return route.fulfill({ json: { forDate: body.forDate, tasks: tomorrowTasks } });
+      }
+
+      if (pathname === '/api/reports/preview') {
+        const xpSecs = computeXpSeconds();
+        const xpLabel = formatSecondsHHMM(xpSecs);
+        const previewText = [
+          `📊 تقرير الميزان الليلي — ${todayKey}`,
+          `⏱️ صافي المذاكرة الفردية (Solo XP): ${xpLabel} / 06:00 (0%)`,
+          `🗓️ مواعيد اليوم: الاستيقاظ 04:25 | النوم 22:15`,
+          isExcused ? `🤒 اليوم: يوم عذر — السبب: ${excuseReason}` : '✅ حالة اليوم: يوم التزام عادي',
+          '',
+          '📚 توزيع البلوكات:',
+          '• البلوك 1 (الصباحي): 0 دقيقة',
+          '• البلوك 2 (منتصف اليوم): 0 دقيقة',
+          '• البلوك 3 (المسائي): 0 دقيقة',
+          '',
+          '✅ صفر حالات إهمال',
+          '',
+          '📝 التعديلات اليدوية: لا يوجد',
+        ].join('\n');
+
+        return route.fulfill({
+          json: {
+            dateKey: todayKey,
+            data: {
+              dateKey: todayKey,
+              soloXpSeconds: xpSecs,
+              targetMinutes: settings.dailyXpTargetMin,
+              wakeLabel: '04:25',
+              sleepLabel: '22:15',
+              isExcused,
+              excuseReason,
+              autoPausedAtReport: false,
+              blockMinutes: { block_1: 0, block_2: 0, block_3: 0 },
+              neglectLogs: [],
+              manualAdjustments: [],
+            },
+            percentage: Math.round((xpSecs / (settings.dailyXpTargetMin * 60)) * 100),
+            previewText,
+            isLocked,
+            reportSent: isLocked,
+            sentAt: isLocked ? new Date().toISOString() : null,
+            resolvedReportTime: '22:00',
+            neglectLogs: [],
+            weeklyDays: Array.from({ length: 7 }, (_, i) => ({
+              dateKey: addDays(todayKey, i - 6),
+              soloXpSeconds: i === 6 ? xpSecs : 0,
+              targetMinutes: settings.dailyXpTargetMin,
+              isExcused: i === 6 ? isExcused : false,
+              neglectCount: 0,
+            })),
+          },
+        });
+      }
+
+      return route.fulfill({ status: 404, json: { error: `Unmocked API route: ${pathname}` } });
+    }
+  );
+
+  return {
+    getExcuseRequestCount: () => excuseRequestCount,
+  };
+}
+
+async function loginWithPasscode(page: Page, passcode: string) {
+  await page.goto('/');
+  await expect(page).toHaveURL(/\/login/);
+  await page.locator('#passcode').fill(passcode);
+  await page.getByRole('button', { name: 'دخول' }).click();
+}
+
+test.describe('Mizan Layout C E2E Smoke Suite', () => {
+  test('redirects unauthenticated visitors, performs real login, and renders Arabic RTL Layout C + stopwatch + excuse + habits + privacy report', async ({
+    page,
+  }) => {
+    const mockHandle = await installStatefulApiMocks(page);
+
+    // 1. Unauthenticated redirect & invalid passcode feedback
+    await loginWithPasscode(page, '9999');
+    await expect(page).toHaveURL(/\/login/);
+    await expect(page.getByText('رمز الدخول غير صحيح')).toBeVisible();
+
+    // 2. Real passcode login (1234) against production Next.js server
+    await page.locator('#passcode').fill('1234');
+    await page.getByRole('button', { name: 'دخول' }).click();
+    await expect(page).toHaveURL(/\/$/);
+
+    // Assert Arabic RTL + default dark theme
+    await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
+    await expect(page.locator('html')).toHaveAttribute('lang', 'ar');
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+
+    // 3. El Mahmoudia Prayer Strip + 5 Blocks + Day/Week switcher
+    const prayerStrip = page.getByTestId('prayer-pills-strip');
+    await expect(prayerStrip).toContainText('الفجر');
+    await expect(prayerStrip).toContainText('الظهر');
+    await expect(prayerStrip).toContainText('العصر');
+    await expect(prayerStrip).toContainText('المغرب');
+    await expect(prayerStrip).toContainText('العشاء');
+    await expect(page.getByTestId('next-prayer-countdown')).toBeVisible();
+
+    await expect(page.getByTestId('dynamic-block-block_1')).toBeVisible();
+    await expect(page.getByTestId('dynamic-block-block_4')).toContainText('محمي للراحة والأسرة');
+
+    // Switch Day -> Week -> Day
+    await page.getByRole('button', { name: 'أسبوع', exact: true }).click();
+    await expect(page.locator('[data-testid^="calendar-day-lane-"]')).toHaveCount(7);
+    await page.getByRole('button', { name: 'يوم', exact: true }).click();
+    await expect(page.locator('[data-testid^="calendar-day-lane-"]')).toHaveCount(1);
+
+    // 4. Live Stopwatch Start -> Lap -> Pause + Focus Overlay
+    const timerDisplay = page.getByTestId('stopwatch-display');
+    await expect(timerDisplay).toHaveText('00:00:00');
+    await page.getByTestId('stopwatch-start-btn').click();
+    await expect(page.getByTestId('stopwatch-pause-btn')).toBeVisible();
+
+    // Wait briefly so timer advances and increments XP
+    await page.waitForTimeout(1300);
+    await page.getByTestId('stopwatch-lap-btn').click();
+    await expect(page.getByTestId('stopwatch-card')).toContainText('جلسات اليوم (2)');
+
+    // Focus Overlay open/close
+    await page.getByTestId('focus-fullscreen-btn').click();
+    await expect(page.getByTestId('focus-overlay')).toBeVisible();
+    await page.getByRole('button', { name: 'إغلاق ملء الشاشة' }).click();
+    await expect(page.getByTestId('focus-overlay')).toBeHidden();
+
+    // Pause stopwatch
+    await page.getByTestId('stopwatch-pause-btn').click();
+    await expect(page.getByTestId('stopwatch-start-btn')).toBeVisible();
+    await expect(timerDisplay).not.toHaveText('00:00:00');
+
+    // 5. Excuse Modal Validation (empty blocked, valid saved)
+    await page.getByTestId('excuse-day-button').click();
+    await page.getByRole('button', { name: 'حفظ سبب العذر' }).click();
+    await expect(page.getByRole('dialog').getByRole('alert')).toContainText('يرجى كتابة سبب واضح');
+    expect(mockHandle.getExcuseRequestCount()).toBe(0);
+
+    await page.locator('#excuse-reason-input').fill('إرهاق شديد وحرارة');
+    await page.getByRole('button', { name: 'حفظ سبب العذر' }).click();
+    expect(mockHandle.getExcuseRequestCount()).toBe(1);
+    await expect(page.getByTestId('excuse-active-banner')).toContainText('إرهاق شديد وحرارة');
+
+    // 6. Habits View: Verbatim Dua + Quran Pages Stepper + Top 3 Tomorrow Tasks
+    await page.getByRole('button', { name: /العادات والمهام/ }).click();
+    await expect(page.getByTestId('preserved-dua-card')).toContainText(PRESERVED_DUA_TEXT);
+
+    const quranInput = page.getByTestId('quran-pages-input');
+    await expect(quranInput).toHaveValue('0');
+    await page.getByTestId('quran-increment-btn').click();
+    await expect(quranInput).toHaveValue('1');
+    await page.getByTestId('quran-increment-btn').click();
+    await expect(quranInput).toHaveValue('2');
+
+    await page.getByLabel('مهمة الغد رقم 1').fill('حل 30 سؤال كيمياء عضوية');
+    await page.getByRole('button', { name: 'حفظ مهام الغد' }).click();
+    await expect(page.getByText('تم حفظ أهم 3 مهام لغدٍ بنجاح')).toBeVisible();
+
+    // 7. Nightly Report Preview free of worship terms + Light Theme Toggle
+    await page.getByRole('button', { name: /التقارير والإعدادات/ }).click();
+    const reportPreview = page.getByTestId('nightly-report-preview');
+    await expect(reportPreview).toContainText('تقرير الميزان الليلي');
+    await expect(reportPreview).toContainText('إرهاق شديد وحرارة');
+
+    const reportText = (await reportPreview.textContent()) ?? '';
+    for (const forbidden of ['الفجر', 'أذكار', 'القرآن', 'قيام الليل', 'اللهم بارك', 'في المسجد']) {
+      expect(reportText).not.toContain(forbidden);
+    }
+
+    await page.getByTestId('theme-toggle-button').click();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  });
+
+  test('disables stopwatch controls and manual adjustments when day is locked after report', async ({
+    page,
+  }) => {
+    await installStatefulApiMocks(page, { isLocked: true });
+    await loginWithPasscode(page, '1234');
+    await expect(page).toHaveURL(/\/$/);
+
+    await expect(page.getByTestId('stopwatch-locked-badge')).toBeVisible();
+    await expect(page.getByTestId('stopwatch-start-btn')).toBeDisabled();
+    await expect(page.getByTestId('manual-adjust-btn')).toBeDisabled();
+  });
+
+  test('supports calendar block creation, manual XP adjustment, summer nap + Block 4 warnings, and mobile Layout C', async ({
+    page,
+  }) => {
+    await installStatefulApiMocks(page, {
+      needsNapWarning: true,
+      isBlock4Protected: true,
+    });
+    await loginWithPasscode(page, '1234');
+    await expect(page).toHaveURL(/\/$/);
+
+    // Summer nap warning & Block 4 gentle rest warning
+    await expect(page.getByTestId('summer-nap-banner')).toBeVisible();
+    await expect(page.getByTestId('block4-gentle-warning')).toBeVisible();
+
+    // Create new calendar block via BlockModal
+    await page.getByRole('button', { name: '+ إضافة بلوك / درس' }).click();
+    await page.locator('#block-title').fill('حل نماذج أحياء');
+    await page.getByRole('button', { name: 'حفظ' }).click();
+    await expect(page.getByText('حل نماذج أحياء')).toBeVisible();
+
+    // Manual XP adjustment modal validation & save
+    await page.getByTestId('manual-adjust-btn').click();
+    await page.getByRole('button', { name: 'حفظ التعديل اليدوي' }).click();
+    await expect(page.getByRole('dialog').getByRole('alert')).toContainText('سبب التعديل اليدوي إلزامي');
+    await page.locator('#manual-reason').fill('مذاكرة ورقية بدون إنترنت');
+    await page.getByRole('button', { name: 'حفظ التعديل اليدوي' }).click();
+    await expect(page.getByTestId('stopwatch-display')).toHaveText('00:30:00');
+
+    // Mobile viewport (< 768px): compact sticky stopwatch bar + 4 bottom tabs
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.getByTestId('mobile-stopwatch-bar')).toBeVisible();
+    const mobileNav = page.getByRole('navigation', { name: 'التنقل السفلي للهاتف' });
+    await expect(mobileNav).toContainText('📅 الكالندر');
+    await expect(mobileNav).toContainText('⏱️ التركيز');
+    await expect(mobileNav).toContainText('✅ العادات');
+    await expect(mobileNav).toContainText('📊 التقارير');
+
+    await mobileNav.getByRole('button', { name: /التركيز/ }).click();
+    await expect(page.getByTestId('mobile-stopwatch-card')).toBeVisible();
+  });
+});

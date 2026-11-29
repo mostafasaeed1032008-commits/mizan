@@ -1,0 +1,828 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { BarChart3, CalendarDays, CheckSquare, Timer } from 'lucide-react';
+import { addDaysToDateKey, getCairoDateKey } from '@/lib/time';
+import {
+  ApiClientError,
+  apiJson,
+  getWeekRangeForDateKey,
+  type AppSettingsData,
+  type CalendarBlockKind,
+  type CalendarRangePayload,
+  type DailyHabitsAndTasksPayload,
+  type NightlyReportPreviewPayload,
+  type PrayerDayResult,
+  type PushStatusPayload,
+  type StopwatchSnapshot,
+  type SubjectItem,
+} from '@/lib/ui-types';
+import { BlockModal, type BlockModalDraft } from './BlockModal';
+import { CalendarCanvas, type CalendarMode } from './CalendarCanvas';
+import { FocusOverlay } from './FocusOverlay';
+import { HabitsView } from './HabitsView';
+import { ReportsAndSettingsView } from './ReportsAndSettingsView';
+import { StopwatchSidebar } from './StopwatchSidebar';
+import { TopStatusBar, type ActiveTab } from './TopStatusBar';
+
+function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = window.atob(base64);
+  const outputBuffer = new ArrayBuffer(rawData.length);
+  const outputArray = new Uint8Array(outputBuffer);
+  for (let i = 0; i < rawData.length; i++) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
+export function DashboardClient() {
+  const router = useRouter();
+  const [todayDateKey, setTodayDateKey] = useState<string>(() => getCairoDateKey());
+  const [selectedDateKey, setSelectedDateKey] = useState<string>(() => getCairoDateKey());
+  const [activeTab, setActiveTab] = useState<ActiveTab>('calendar');
+  const [calendarMode, setCalendarMode] = useState<CalendarMode>('day');
+
+  const [settings, setSettings] = useState<AppSettingsData | null>(null);
+  const [subjects, setSubjects] = useState<SubjectItem[]>([]);
+  const [calendarData, setCalendarData] = useState<CalendarRangePayload | null>(null);
+  const [todayPrayerDay, setTodayPrayerDay] = useState<PrayerDayResult | null>(null);
+  const [stopwatch, setStopwatch] = useState<StopwatchSnapshot | null>(null);
+  const [snapshotSyncedAtMs, setSnapshotSyncedAtMs] = useState<number>(() => Date.now());
+  const [habitsData, setHabitsData] = useState<DailyHabitsAndTasksPayload | null>(null);
+  const [reportPreview, setReportPreview] = useState<NightlyReportPreviewPayload | null>(null);
+  const [pushStatus, setPushStatus] = useState<PushStatusPayload | null>(null);
+
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [selectedSubjectId, setSelectedSubjectId] = useState<string>('');
+  const [calendarLoading, setCalendarLoading] = useState(true);
+  const [habitsLoading, setHabitsLoading] = useState(true);
+  const [reportsLoading, setReportsLoading] = useState(true);
+  const [stopwatchBusy, setStopwatchBusy] = useState(false);
+  const [stopwatchError, setStopwatchError] = useState<string | null>(null);
+  const [globalError, setGlobalError] = useState<string | null>(null);
+
+  const [blockDraft, setBlockDraft] = useState<BlockModalDraft | null>(null);
+  const [focusOverlayOpen, setFocusOverlayOpen] = useState(false);
+
+  const hasInitialSubjectChoiceRef = useRef(false);
+
+  const handleApiError = useCallback(
+    (error: unknown, fallbackMessage: string) => {
+      if (error instanceof ApiClientError && error.status === 401) {
+        router.replace('/login');
+        return;
+      }
+      setGlobalError(error instanceof Error ? error.message : fallbackMessage);
+    },
+    [router]
+  );
+
+  const applyStopwatchSnapshot = useCallback((nextSnapshot: StopwatchSnapshot) => {
+    setStopwatch(nextSnapshot);
+    setSnapshotSyncedAtMs(Date.now());
+    if (nextSnapshot.activeSession?.subjectId) {
+      setSelectedSubjectId(nextSnapshot.activeSession.subjectId);
+      hasInitialSubjectChoiceRef.current = true;
+    }
+  }, []);
+
+  const fetchCalendarRange = useCallback(
+    async (dateKey: string, mode: CalendarMode, todayKey: string) => {
+      try {
+        const range =
+          mode === 'week'
+            ? getWeekRangeForDateKey(dateKey)
+            : { start: dateKey, end: dateKey };
+        const payload = await apiJson<CalendarRangePayload>(
+          `/api/calendar?start=${encodeURIComponent(range.start)}&end=${encodeURIComponent(range.end)}`
+        );
+        setCalendarData(payload);
+        setSubjects(payload.subjects);
+        if (!hasInitialSubjectChoiceRef.current && payload.subjects.length > 0) {
+          const firstActive = payload.subjects.find((s) => !s.isArchived);
+          if (firstActive) {
+            setSelectedSubjectId(firstActive.id);
+            hasInitialSubjectChoiceRef.current = true;
+          }
+        }
+        const matchedToday = payload.days.find((d) => d.date === todayKey);
+        if (matchedToday) {
+          setTodayPrayerDay(matchedToday.prayerDay);
+        } else {
+          const fallbackToday = await apiJson<PrayerDayResult>(
+            `/api/schedule/day?date=${encodeURIComponent(todayKey)}`
+          );
+          setTodayPrayerDay(fallbackToday);
+        }
+      } catch (error) {
+        handleApiError(error, 'تعذر تحميل بيانات التقويم');
+      } finally {
+        setCalendarLoading(false);
+      }
+    },
+    [handleApiError]
+  );
+
+  const fetchStopwatch = useCallback(
+    async (useHeartbeat: boolean = false) => {
+      try {
+        const next = useHeartbeat
+          ? await apiJson<StopwatchSnapshot>('/api/stopwatch/heartbeat', { method: 'POST' })
+          : await apiJson<StopwatchSnapshot>('/api/stopwatch');
+        applyStopwatchSnapshot(next);
+      } catch (error) {
+        handleApiError(error, 'تعذر مزامنة ساعة المذاكرة');
+      }
+    },
+    [applyStopwatchSnapshot, handleApiError]
+  );
+
+  const fetchHabits = useCallback(
+    async (dateKey: string) => {
+      try {
+        const payload = await apiJson<DailyHabitsAndTasksPayload>(
+          `/api/habits?date=${encodeURIComponent(dateKey)}`
+        );
+        setHabitsData(payload);
+      } catch (error) {
+        handleApiError(error, 'تعذر تحميل العادات اليومية');
+      } finally {
+        setHabitsLoading(false);
+      }
+    },
+    [handleApiError]
+  );
+
+  const fetchReportsAndSettings = useCallback(
+    async (dateKey: string) => {
+      try {
+        const [preview, cfg, push] = await Promise.all([
+          apiJson<NightlyReportPreviewPayload>(
+            `/api/reports/preview?date=${encodeURIComponent(dateKey)}`
+          ),
+          apiJson<AppSettingsData>('/api/settings'),
+          apiJson<PushStatusPayload>('/api/push/subscribe'),
+        ]);
+        setReportPreview(preview);
+        setSettings(cfg);
+        setPushStatus(push);
+      } catch (error) {
+        handleApiError(error, 'تعذر تحميل التقارير والإعدادات');
+      } finally {
+        setReportsLoading(false);
+      }
+    },
+    [handleApiError]
+  );
+
+  // Sync theme attribute on <html>
+  const activeTheme = settings?.theme ?? 'dark';
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', activeTheme);
+    document.documentElement.classList.toggle('light', activeTheme === 'light');
+  }, [activeTheme]);
+
+  // Initial non-calendar data load
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      void Promise.all([
+        fetchStopwatch(false),
+        fetchHabits(todayDateKey),
+        fetchReportsAndSettings(todayDateKey),
+      ]);
+    }, 0);
+    return () => window.clearTimeout(t);
+  }, [todayDateKey, fetchStopwatch, fetchHabits, fetchReportsAndSettings]);
+
+  // Load calendar range on mount and whenever selected date or day/week mode changes
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      void fetchCalendarRange(selectedDateKey, calendarMode, todayDateKey);
+    }, 0);
+    return () => window.clearTimeout(t);
+  }, [selectedDateKey, calendarMode, todayDateKey, fetchCalendarRange]);
+
+  // 1-second live timer & Cairo midnight check
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const now = Date.now();
+      setNowMs(now);
+      const currentCairoKey = getCairoDateKey(new Date(now));
+      if (currentCairoKey !== todayDateKey) {
+        setTodayDateKey(currentCairoKey);
+        setSelectedDateKey(currentCairoKey);
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [todayDateKey]);
+
+  // 30-second background sync + visibilitychange resync (with heartbeat while running)
+  const isStopwatchRunning = Boolean(stopwatch?.activeSession);
+  useEffect(() => {
+    const syncNow = () => {
+      void fetchStopwatch(isStopwatchRunning);
+    };
+
+    const intervalId = window.setInterval(syncNow, 30_000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void fetchStopwatch(false);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [isStopwatchRunning, fetchStopwatch]);
+
+  const liveXpSeconds = stopwatch
+    ? stopwatch.todayXpSeconds +
+      (stopwatch.activeSession
+        ? Math.max(0, Math.floor((nowMs - snapshotSyncedAtMs) / 1000))
+        : 0)
+    : 0;
+
+  const liveLapSeconds = stopwatch?.activeSession
+    ? stopwatch.activeSession.durationSeconds +
+      Math.max(0, Math.floor((nowMs - snapshotSyncedAtMs) / 1000))
+    : 0;
+
+  // Actions
+  async function handleToggleTheme() {
+    const nextTheme: 'dark' | 'light' = activeTheme === 'dark' ? 'light' : 'dark';
+    setSettings((prev) => (prev ? { ...prev, theme: nextTheme } : prev));
+    try {
+      const updated = await apiJson<AppSettingsData>('/api/settings', {
+        method: 'PATCH',
+        body: JSON.stringify({ theme: nextTheme }),
+      });
+      setSettings(updated);
+    } catch (error) {
+      handleApiError(error, 'تعذر حفظ المظهر');
+    }
+  }
+
+  async function handleLogout() {
+    await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+    router.replace('/login');
+  }
+
+  async function handleSubmitExcuse(payload: { isExcused: boolean; reason?: string }) {
+    await apiJson('/api/day/excuse', {
+      method: 'POST',
+      body: JSON.stringify({
+        dateKey: todayDateKey,
+        isExcused: payload.isExcused,
+        reason: payload.reason,
+      }),
+    });
+    await Promise.all([
+      fetchCalendarRange(selectedDateKey, calendarMode, todayDateKey),
+      fetchReportsAndSettings(todayDateKey),
+    ]);
+  }
+
+  async function runStopwatchAction(
+    endpoint: string,
+    body?: Record<string, unknown>
+  ): Promise<void> {
+    setStopwatchError(null);
+    setStopwatchBusy(true);
+    try {
+      const next = await apiJson<StopwatchSnapshot>(endpoint, {
+        method: 'POST',
+        body: body ? JSON.stringify(body) : JSON.stringify({}),
+      });
+      applyStopwatchSnapshot(next);
+      await Promise.all([
+        fetchCalendarRange(selectedDateKey, calendarMode, todayDateKey),
+        fetchReportsAndSettings(todayDateKey),
+      ]);
+    } catch (error) {
+      if (error instanceof ApiClientError && error.status === 401) {
+        router.replace('/login');
+        return;
+      }
+      setStopwatchError(error instanceof Error ? error.message : 'تعذر تنفيذ عملية العداد');
+      throw error;
+    } finally {
+      setStopwatchBusy(false);
+    }
+  }
+
+  async function handleStartStopwatch(overrideSubjectId?: string | null) {
+    const subj = overrideSubjectId !== undefined ? overrideSubjectId : selectedSubjectId || null;
+    if (overrideSubjectId !== undefined) {
+      setSelectedSubjectId(overrideSubjectId ?? '');
+    }
+    await runStopwatchAction('/api/stopwatch/start', { subjectId: subj });
+  }
+
+  async function handlePauseStopwatch() {
+    await runStopwatchAction('/api/stopwatch/pause');
+  }
+
+  async function handleLapStopwatch() {
+    await runStopwatchAction('/api/stopwatch/lap', {
+      subjectId: selectedSubjectId || null,
+    });
+  }
+
+  async function handleManualAdjustment(payload: {
+    dateKey: string;
+    subjectId: string | null;
+    startMin: number;
+    endMin: number;
+    reason: string;
+    notes: string | null;
+  }) {
+    await runStopwatchAction('/api/stopwatch/manual', payload);
+  }
+
+  async function handleSaveBlock(payload: {
+    id?: string;
+    title: string;
+    kind: CalendarBlockKind;
+    subjectId: string | null;
+    date: string | null;
+    recurrenceDays: number[] | null;
+    startMin: number;
+    endMin: number;
+    notes: string | null;
+  }) {
+    if (payload.id) {
+      await apiJson(`/api/calendar/${payload.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          title: payload.title,
+          kind: payload.kind,
+          subjectId: payload.subjectId,
+          date: payload.date,
+          recurrenceDays: payload.recurrenceDays,
+          startMin: payload.startMin,
+          endMin: payload.endMin,
+          notes: payload.notes,
+        }),
+      });
+    } else {
+      await apiJson('/api/calendar', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: payload.title,
+          kind: payload.kind,
+          subjectId: payload.subjectId,
+          date: payload.date,
+          recurrenceDays: payload.recurrenceDays,
+          startMin: payload.startMin,
+          endMin: payload.endMin,
+          notes: payload.notes,
+        }),
+      });
+    }
+    await fetchCalendarRange(selectedDateKey, calendarMode, todayDateKey);
+  }
+
+  async function handleDeleteBlock(id: string) {
+    await apiJson(`/api/calendar/${id}`, { method: 'DELETE' });
+    await fetchCalendarRange(selectedDateKey, calendarMode, todayDateKey);
+  }
+
+  async function handleToggleHabit(input: {
+    dateKey: string;
+    habitId: string;
+    completed: boolean;
+    countValue?: number | null;
+    inMosque?: boolean;
+  }) {
+    await apiJson('/api/habits/log', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    await fetchHabits(todayDateKey);
+  }
+
+  async function handleCreateCustomHabit(input: {
+    title: string;
+    targetLabel?: string | null;
+    tracksCount?: boolean;
+  }) {
+    await apiJson('/api/habits/custom', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    await fetchHabits(todayDateKey);
+  }
+
+  async function handleUpdateHabit(
+    habitId: string,
+    patch: { title?: string; isActive?: boolean }
+  ) {
+    await apiJson(`/api/habits/${habitId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    await fetchHabits(todayDateKey);
+  }
+
+  async function handleToggleTodayTask(taskId: string, completed: boolean) {
+    await apiJson(`/api/tasks/top3/${taskId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ completed }),
+    });
+    await fetchHabits(todayDateKey);
+  }
+
+  async function handleSaveTomorrowTasks(forDate: string, titles: string[]) {
+    await apiJson('/api/tasks/top3', {
+      method: 'POST',
+      body: JSON.stringify({ forDate, titles }),
+    });
+    await fetchHabits(todayDateKey);
+  }
+
+  async function handleSaveSettings(patch: Record<string, unknown>): Promise<AppSettingsData> {
+    const updated = await apiJson<AppSettingsData>('/api/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    setSettings(updated);
+    await Promise.all([
+      fetchCalendarRange(selectedDateKey, calendarMode, todayDateKey),
+      fetchStopwatch(false),
+      fetchReportsAndSettings(todayDateKey),
+    ]);
+    return updated;
+  }
+
+  async function handleCreateSubject(input: { name: string; color: string }) {
+    await apiJson('/api/subjects', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    await Promise.all([
+      fetchCalendarRange(selectedDateKey, calendarMode, todayDateKey),
+      fetchStopwatch(false),
+    ]);
+  }
+
+  async function handleUpdateSubject(patch: {
+    id: string;
+    name?: string;
+    color?: string;
+    isArchived?: boolean;
+  }) {
+    await apiJson('/api/subjects', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    await Promise.all([
+      fetchCalendarRange(selectedDateKey, calendarMode, todayDateKey),
+      fetchStopwatch(false),
+    ]);
+  }
+
+  async function handleEnableWebPush() {
+    if (
+      typeof window === 'undefined' ||
+      !('serviceWorker' in navigator) ||
+      !('PushManager' in window)
+    ) {
+      throw new Error('متصفحك الحالي لا يدعم إشعارات Web Push');
+    }
+    if (!pushStatus?.configured || !pushStatus.publicKey) {
+      throw new Error('مفاتيح VAPID غير مهيأة على الخادم');
+    }
+
+    const permission = await Notification.requestPermission();
+    if (permission !== 'granted') {
+      throw new Error('يرجى السماح بالإشعارات من إعدادات المتصفح');
+    }
+
+    const registration = await navigator.serviceWorker.register('/sw.js');
+    await navigator.serviceWorker.ready;
+
+    let subscription = await registration.pushManager.getSubscription();
+    if (!subscription) {
+      subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(pushStatus.publicKey),
+      });
+    }
+
+    await apiJson('/api/push/subscribe', {
+      method: 'POST',
+      body: JSON.stringify(subscription.toJSON()),
+    });
+    const updatedPush = await apiJson<PushStatusPayload>('/api/push/subscribe');
+    setPushStatus(updatedPush);
+  }
+
+  async function handleDisableWebPush() {
+    if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+      const registration = await navigator.serviceWorker.getRegistration('/sw.js');
+      const subscription = await registration?.pushManager.getSubscription();
+      if (subscription) {
+        await apiJson('/api/push/subscribe', {
+          method: 'DELETE',
+          body: JSON.stringify({ endpoint: subscription.endpoint }),
+        });
+        await subscription.unsubscribe();
+      }
+    }
+    const updatedPush = await apiJson<PushStatusPayload>('/api/push/subscribe');
+    setPushStatus(updatedPush);
+  }
+
+  function openFocusMode() {
+    setFocusOverlayOpen(true);
+    if (typeof document !== 'undefined' && document.documentElement.requestFullscreen) {
+      document.documentElement.requestFullscreen().catch(() => {});
+    }
+  }
+
+  const isLocked = Boolean(stopwatch?.isLocked || reportPreview?.isLocked);
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      <TopStatusBar
+        todayDateKey={todayDateKey}
+        cityName={settings?.cityName ?? 'المحمودية، البحيرة، مصر'}
+        prayerDay={todayPrayerDay}
+        liveXpSeconds={liveXpSeconds}
+        dailyXpTargetMin={stopwatch?.dailyXpTargetMin ?? settings?.dailyXpTargetMin ?? 360}
+        nowMs={nowMs}
+        isLocked={isLocked}
+        theme={activeTheme}
+        activeTab={activeTab}
+        onChangeTab={setActiveTab}
+        onToggleTheme={() => void handleToggleTheme()}
+        onLogout={() => void handleLogout()}
+        onSubmitExcuse={handleSubmitExcuse}
+      />
+
+      {/* Mobile Compact Sticky Stopwatch Bar */}
+      {activeTab !== 'focus' && (
+        <StopwatchSidebar
+          variant="mobile-bar"
+          snapshot={stopwatch}
+          subjects={subjects}
+          habitsData={habitsData}
+          liveXpSeconds={liveXpSeconds}
+          liveLapSeconds={liveLapSeconds}
+          selectedSubjectId={selectedSubjectId}
+          busy={stopwatchBusy}
+          errorMsg={stopwatchError}
+          onSelectSubject={setSelectedSubjectId}
+          onStart={() => handleStartStopwatch()}
+          onPause={handlePauseStopwatch}
+          onLap={handleLapStopwatch}
+          onSubmitManualAdjustment={handleManualAdjustment}
+          onOpenFocusOverlay={openFocusMode}
+          onQuickToggleHabit={(habitId, nextCompleted, countValue) =>
+            handleToggleHabit({
+              dateKey: todayDateKey,
+              habitId,
+              completed: nextCompleted,
+              countValue,
+            })
+          }
+          onOpenHabitsTab={() => setActiveTab('habits')}
+        />
+      )}
+
+      {globalError && (
+        <div className="max-w-[1600px] w-full mx-auto px-3 sm:px-5 pt-3">
+          <div
+            role="alert"
+            className="rounded-xl border border-red-500/40 bg-red-500/12 px-4 py-2.5 text-sm text-red-200 flex items-center justify-between gap-2"
+          >
+            <span>{globalError}</span>
+            <button
+              type="button"
+              onClick={() => setGlobalError(null)}
+              className="text-xs underline cursor-pointer"
+            >
+              إغلاق
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Content */}
+      <main className="flex-1 max-w-[1600px] w-full mx-auto px-3 sm:px-5 py-4 pb-24 md:pb-8">
+        {/* Desktop Calendar-First (75% Calendar + 25% Sticky Sidebar) */}
+        {(activeTab === 'calendar' || activeTab === 'focus') && (
+          <>
+            <div
+              className={`${
+                activeTab === 'focus' ? 'hidden md:grid' : 'grid'
+              } grid-cols-1 md:grid-cols-[minmax(0,3fr)_minmax(300px,1fr)] gap-5 items-start`}
+            >
+              <CalendarCanvas
+                mode={calendarMode}
+                selectedDateKey={selectedDateKey}
+                todayDateKey={todayDateKey}
+                calendarData={calendarData}
+                loading={calendarLoading}
+                isStopwatchLocked={isLocked}
+                onChangeMode={setCalendarMode}
+                onNavigateDate={(delta) =>
+                  setSelectedDateKey((prev) => addDaysToDateKey(prev, delta))
+                }
+                onGoToday={() => setSelectedDateKey(todayDateKey)}
+                onSelectDay={setSelectedDateKey}
+                onOpenCreateBlock={(date, startMin, endMin) =>
+                  setBlockDraft({
+                    editingBlock: null,
+                    defaultDate: date,
+                    defaultStartMin: startMin,
+                    defaultEndMin: endMin,
+                  })
+                }
+                onOpenEditBlock={(block) =>
+                  setBlockDraft({
+                    editingBlock: block,
+                    defaultDate: block.date ?? selectedDateKey,
+                    defaultStartMin: block.startMin,
+                    defaultEndMin: block.endMin,
+                  })
+                }
+                onQuickStartSubject={(subjId) => void handleStartStopwatch(subjId)}
+              />
+
+              <div className="hidden md:block md:sticky md:top-28">
+                <StopwatchSidebar
+                  variant="sidebar"
+                  snapshot={stopwatch}
+                  subjects={subjects}
+                  habitsData={habitsData}
+                  liveXpSeconds={liveXpSeconds}
+                  liveLapSeconds={liveLapSeconds}
+                  selectedSubjectId={selectedSubjectId}
+                  busy={stopwatchBusy}
+                  errorMsg={stopwatchError}
+                  onSelectSubject={setSelectedSubjectId}
+                  onStart={() => handleStartStopwatch()}
+                  onPause={handlePauseStopwatch}
+                  onLap={handleLapStopwatch}
+                  onSubmitManualAdjustment={handleManualAdjustment}
+                  onOpenFocusOverlay={openFocusMode}
+                  onQuickToggleHabit={(habitId, nextCompleted, countValue) =>
+                    handleToggleHabit({
+                      dateKey: todayDateKey,
+                      habitId,
+                      completed: nextCompleted,
+                      countValue,
+                    })
+                  }
+                  onOpenHabitsTab={() => setActiveTab('habits')}
+                />
+              </div>
+            </div>
+
+            {activeTab === 'focus' && (
+              <div className="md:hidden">
+                <StopwatchSidebar
+                  variant="mobile-focus"
+                  snapshot={stopwatch}
+                  subjects={subjects}
+                  habitsData={habitsData}
+                  liveXpSeconds={liveXpSeconds}
+                  liveLapSeconds={liveLapSeconds}
+                  selectedSubjectId={selectedSubjectId}
+                  busy={stopwatchBusy}
+                  errorMsg={stopwatchError}
+                  onSelectSubject={setSelectedSubjectId}
+                  onStart={() => handleStartStopwatch()}
+                  onPause={handlePauseStopwatch}
+                  onLap={handleLapStopwatch}
+                  onSubmitManualAdjustment={handleManualAdjustment}
+                  onOpenFocusOverlay={openFocusMode}
+                  onQuickToggleHabit={(habitId, nextCompleted, countValue) =>
+                    handleToggleHabit({
+                      dateKey: todayDateKey,
+                      habitId,
+                      completed: nextCompleted,
+                      countValue,
+                    })
+                  }
+                  onOpenHabitsTab={() => setActiveTab('habits')}
+                />
+              </div>
+            )}
+          </>
+        )}
+
+        {activeTab === 'habits' && (
+          <HabitsView
+            habitsData={habitsData}
+            loading={habitsLoading}
+            onToggleHabit={handleToggleHabit}
+            onCreateCustomHabit={handleCreateCustomHabit}
+            onToggleHabitArchive={(id, isActive) => handleUpdateHabit(id, { isActive })}
+            onToggleTodayTask={handleToggleTodayTask}
+            onSaveTomorrowTasks={handleSaveTomorrowTasks}
+          />
+        )}
+
+        {activeTab === 'reports' && (
+          <ReportsAndSettingsView
+            reportPreview={reportPreview}
+            settings={settings}
+            subjects={subjects}
+            allHabits={habitsData?.allHabits ?? []}
+            pushStatus={pushStatus}
+            loading={reportsLoading}
+            onSaveSettings={handleSaveSettings}
+            onCreateSubject={handleCreateSubject}
+            onUpdateSubject={handleUpdateSubject}
+            onUpdateHabit={handleUpdateHabit}
+            onEnableWebPush={handleEnableWebPush}
+            onDisableWebPush={handleDisableWebPush}
+          />
+        )}
+      </main>
+
+      {/* Mobile Bottom Navigation Tabs */}
+      <nav
+        aria-label="التنقل السفلي للهاتف"
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur grid grid-cols-4"
+      >
+        <button
+          type="button"
+          onClick={() => setActiveTab('calendar')}
+          className={`py-2.5 flex flex-col items-center gap-0.5 text-[11px] font-bold cursor-pointer ${
+            activeTab === 'calendar' ? 'text-emerald-400' : 'text-[var(--text-muted)]'
+          }`}
+        >
+          <CalendarDays className="h-4 w-4" />
+          <span>📅 الكالندر</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('focus')}
+          className={`py-2.5 flex flex-col items-center gap-0.5 text-[11px] font-bold cursor-pointer ${
+            activeTab === 'focus' ? 'text-emerald-400' : 'text-[var(--text-muted)]'
+          }`}
+        >
+          <Timer className="h-4 w-4" />
+          <span>⏱️ التركيز</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('habits')}
+          className={`py-2.5 flex flex-col items-center gap-0.5 text-[11px] font-bold cursor-pointer ${
+            activeTab === 'habits' ? 'text-emerald-400' : 'text-[var(--text-muted)]'
+          }`}
+        >
+          <CheckSquare className="h-4 w-4" />
+          <span>✅ العادات</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('reports')}
+          className={`py-2.5 flex flex-col items-center gap-0.5 text-[11px] font-bold cursor-pointer ${
+            activeTab === 'reports' ? 'text-emerald-400' : 'text-[var(--text-muted)]'
+          }`}
+        >
+          <BarChart3 className="h-4 w-4" />
+          <span>📊 التقارير</span>
+        </button>
+      </nav>
+
+      {/* Block Create / Edit Modal */}
+      {blockDraft && (
+        <BlockModal
+          draft={blockDraft}
+          subjects={subjects}
+          onClose={() => setBlockDraft(null)}
+          onSave={handleSaveBlock}
+          onDelete={handleDeleteBlock}
+        />
+      )}
+
+      {/* Fullscreen Focus Overlay */}
+      <FocusOverlay
+        open={focusOverlayOpen}
+        liveXpSeconds={liveXpSeconds}
+        liveLapSeconds={liveLapSeconds}
+        dailyXpTargetMin={stopwatch?.dailyXpTargetMin ?? settings?.dailyXpTargetMin ?? 360}
+        isRunning={isStopwatchRunning}
+        isLocked={isLocked}
+        isBlock4Protected={Boolean(stopwatch?.isBlock4Protected)}
+        busy={stopwatchBusy}
+        subjects={subjects}
+        selectedSubjectId={selectedSubjectId}
+        onSelectSubject={setSelectedSubjectId}
+        onStart={() => void handleStartStopwatch()}
+        onPause={() => void handlePauseStopwatch()}
+        onLap={() => void handleLapStopwatch()}
+        onClose={() => setFocusOverlayOpen(false)}
+      />
+    </div>
+  );
+}

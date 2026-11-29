@@ -587,4 +587,54 @@ describe('monitoring state machine & endpoint guards', () => {
       expect.stringContaining('إغلاق اليوم')
     );
   });
+
+  it('preserves active awaiting_excuse_reason across strict-window boundary exit within 10m deadline', async () => {
+    const { deps, spies, state } = createTestMonitoringDeps({
+      userChatId: '1001',
+      strictWindow: { blockCode: 'block_1', startMin: 335, endMin: 695 }, // ends 11:35 Cairo (09:35Z)
+      pingSentAt: new Date('2026-11-29T09:25:00Z'), // 11:25 Cairo
+      pingBlockCode: 'block_1',
+    });
+
+    // User taps excuse_prompt 2m before Dhuhr buffer
+    await handleTelegramUpdate(
+      {
+        update_id: 40,
+        callback_query: {
+          id: 'cb-excuse-boundary',
+          from: { id: 1001 },
+          message: { message_id: 40, chat: { id: 1001 } },
+          data: 'excuse_prompt',
+        },
+      },
+      deps,
+      new Date('2026-11-29T09:33:00Z')
+    );
+    expect(spies.startExcusePrompt).toHaveBeenCalledTimes(1);
+
+    // Cron runs after exiting Block 1 into Dhuhr buffer -> cancels pending ping silently
+    state.strictWindow = null;
+    const boundaryRes = await evaluateMonitoringTick(new Date('2026-11-29T09:36:00Z'), deps);
+    expect(boundaryRes.action).toBe('ping_cancelled_boundary');
+    expect(spies.clearPendingPing).toHaveBeenCalledTimes(1);
+    expect(state.pingSentAt).toBeNull();
+    expect(state.awaitingExcuseReason).toBe(true);
+
+    // User sends written excuse reason 7m after tapping prompt (still within 10m window)
+    await handleTelegramUpdate(
+      {
+        update_id: 41,
+        message: { message_id: 41, chat: { id: 1001 }, text: 'صداع شديد وإرهاق' },
+      },
+      deps,
+      new Date('2026-11-29T09:40:00Z')
+    );
+    expect(spies.confirmExcuseFromBot).toHaveBeenCalledWith({
+      dateKey: '2026-11-29',
+      reason: 'صداع شديد وإرهاق',
+      now: new Date('2026-11-29T09:40:00Z'),
+    });
+    expect(state.isExcused).toBe(true);
+    expect(state.awaitingExcuseReason).toBe(false);
+  });
 });

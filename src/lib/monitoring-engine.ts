@@ -296,10 +296,13 @@ export async function evaluateMonitoringTick(
     return { action: 'excused_day', dateKey };
   }
 
-  // 4. Stopwatch running: clear pending idle ping and guard against 180m runaway sessions
+  // 4. Stopwatch running: clear pending idle ping + excuse prompt and guard against 180m runaway sessions
   if (ctx.isStopwatchRunning) {
     if (ctx.pingSentAt !== null) {
       await deps.clearPendingPing();
+    }
+    if (ctx.awaitingExcuseReason) {
+      await deps.clearExpiredExcusePrompt();
     }
 
     if (ctx.activeSessionLastActivityAt) {
@@ -354,8 +357,11 @@ export async function evaluateMonitoringTick(
       await deps.clearPendingPing();
       ctx.pingSentAt = null;
       ctx.pingBlockCode = null;
-      ctx.awaitingExcuseReason = false;
-      ctx.excusePromptSentAt = null;
+      if (activityAfterPing && ctx.awaitingExcuseReason) {
+        await deps.clearExpiredExcusePrompt();
+        ctx.awaitingExcuseReason = false;
+        ctx.excusePromptSentAt = null;
+      }
     }
   }
 
@@ -878,8 +884,6 @@ export function createProductionMonitoringDeps(
           pingSentAt: null,
           pingBlockCode: null,
           pingTelegramMsgId: null,
-          awaitingExcuseReason: false,
-          excusePromptSentAt: null,
         })
         .where(eq(monitoringState.date, currentDateKey));
     },
@@ -1213,8 +1217,6 @@ export function createTestMonitoringDeps(overrides: TestMonitoringOverrides = {}
     clearPendingPing: spyFactory.fn<MonitoringDeps['clearPendingPing']>(async () => {
       state.pingSentAt = null;
       state.pingBlockCode = null;
-      state.awaitingExcuseReason = false;
-      state.excusePromptSentAt = null;
     }),
     clearExpiredExcusePrompt: spyFactory.fn<MonitoringDeps['clearExpiredExcusePrompt']>(
       async () => {

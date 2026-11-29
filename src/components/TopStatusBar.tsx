@@ -161,12 +161,12 @@ export function TopStatusBar({
 
   return (
     <>
-      <header className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur sticky top-0 z-30">
+      <header className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur md:sticky md:top-0 z-30">
         <div className="max-w-[1600px] mx-auto px-3 sm:px-5 py-2.5 space-y-2.5">
           {/* Row 1: Brand + Dates + Navigation + Theme & Actions */}
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="h-9 w-9 shrink-0 rounded-xl bg-emerald-500/15 border border-emerald-500/35 flex items-center justify-center font-extrabold text-emerald-400">
+              <div className="h-9 w-9 shrink-0 rounded-xl border tone-emerald flex items-center justify-center font-extrabold">
                 م
               </div>
               <div className="min-w-0">
@@ -234,7 +234,7 @@ export function TopStatusBar({
                 data-testid="excuse-day-button"
                 className={`px-3 py-1.5 rounded-xl text-xs sm:text-sm font-semibold border transition cursor-pointer flex items-center gap-1.5 ${
                   prayerDay?.isExcused
-                    ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                    ? 'tone-amber'
                     : 'border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]'
                 }`}
               >
@@ -283,7 +283,7 @@ export function TopStatusBar({
                     key={prayer.key}
                     className={`px-2.5 py-1 rounded-lg text-xs flex items-center gap-1.5 border transition ${
                       isNext
-                        ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300 font-bold'
+                        ? 'tone-emerald font-bold'
                         : 'border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] text-[var(--text-secondary)]'
                     }`}
                   >
@@ -296,7 +296,7 @@ export function TopStatusBar({
               {nextPrayer && (
                 <span
                   data-testid="next-prayer-countdown"
-                  className="text-xs px-2.5 py-1 rounded-lg bg-blue-500/10 border border-blue-500/30 text-blue-300 font-semibold tabular-nums"
+                  className="text-xs px-2.5 py-1 rounded-lg border tone-blue font-semibold tabular-nums"
                 >
                   القادمة ({nextPrayer.label}): {formatSecondsToHHMMSS(nextPrayer.remainingSec)}
                 </span>
@@ -310,7 +310,7 @@ export function TopStatusBar({
                 className="flex items-center gap-2.5 bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] rounded-xl px-3 py-1.5"
               >
                 <span className="text-xs font-semibold text-[var(--text-secondary)]">Solo XP</span>
-                <span className="text-xs font-bold tabular-nums text-emerald-400">
+                <span className="text-xs font-bold tabular-nums text-[var(--tone-emerald-strong)]">
                   {formatSecondsToHHMM(liveXpSeconds)} / {formatMinLabel(dailyXpTargetMin)}
                 </span>
                 <div className="w-20 sm:w-28 h-2 rounded-full bg-[var(--bg-canvas)] overflow-hidden">
@@ -323,9 +323,9 @@ export function TopStatusBar({
               </div>
 
               <div className="flex items-center gap-1.5 bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] rounded-xl px-3 py-1.5 text-xs">
-                <Clock className="h-3.5 w-3.5 text-indigo-400" />
+                <Clock className="h-3.5 w-3.5 text-[var(--tone-indigo-strong)]" />
                 <span className="font-semibold text-[var(--text-secondary)]">نوم</span>
-                <span className="font-bold tabular-nums text-indigo-300">
+                <span className="font-bold tabular-nums text-[var(--tone-indigo-text)]">
                   {formatMinLabel(sleepMin)}
                 </span>
                 <span className="text-[var(--text-muted)] tabular-nums">
@@ -340,9 +340,9 @@ export function TopStatusBar({
             <div
               role="status"
               data-testid="summer-nap-banner"
-              className="rounded-xl border border-amber-500/45 bg-amber-500/10 px-3.5 py-2 text-xs sm:text-sm text-amber-200 flex items-center gap-2"
+              className="rounded-xl border tone-amber px-3.5 py-2 text-xs sm:text-sm flex items-center gap-2"
             >
-              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
+              <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--tone-amber-strong)]" />
               <span>
                 تنبيه النوم الصيفي: مدة النوم الليلي ({Math.round(prayerDay.overnightSleepMin / 60 * 10) / 10} س) أقل من الهدف — يُنصح بقيلولة 30–40 دقيقة في البلوك 2.
               </span>
@@ -354,10 +354,10 @@ export function TopStatusBar({
             <div
               role="status"
               data-testid="excuse-active-banner"
-              className="rounded-xl border border-amber-500/50 bg-amber-500/15 px-3.5 py-2 text-xs sm:text-sm text-amber-200 flex flex-wrap items-center justify-between gap-2"
+              className="rounded-xl border tone-amber px-3.5 py-2 text-xs sm:text-sm flex flex-wrap items-center justify-between gap-2"
             >
               <div className="flex items-center gap-2">
-                <ShieldAlert className="h-4 w-4 shrink-0 text-amber-400" />
+                <ShieldAlert className="h-4 w-4 shrink-0 text-[var(--tone-amber-strong)]" />
                 <span>
                   <strong>اليوم مفعّل كيوم عذر / راحة:</strong> {prayerDay.excuseReason || 'بدون تفاصيل'}
                 </span>
@@ -366,7 +366,7 @@ export function TopStatusBar({
                 <button
                   type="button"
                   onClick={openExcuseModal}
-                  className="text-xs font-bold underline hover:text-white cursor-pointer"
+                  className="text-xs font-bold underline hover:opacity-80 cursor-pointer"
                 >
                   تعديل / إلغاء
                 </button>
@@ -404,7 +404,7 @@ export function TopStatusBar({
             </p>
 
             {isLocked ? (
-              <div className="rounded-xl border border-red-500/40 bg-red-500/10 p-3 text-sm text-red-300">
+              <div className="rounded-xl border tone-red p-3 text-sm">
                 🔒 تم إرسال التقرير الليلي وقفل تعديلات هذا اليوم.
               </div>
             ) : (
@@ -426,7 +426,7 @@ export function TopStatusBar({
                 {excuseError && (
                   <div
                     role="alert"
-                    className="rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300"
+                    className="rounded-xl border tone-red px-3 py-2 text-xs"
                   >
                     {excuseError}
                   </div>
@@ -438,7 +438,7 @@ export function TopStatusBar({
                       type="button"
                       disabled={excuseBusy}
                       onClick={handleClearExcuse}
-                      className="px-4 py-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-emerald-300 text-sm font-semibold hover:bg-emerald-500/20 cursor-pointer"
+                      className="px-4 py-2 rounded-xl border tone-emerald text-sm font-semibold hover:opacity-90 cursor-pointer"
                     >
                       إلغاء العذر واستئناف المتابعة
                     </button>

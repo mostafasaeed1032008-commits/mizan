@@ -251,17 +251,46 @@ export function DashboardClient() {
       Math.max(0, Math.floor((nowMs - snapshotSyncedAtMs) / 1000))
     : 0;
 
+  const authedApiJson = useCallback(
+    async <T,>(url: string, init?: RequestInit): Promise<T> => {
+      try {
+        return await apiJson<T>(url, init);
+      } catch (error) {
+        if (error instanceof ApiClientError && error.status === 401) {
+          router.replace('/login');
+        }
+        throw error;
+      }
+    },
+    [router]
+  );
+
+  async function runDirectMutation(
+    fn: () => Promise<void>,
+    fallbackMessage: string
+  ): Promise<void> {
+    setGlobalError(null);
+    try {
+      await fn();
+    } catch (error) {
+      handleApiError(error, fallbackMessage);
+    }
+  }
+
   // Actions
   async function handleToggleTheme() {
+    const previousTheme = activeTheme;
     const nextTheme: 'dark' | 'light' = activeTheme === 'dark' ? 'light' : 'dark';
     setSettings((prev) => (prev ? { ...prev, theme: nextTheme } : prev));
+    setGlobalError(null);
     try {
-      const updated = await apiJson<AppSettingsData>('/api/settings', {
+      const updated = await authedApiJson<AppSettingsData>('/api/settings', {
         method: 'PATCH',
         body: JSON.stringify({ theme: nextTheme }),
       });
       setSettings(updated);
     } catch (error) {
+      setSettings((prev) => (prev ? { ...prev, theme: previousTheme } : prev));
       handleApiError(error, 'تعذر حفظ المظهر');
     }
   }
@@ -272,7 +301,8 @@ export function DashboardClient() {
   }
 
   async function handleSubmitExcuse(payload: { isExcused: boolean; reason?: string }) {
-    await apiJson('/api/day/excuse', {
+    setGlobalError(null);
+    await authedApiJson('/api/day/excuse', {
       method: 'POST',
       body: JSON.stringify({
         dateKey: todayDateKey,
@@ -288,12 +318,14 @@ export function DashboardClient() {
 
   async function runStopwatchAction(
     endpoint: string,
-    body?: Record<string, unknown>
+    body?: Record<string, unknown>,
+    rethrowOnError: boolean = false
   ): Promise<void> {
     setStopwatchError(null);
+    setGlobalError(null);
     setStopwatchBusy(true);
     try {
-      const next = await apiJson<StopwatchSnapshot>(endpoint, {
+      const next = await authedApiJson<StopwatchSnapshot>(endpoint, {
         method: 'POST',
         body: body ? JSON.stringify(body) : JSON.stringify({}),
       });
@@ -304,11 +336,15 @@ export function DashboardClient() {
       ]);
     } catch (error) {
       if (error instanceof ApiClientError && error.status === 401) {
-        router.replace('/login');
         return;
       }
-      setStopwatchError(error instanceof Error ? error.message : 'تعذر تنفيذ عملية العداد');
-      throw error;
+      const message = error instanceof Error ? error.message : 'تعذر تنفيذ عملية العداد';
+      setStopwatchError(message);
+      if (!rethrowOnError) {
+        setGlobalError(message);
+      } else {
+        throw error;
+      }
     } finally {
       setStopwatchBusy(false);
     }
@@ -340,7 +376,7 @@ export function DashboardClient() {
     reason: string;
     notes: string | null;
   }) {
-    await runStopwatchAction('/api/stopwatch/manual', payload);
+    await runStopwatchAction('/api/stopwatch/manual', payload, true);
   }
 
   async function handleSaveBlock(payload: {
@@ -354,8 +390,9 @@ export function DashboardClient() {
     endMin: number;
     notes: string | null;
   }) {
+    setGlobalError(null);
     if (payload.id) {
-      await apiJson(`/api/calendar/${payload.id}`, {
+      await authedApiJson(`/api/calendar/${payload.id}`, {
         method: 'PATCH',
         body: JSON.stringify({
           title: payload.title,
@@ -369,7 +406,7 @@ export function DashboardClient() {
         }),
       });
     } else {
-      await apiJson('/api/calendar', {
+      await authedApiJson('/api/calendar', {
         method: 'POST',
         body: JSON.stringify({
           title: payload.title,
@@ -387,7 +424,8 @@ export function DashboardClient() {
   }
 
   async function handleDeleteBlock(id: string) {
-    await apiJson(`/api/calendar/${id}`, { method: 'DELETE' });
+    setGlobalError(null);
+    await authedApiJson(`/api/calendar/${id}`, { method: 'DELETE' });
     await fetchCalendarRange(selectedDateKey, calendarMode, todayDateKey);
   }
 
@@ -398,11 +436,13 @@ export function DashboardClient() {
     countValue?: number | null;
     inMosque?: boolean;
   }) {
-    await apiJson('/api/habits/log', {
-      method: 'POST',
-      body: JSON.stringify(input),
-    });
-    await fetchHabits(todayDateKey);
+    await runDirectMutation(async () => {
+      await authedApiJson('/api/habits/log', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      });
+      await fetchHabits(todayDateKey);
+    }, 'تعذر تحديث حالة العادة');
   }
 
   async function handleCreateCustomHabit(input: {
@@ -410,7 +450,8 @@ export function DashboardClient() {
     targetLabel?: string | null;
     tracksCount?: boolean;
   }) {
-    await apiJson('/api/habits/custom', {
+    setGlobalError(null);
+    await authedApiJson('/api/habits/custom', {
       method: 'POST',
       body: JSON.stringify(input),
     });
@@ -421,23 +462,28 @@ export function DashboardClient() {
     habitId: string,
     patch: { title?: string; isActive?: boolean }
   ) {
-    await apiJson(`/api/habits/${habitId}`, {
-      method: 'PATCH',
-      body: JSON.stringify(patch),
-    });
-    await fetchHabits(todayDateKey);
+    await runDirectMutation(async () => {
+      await authedApiJson(`/api/habits/${habitId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+      await fetchHabits(todayDateKey);
+    }, 'تعذر تحديث العادة');
   }
 
   async function handleToggleTodayTask(taskId: string, completed: boolean) {
-    await apiJson(`/api/tasks/top3/${taskId}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ completed }),
-    });
-    await fetchHabits(todayDateKey);
+    await runDirectMutation(async () => {
+      await authedApiJson(`/api/tasks/top3/${taskId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ completed }),
+      });
+      await fetchHabits(todayDateKey);
+    }, 'تعذر تحديث حالة المهمة');
   }
 
   async function handleSaveTomorrowTasks(forDate: string, titles: string[]) {
-    await apiJson('/api/tasks/top3', {
+    setGlobalError(null);
+    await authedApiJson('/api/tasks/top3', {
       method: 'POST',
       body: JSON.stringify({ forDate, titles }),
     });
@@ -445,7 +491,8 @@ export function DashboardClient() {
   }
 
   async function handleSaveSettings(patch: Record<string, unknown>): Promise<AppSettingsData> {
-    const updated = await apiJson<AppSettingsData>('/api/settings', {
+    setGlobalError(null);
+    const updated = await authedApiJson<AppSettingsData>('/api/settings', {
       method: 'PATCH',
       body: JSON.stringify(patch),
     });
@@ -459,7 +506,8 @@ export function DashboardClient() {
   }
 
   async function handleCreateSubject(input: { name: string; color: string }) {
-    await apiJson('/api/subjects', {
+    setGlobalError(null);
+    await authedApiJson('/api/subjects', {
       method: 'POST',
       body: JSON.stringify(input),
     });
@@ -475,14 +523,16 @@ export function DashboardClient() {
     color?: string;
     isArchived?: boolean;
   }) {
-    await apiJson('/api/subjects', {
-      method: 'PATCH',
-      body: JSON.stringify(patch),
-    });
-    await Promise.all([
-      fetchCalendarRange(selectedDateKey, calendarMode, todayDateKey),
-      fetchStopwatch(false),
-    ]);
+    await runDirectMutation(async () => {
+      await authedApiJson('/api/subjects', {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+      await Promise.all([
+        fetchCalendarRange(selectedDateKey, calendarMode, todayDateKey),
+        fetchStopwatch(false),
+      ]);
+    }, 'تعذر تحديث المادة');
   }
 
   async function handleEnableWebPush() {
@@ -513,11 +563,11 @@ export function DashboardClient() {
       });
     }
 
-    await apiJson('/api/push/subscribe', {
+    await authedApiJson('/api/push/subscribe', {
       method: 'POST',
       body: JSON.stringify(subscription.toJSON()),
     });
-    const updatedPush = await apiJson<PushStatusPayload>('/api/push/subscribe');
+    const updatedPush = await authedApiJson<PushStatusPayload>('/api/push/subscribe');
     setPushStatus(updatedPush);
   }
 
@@ -526,16 +576,20 @@ export function DashboardClient() {
       const registration = await navigator.serviceWorker.getRegistration('/sw.js');
       const subscription = await registration?.pushManager.getSubscription();
       if (subscription) {
-        await apiJson('/api/push/subscribe', {
+        await authedApiJson('/api/push/subscribe', {
           method: 'DELETE',
           body: JSON.stringify({ endpoint: subscription.endpoint }),
         });
         await subscription.unsubscribe();
       }
     }
-    const updatedPush = await apiJson<PushStatusPayload>('/api/push/subscribe');
+    const updatedPush = await authedApiJson<PushStatusPayload>('/api/push/subscribe');
     setPushStatus(updatedPush);
   }
+
+  const handleCloseFocusOverlay = useCallback(() => {
+    setFocusOverlayOpen(false);
+  }, []);
 
   function openFocusMode() {
     setFocusOverlayOpen(true);
@@ -598,13 +652,14 @@ export function DashboardClient() {
         <div className="max-w-[1600px] w-full mx-auto px-3 sm:px-5 pt-3">
           <div
             role="alert"
-            className="rounded-xl border border-red-500/40 bg-red-500/12 px-4 py-2.5 text-sm text-red-200 flex items-center justify-between gap-2"
+            data-testid="global-error-banner"
+            className="rounded-xl border tone-red px-4 py-2.5 text-sm flex items-center justify-between gap-2"
           >
             <span>{globalError}</span>
             <button
               type="button"
               onClick={() => setGlobalError(null)}
-              className="text-xs underline cursor-pointer"
+              className="text-xs font-bold underline cursor-pointer"
             >
               إغلاق
             </button>
@@ -756,7 +811,7 @@ export function DashboardClient() {
           type="button"
           onClick={() => setActiveTab('calendar')}
           className={`py-2.5 flex flex-col items-center gap-0.5 text-[11px] font-bold cursor-pointer ${
-            activeTab === 'calendar' ? 'text-emerald-400' : 'text-[var(--text-muted)]'
+            activeTab === 'calendar' ? 'text-[var(--tone-emerald-strong)]' : 'text-[var(--text-muted)]'
           }`}
         >
           <CalendarDays className="h-4 w-4" />
@@ -766,7 +821,7 @@ export function DashboardClient() {
           type="button"
           onClick={() => setActiveTab('focus')}
           className={`py-2.5 flex flex-col items-center gap-0.5 text-[11px] font-bold cursor-pointer ${
-            activeTab === 'focus' ? 'text-emerald-400' : 'text-[var(--text-muted)]'
+            activeTab === 'focus' ? 'text-[var(--tone-emerald-strong)]' : 'text-[var(--text-muted)]'
           }`}
         >
           <Timer className="h-4 w-4" />
@@ -776,7 +831,7 @@ export function DashboardClient() {
           type="button"
           onClick={() => setActiveTab('habits')}
           className={`py-2.5 flex flex-col items-center gap-0.5 text-[11px] font-bold cursor-pointer ${
-            activeTab === 'habits' ? 'text-emerald-400' : 'text-[var(--text-muted)]'
+            activeTab === 'habits' ? 'text-[var(--tone-emerald-strong)]' : 'text-[var(--text-muted)]'
           }`}
         >
           <CheckSquare className="h-4 w-4" />
@@ -786,7 +841,7 @@ export function DashboardClient() {
           type="button"
           onClick={() => setActiveTab('reports')}
           className={`py-2.5 flex flex-col items-center gap-0.5 text-[11px] font-bold cursor-pointer ${
-            activeTab === 'reports' ? 'text-emerald-400' : 'text-[var(--text-muted)]'
+            activeTab === 'reports' ? 'text-[var(--tone-emerald-strong)]' : 'text-[var(--text-muted)]'
           }`}
         >
           <BarChart3 className="h-4 w-4" />
@@ -821,7 +876,7 @@ export function DashboardClient() {
         onStart={() => void handleStartStopwatch()}
         onPause={() => void handlePauseStopwatch()}
         onLap={() => void handleLapStopwatch()}
-        onClose={() => setFocusOverlayOpen(false)}
+        onClose={handleCloseFocusOverlay}
       />
     </div>
   );

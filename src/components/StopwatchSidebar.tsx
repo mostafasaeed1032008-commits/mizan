@@ -95,13 +95,6 @@ export function StopwatchSidebar({
   const dragOriginRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
     null
   );
-  const pipWindowRef = useRef<Window | null>(null);
-  const callbacksRef = useRef({ onStart, onPause, onLap });
-
-  useEffect(() => {
-    callbacksRef.current = { onStart, onPause, onLap };
-  }, [onStart, onPause, onLap]);
-
   const isRunning = Boolean(snapshot?.activeSession);
   const isLocked = Boolean(snapshot?.isLocked);
   const isBlock4Protected = Boolean(snapshot?.isBlock4Protected);
@@ -109,6 +102,13 @@ export function StopwatchSidebar({
   const currentSubject =
     activeSubjects.find((s) => s.id === (snapshot?.activeSession?.subjectId ?? selectedSubjectId)) ??
     null;
+
+  const pipWindowRef = useRef<Window | null>(null);
+  const callbacksRef = useRef({ onStart, onPause, onLap, isRunning });
+
+  useEffect(() => {
+    callbacksRef.current = { onStart, onPause, onLap, isRunning };
+  }, [onStart, onPause, onLap, isRunning]);
 
   // Keep Document Picture-in-Picture window DOM synchronized with live timer
   useEffect(() => {
@@ -183,7 +183,7 @@ export function StopwatchSidebar({
           toggleBtn.style.backgroundColor = isRunning ? '#d97706' : '#059669';
           toggleBtn.addEventListener('click', () => {
             if (pipWindowRef.current?.closed) return;
-            if (isRunning) {
+            if (callbacksRef.current.isRunning) {
               void callbacksRef.current.onPause();
             } else {
               void callbacksRef.current.onStart();
@@ -273,13 +273,13 @@ export function StopwatchSidebar({
     return (
       <div
         data-testid="mobile-stopwatch-bar"
-        className="md:hidden sticky top-[116px] z-20 mx-3 mt-2 rounded-2xl mizan-card px-3.5 py-2.5 flex items-center justify-between gap-2"
+        className="md:hidden sticky top-2 z-20 mx-3 mt-2 rounded-2xl mizan-card px-3.5 py-2.5 flex items-center justify-between gap-2"
       >
         <div className="min-w-0">
           <div className="text-[11px] text-[var(--text-muted)] truncate">
             {currentSubject?.name ?? 'Solo XP'} {isLocked ? '• 🔒 مقفول' : ''}
           </div>
-          <div className="text-xl font-extrabold tabular-nums text-emerald-400">
+          <div className="text-xl font-extrabold tabular-nums text-[var(--tone-emerald-strong)]">
             {formatSecondsToHHMMSS(liveXpSeconds)}
           </div>
         </div>
@@ -343,7 +343,7 @@ export function StopwatchSidebar({
             </p>
           </div>
           {isRunning && (
-            <span className="px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs font-bold animate-pulse">
+            <span className="px-2.5 py-1 rounded-full border tone-emerald text-xs font-bold animate-pulse">
               نشط الآن
             </span>
           )}
@@ -354,9 +354,9 @@ export function StopwatchSidebar({
           <div
             role="status"
             data-testid="stopwatch-locked-badge"
-            className="rounded-xl border border-red-500/45 bg-red-500/12 px-3 py-2.5 text-xs text-red-200 flex items-center gap-2"
+            className="rounded-xl border tone-red px-3 py-2.5 text-xs flex items-center gap-2"
           >
-            <Lock className="h-4 w-4 shrink-0 text-red-400" />
+            <Lock className="h-4 w-4 shrink-0 text-[var(--tone-red-strong)]" />
             <span>تم قفل اليوم بعد إرسال التقرير الليلي — التعديل معطل نهائياً.</span>
           </div>
         )}
@@ -366,9 +366,9 @@ export function StopwatchSidebar({
           <div
             role="status"
             data-testid="block4-gentle-warning"
-            className="rounded-xl border border-amber-500/45 bg-amber-500/12 px-3 py-2 text-xs text-amber-200 flex items-center gap-2"
+            className="rounded-xl border tone-amber px-3 py-2 text-xs flex items-center gap-2"
           >
-            <ShieldAlert className="h-4 w-4 shrink-0 text-amber-400" />
+            <ShieldAlert className="h-4 w-4 shrink-0 text-[var(--tone-amber-strong)]" />
             <span>Block 4 وقت راحة وأسرة محمي — خذ راحتك ولا ترهق نفسك.</span>
           </div>
         )}
@@ -383,7 +383,7 @@ export function StopwatchSidebar({
           </div>
           <div className="text-xs text-[var(--text-muted)] tabular-nums">
             الجلسة الحالية:{' '}
-            <span className="font-bold text-emerald-400">
+            <span className="font-bold text-[var(--tone-emerald-strong)]">
               {formatSecondsToHHMMSS(liveLapSeconds)}
             </span>
           </div>
@@ -416,7 +416,7 @@ export function StopwatchSidebar({
         {errorMsg && (
           <div
             role="alert"
-            className="rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300"
+            className="rounded-xl border tone-red px-3 py-2 text-xs"
           >
             {errorMsg}
           </div>
@@ -455,7 +455,7 @@ export function StopwatchSidebar({
             data-testid="stopwatch-lap-btn"
             className="col-span-1 py-2.5 px-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-45 text-sm font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
           >
-            <Flag className="h-4 w-4 text-emerald-400" />
+            <Flag className="h-4 w-4 text-[var(--tone-emerald-strong)]" />
             <span>لفة (Lap)</span>
           </button>
         </div>
@@ -467,7 +467,7 @@ export function StopwatchSidebar({
             onClick={handleToggleFloatingPip}
             className="py-2 px-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer"
           >
-            <PictureInPicture2 className="h-3.5 w-3.5 text-blue-400" />
+            <PictureInPicture2 className="h-3.5 w-3.5 text-[var(--tone-blue-strong)]" />
             <span>نافذة عائمة</span>
           </button>
 
@@ -477,7 +477,7 @@ export function StopwatchSidebar({
             data-testid="focus-fullscreen-btn"
             className="py-2 px-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer"
           >
-            <Maximize2 className="h-3.5 w-3.5 text-emerald-400" />
+            <Maximize2 className="h-3.5 w-3.5 text-[var(--tone-emerald-strong)]" />
             <span>ملء الشاشة</span>
           </button>
 
@@ -488,7 +488,7 @@ export function StopwatchSidebar({
             data-testid="manual-adjust-btn"
             className="py-2 px-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-45 text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer"
           >
-            <Edit3 className="h-3.5 w-3.5 text-amber-400" />
+            <Edit3 className="h-3.5 w-3.5 text-[var(--tone-amber-strong)]" />
             <span>تعديل يدوي</span>
           </button>
         </div>
@@ -514,12 +514,12 @@ export function StopwatchSidebar({
                       {session.subjectName ?? 'مذاكرة فردية'}
                     </span>
                     {session.source === 'manual' && (
-                      <span className="px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 text-[10px]">
+                      <span className="px-1.5 py-0.2 rounded border tone-amber text-[10px]">
                         يدوي
                       </span>
                     )}
                   </div>
-                  <span className="tabular-nums font-bold text-emerald-400 shrink-0">
+                  <span className="tabular-nums font-bold text-[var(--tone-emerald-strong)] shrink-0">
                     {session.isActive
                       ? formatSecondsToHHMMSS(liveLapSeconds)
                       : formatSecondsToHHMMSS(session.durationSeconds)}
@@ -544,7 +544,7 @@ export function StopwatchSidebar({
             <button
               type="button"
               onClick={onOpenHabitsTab}
-              className="text-xs font-bold text-emerald-400 hover:underline cursor-pointer"
+              className="text-xs font-bold text-[var(--tone-emerald-strong)] hover:underline cursor-pointer"
             >
               عرض الكل ←
             </button>
@@ -553,19 +553,19 @@ export function StopwatchSidebar({
           <div className="grid grid-cols-3 gap-2 text-center">
             <div className="rounded-xl bg-[var(--bg-surface-elevated)] p-2">
               <div className="text-[11px] text-[var(--text-muted)]">الصلوات</div>
-              <div className="text-sm font-extrabold tabular-nums text-emerald-400">
+              <div className="text-sm font-extrabold tabular-nums text-[var(--tone-emerald-strong)]">
                 {prayersCompletedCount}/5
               </div>
             </div>
             <div className="rounded-xl bg-[var(--bg-surface-elevated)] p-2">
               <div className="text-[11px] text-[var(--text-muted)]">الأذكار</div>
-              <div className="text-sm font-extrabold tabular-nums text-blue-400">
+              <div className="text-sm font-extrabold tabular-nums text-[var(--tone-blue-strong)]">
                 {adhkarCompletedCount}/{Math.max(3, adhkarHabits.length)}
               </div>
             </div>
             <div className="rounded-xl bg-[var(--bg-surface-elevated)] p-2">
               <div className="text-[11px] text-[var(--text-muted)]">القرآن</div>
-              <div className="text-sm font-extrabold tabular-nums text-amber-400">
+              <div className="text-sm font-extrabold tabular-nums text-[var(--tone-amber-strong)]">
                 {quranHabit?.countValue ?? 0} ص
               </div>
             </div>
@@ -587,7 +587,7 @@ export function StopwatchSidebar({
               >
                 <span className="flex items-center gap-2 truncate">
                   {habit.completed ? (
-                    <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                    <CheckCircle2 className="h-4 w-4 text-[var(--tone-emerald-strong)] shrink-0" />
                   ) : (
                     <Circle className="h-4 w-4 text-[var(--text-muted)] shrink-0" />
                   )}
@@ -596,7 +596,7 @@ export function StopwatchSidebar({
                   </span>
                 </span>
                 {habit.tracksCount && habit.countValue > 0 && (
-                  <span className="text-[11px] tabular-nums text-amber-300">
+                  <span className="text-[11px] tabular-nums text-[var(--tone-amber-strong)]">
                     {habit.countValue} ص
                   </span>
                 )}
@@ -647,13 +647,13 @@ export function StopwatchSidebar({
               type="button"
               onClick={() => setFloatingFallbackOpen(false)}
               aria-label="إغلاق النافذة العائمة"
-              className="p-0.5 hover:text-white cursor-pointer"
+              className="p-0.5 hover:text-[var(--text-primary)] cursor-pointer"
             >
               <X className="h-3.5 w-3.5" />
             </button>
           </div>
 
-          <div className="text-2xl font-extrabold tabular-nums text-center text-emerald-400">
+          <div className="text-2xl font-extrabold tabular-nums text-center text-[var(--tone-emerald-strong)]">
             {formatSecondsToHHMMSS(liveXpSeconds)}
           </div>
 
@@ -793,7 +793,7 @@ export function StopwatchSidebar({
               {manualError && (
                 <div
                   role="alert"
-                  className="rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300"
+                  className="rounded-xl border tone-red px-3 py-2 text-xs"
                 >
                   {manualError}
                 </div>

@@ -150,6 +150,7 @@ async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) 
 
   let sessionSeq = 1;
   let excuseRequestCount = 0;
+  let nextHabitLogFailureStatus: number | null = null;
 
   const habits = [
     {
@@ -302,7 +303,14 @@ async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) 
       if (pathname === '/api/settings') {
         if (method === 'PATCH') {
           const patch = (req.postDataJSON() ?? {}) as Record<string, unknown>;
-          settings = { ...settings, ...patch };
+          const { regeneratePairToken, ...rest } = patch;
+          settings = { ...settings, ...rest };
+          if (regeneratePairToken === 'user' || regeneratePairToken === 'both') {
+            settings.pairTokenUser = `usr-token-${Date.now()}`;
+          }
+          if (regeneratePairToken === 'friend' || regeneratePairToken === 'both') {
+            settings.pairTokenFriend = `frd-token-${Date.now()}`;
+          }
         }
         return route.fulfill({ json: settings });
       }
@@ -536,6 +544,14 @@ async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) 
       }
 
       if (pathname === '/api/habits/log') {
+        if (nextHabitLogFailureStatus !== null) {
+          const status = nextHabitLogFailureStatus;
+          nextHabitLogFailureStatus = null;
+          return route.fulfill({
+            status,
+            json: { error: status === 401 ? 'Unauthorized' : 'Simulated server error' },
+          });
+        }
         const body = (req.postDataJSON() ?? {}) as {
           habitId: string;
           completed: boolean;
@@ -631,6 +647,9 @@ async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) 
 
   return {
     getExcuseRequestCount: () => excuseRequestCount,
+    setNextHabitLogFailure: (status: number | null) => {
+      nextHabitLogFailureStatus = status;
+    },
   };
 }
 
@@ -691,9 +710,36 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     await page.getByTestId('stopwatch-lap-btn').click();
     await expect(page.getByTestId('stopwatch-card')).toContainText('جلسات اليوم (2)');
 
-    // Focus Overlay open/close
+    // Focus Overlay stays open across >1.5s timer ticks without exiting fullscreen
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        __mizanExitFullscreenCount?: number;
+        __mizanFakeFsActive?: boolean;
+      };
+      w.__mizanExitFullscreenCount = 0;
+      w.__mizanFakeFsActive = false;
+      document.documentElement.requestFullscreen = async () => {
+        w.__mizanFakeFsActive = true;
+      };
+      Object.defineProperty(document, 'fullscreenElement', {
+        configurable: true,
+        get: () => (w.__mizanFakeFsActive ? document.documentElement : null),
+      });
+      document.exitFullscreen = async () => {
+        w.__mizanExitFullscreenCount = (w.__mizanExitFullscreenCount ?? 0) + 1;
+        w.__mizanFakeFsActive = false;
+      };
+    });
     await page.getByTestId('focus-fullscreen-btn').click();
     await expect(page.getByTestId('focus-overlay')).toBeVisible();
+    await page.waitForTimeout(1600);
+    await expect(page.getByTestId('focus-overlay')).toBeVisible();
+    const exitCallsWhileOpen = await page.evaluate(
+      () =>
+        (window as unknown as { __mizanExitFullscreenCount?: number }).__mizanExitFullscreenCount ??
+        0
+    );
+    expect(exitCallsWhileOpen).toBe(0);
     await page.getByRole('button', { name: 'إغلاق ملء الشاشة' }).click();
     await expect(page.getByTestId('focus-overlay')).toBeHidden();
 
@@ -741,6 +787,84 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
 
     await page.getByTestId('theme-toggle-button').click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+
+    // Settings save persists and keeps confirmation banner visible; pair token regeneration keeps unsaved edits
+    await page.locator('#cfg-city').fill('القاهرة، مصر');
+    await page.getByRole('button', { name: 'توليد كود حسابي' }).click();
+    await expect(page.locator('#cfg-city')).toHaveValue('القاهرة، مصر');
+    await page.getByRole('button', { name: 'حفظ الإعدادات' }).click();
+    await expect(page.getByTestId('settings-saved-banner')).toContainText(
+      'تم حفظ الإعدادات وإعادة حساب جدول الصلوات بنجاح'
+    );
+
+    // Light Mode contrast verification on Dua card & Calendar Block 4
+    await page.getByRole('button', { name: /العادات والمهام/ }).click();
+    const duaTitleRgb = await page.getByTestId('preserved-dua-card').evaluate((el) => {
+      const header = el.querySelector('div');
+      return header ? getComputedStyle(header).color : '';
+    });
+    const rgbMatch = /rgb\((\d+),\s*(\d+),\s*(\d+)\)/.exec(duaTitleRgb);
+    expect(rgbMatch).not.toBeNull();
+    if (rgbMatch) {
+      const luminance =
+        0.2126 * Number(rgbMatch[1]) +
+        0.7152 * Number(rgbMatch[2]) +
+        0.0722 * Number(rgbMatch[3]);
+      expect(luminance).toBeLessThan(130);
+    }
+
+    // Error banner displays cleanly on 500 and 401 redirects to /login with no unhandled rejections
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    mockHandle.setNextHabitLogFailure(500);
+    await page.getByRole('button', { name: /صلّيت في وقتها/ }).first().click();
+    await expect(page.getByTestId('global-error-banner')).toBeVisible();
+    await page.getByTestId('global-error-banner').getByRole('button', { name: 'إغلاق' }).click();
+
+    mockHandle.setNextHabitLogFailure(401);
+    await page.getByRole('button', { name: /صلّيت في وقتها/ }).first().click();
+    await expect(page).toHaveURL(/\/login/);
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('toggles Document Picture-in-Picture Play/Pause cleanly across repeated clicks', async ({
+    page,
+  }) => {
+    await installStatefulApiMocks(page);
+    await page.addInitScript(() => {
+      Object.defineProperty(window, 'documentPictureInPicture', {
+        configurable: true,
+        value: {
+          requestWindow: async () => {
+            const iframe = document.createElement('iframe');
+            iframe.id = 'mizan-pip-test-frame';
+            iframe.style.cssText =
+              'position:fixed;left:10px;bottom:10px;width:340px;height:210px;z-index:9999;';
+            document.body.appendChild(iframe);
+            return iframe.contentWindow as Window;
+          },
+        },
+      });
+    });
+
+    await loginWithPasscode(page, '1234');
+    await expect(page).toHaveURL(/\/$/);
+
+    await page.getByRole('button', { name: 'نافذة عائمة' }).click();
+    const pipFrame = page.frameLocator('#mizan-pip-test-frame');
+    const pipToggle = pipFrame.locator('#mizan-pip-toggle');
+    await expect(pipToggle).toHaveText('▶ ابدأ');
+
+    // First click starts stopwatch
+    await pipToggle.click();
+    await expect(pipToggle).toHaveText('⏸ إيقاف');
+    await expect(page.getByTestId('stopwatch-pause-btn')).toBeVisible();
+
+    // Second click pauses stopwatch (verifies no stale closure)
+    await pipToggle.click();
+    await expect(pipToggle).toHaveText('▶ ابدأ');
+    await expect(page.getByTestId('stopwatch-start-btn')).toBeVisible();
   });
 
   test('disables stopwatch controls and manual adjustments when day is locked after report', async ({

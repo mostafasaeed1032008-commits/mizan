@@ -18,6 +18,48 @@ html[data-theme="dark"] {
   --accent-purple: #8b5cf6;
   --accent-red: #ef4444;
   --shadow-card: 0 12px 32px rgba(0, 0, 0, 0.35);
+
+  --tone-emerald-text: #6ee7b7;
+  --tone-emerald-strong: #34d399;
+  --tone-emerald-bg: rgba(16, 185, 129, 0.15);
+  --tone-emerald-border: rgba(16, 185, 129, 0.45);
+
+  --tone-blue-text: #93c5fd;
+  --tone-blue-strong: #60a5fa;
+  --tone-blue-bg: rgba(59, 130, 246, 0.14);
+  --tone-blue-border: rgba(59, 130, 246, 0.5);
+
+  --tone-amber-text: #fde68a;
+  --tone-amber-strong: #fbbf24;
+  --tone-amber-bg: rgba(245, 158, 11, 0.15);
+  --tone-amber-border: rgba(245, 158, 11, 0.55);
+
+  --tone-purple-text: #ddd6fe;
+  --tone-purple-strong: #c4b5fd;
+  --tone-purple-bg: rgba(139, 92, 246, 0.22);
+  --tone-purple-border: rgba(167, 139, 250, 0.65);
+
+  --tone-red-text: #fca5a5;
+  --tone-red-strong: #f87171;
+  --tone-red-bg: rgba(239, 68, 68, 0.14);
+  --tone-red-border: rgba(239, 68, 68, 0.45);
+
+  --tone-indigo-text: #c7d2fe;
+  --tone-indigo-strong: #a5b4fc;
+  --tone-indigo-bg: rgba(99, 102, 241, 0.12);
+  --tone-indigo-border: rgba(99, 102, 241, 0.42);
+
+  --tone-teal-text: #99f6e4;
+  --tone-teal-strong: #5eead4;
+  --tone-teal-bg: rgba(20, 184, 166, 0.12);
+  --tone-teal-border: rgba(20, 184, 166, 0.45);
+
+  --tone-slate-text: #e2e8f0;
+  --tone-slate-bg: rgba(100, 116, 139, 0.12);
+  --tone-slate-border: rgba(148, 163, 184, 0.4);
+
+  --dua-card-bg: linear-gradient(135deg, rgba(6, 78, 59, 0.55) 0%, #111827 52%, rgba(120, 53, 15, 0.32) 100%);
+  --dua-card-border: rgba(245, 158, 11, 0.45);
 }
 
 html[data-theme="light"],
@@ -31,13 +73,55 @@ html.light {
   --border-strong: #cbd5e1;
   --text-primary: #0f172a;
   --text-secondary: #334155;
-  --text-muted: #64748b;
+  --text-muted: #475569;
   --accent-emerald: #059669;
   --accent-blue: #2563eb;
   --accent-amber: #d97706;
   --accent-purple: #7c3aed;
   --accent-red: #dc2626;
   --shadow-card: 0 10px 28px rgba(15, 23, 42, 0.08);
+
+  --tone-emerald-text: #065f46;
+  --tone-emerald-strong: #047857;
+  --tone-emerald-bg: rgba(16, 185, 129, 0.13);
+  --tone-emerald-border: rgba(5, 150, 105, 0.45);
+
+  --tone-blue-text: #1e40af;
+  --tone-blue-strong: #1d4ed8;
+  --tone-blue-bg: rgba(59, 130, 246, 0.11);
+  --tone-blue-border: rgba(37, 99, 235, 0.45);
+
+  --tone-amber-text: #92400e;
+  --tone-amber-strong: #b45309;
+  --tone-amber-bg: rgba(245, 158, 11, 0.15);
+  --tone-amber-border: rgba(217, 119, 6, 0.5);
+
+  --tone-purple-text: #5b21b6;
+  --tone-purple-strong: #6d28d9;
+  --tone-purple-bg: rgba(139, 92, 246, 0.14);
+  --tone-purple-border: rgba(124, 58, 237, 0.45);
+
+  --tone-red-text: #991b1b;
+  --tone-red-strong: #b91c1c;
+  --tone-red-bg: rgba(239, 68, 68, 0.1);
+  --tone-red-border: rgba(220, 38, 38, 0.45);
+
+  --tone-indigo-text: #3730a3;
+  --tone-indigo-strong: #4338ca;
+  --tone-indigo-bg: rgba(99, 102, 241, 0.11);
+  --tone-indigo-border: rgba(79, 70, 229, 0.35);
+
+  --tone-teal-text: #115e59;
+  --tone-teal-strong: #0f766e;
+  --tone-teal-bg: rgba(20, 184, 166, 0.11);
+  --tone-teal-border: rgba(13, 148, 136, 0.4);
+
+  --tone-slate-text: #334155;
+  --tone-slate-bg: rgba(100, 116, 139, 0.08);
+  --tone-slate-border: rgba(100, 116, 139, 0.32);
+
+  --dua-card-bg: linear-gradient(135deg, #ecfdf5 0%, #ffffff 55%, #fffbeb 100%);
+  --dua-card-border: rgba(217, 119, 6, 0.45);
 }
 
 @theme inline {
@@ -64,6 +148,60 @@ body {
   background-color: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   box-shadow: var(--shadow-card);
+}
+
+.mizan-dua-card {
+  background: var(--dua-card-bg);
+  border: 1px solid var(--dua-card-border);
+  box-shadow: var(--shadow-card);
+}
+
+.tone-emerald {
+  background-color: var(--tone-emerald-bg);
+  border-color: var(--tone-emerald-border);
+  color: var(--tone-emerald-text);
+}
+
+.tone-blue {
+  background-color: var(--tone-blue-bg);
+  border-color: var(--tone-blue-border);
+  color: var(--tone-blue-text);
+}
+
+.tone-amber {
+  background-color: var(--tone-amber-bg);
+  border-color: var(--tone-amber-border);
+  color: var(--tone-amber-text);
+}
+
+.tone-purple {
+  background-color: var(--tone-purple-bg);
+  border-color: var(--tone-purple-border);
+  color: var(--tone-purple-text);
+}
+
+.tone-red {
+  background-color: var(--tone-red-bg);
+  border-color: var(--tone-red-border);
+  color: var(--tone-red-text);
+}
+
+.tone-indigo {
+  background-color: var(--tone-indigo-bg);
+  border-color: var(--tone-indigo-border);
+  color: var(--tone-indigo-text);
+}
+
+.tone-teal {
+  background-color: var(--tone-teal-bg);
+  border-color: var(--tone-teal-border);
+  color: var(--tone-teal-text);
+}
+
+.tone-slate {
+  background-color: var(--tone-slate-bg);
+  border-color: var(--tone-slate-border);
+  color: var(--tone-slate-text);
 }
 
 .mizan-scroll::-webkit-scrollbar {

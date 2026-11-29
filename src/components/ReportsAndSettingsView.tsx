@@ -67,6 +67,22 @@ const DEFAULT_OFFSETS: PrayerOffsetsMap = {
   Isha: 0,
 };
 
+interface SettingsDraft {
+  cityName?: string;
+  lat?: string;
+  lng?: string;
+  prayerMethod?: string;
+  globalOffsetMin?: string;
+  prayerOffsets?: PrayerOffsetsMap;
+  wakeOffsetMin?: string;
+  sleepTargetMin?: string;
+  morningGraceMin?: string;
+  dailyXpTargetMin?: string;
+  reportMode?: 'before_sleep' | 'fixed';
+  reportFixedTime?: string;
+  theme?: 'dark' | 'light';
+}
+
 function SettingsEditorForm({
   settings,
   onSaveSettings,
@@ -74,27 +90,24 @@ function SettingsEditorForm({
   settings: AppSettingsData | null;
   onSaveSettings: (patch: Record<string, unknown>) => Promise<AppSettingsData>;
 }) {
-  const [cityName, setCityName] = useState(settings?.cityName ?? 'المحمودية، البحيرة، مصر');
-  const [lat, setLat] = useState(String(settings?.lat ?? 31.1839));
-  const [lng, setLng] = useState(String(settings?.lng ?? 30.5242));
-  const [prayerMethod, setPrayerMethod] = useState(String(settings?.prayerMethod ?? 5));
-  const [globalOffsetMin, setGlobalOffsetMin] = useState(String(settings?.globalOffsetMin ?? 0));
-  const [prayerOffsets, setPrayerOffsets] = useState<PrayerOffsetsMap>(
-    settings?.prayerOffsetsJson ?? DEFAULT_OFFSETS
-  );
-  const [wakeOffsetMin, setWakeOffsetMin] = useState(String(settings?.wakeOffsetMin ?? 20));
-  const [sleepTargetMin, setSleepTargetMin] = useState(String(settings?.sleepTargetMin ?? 450));
-  const [morningGraceMin, setMorningGraceMin] = useState(String(settings?.morningGraceMin ?? 50));
-  const [dailyXpTargetMin, setDailyXpTargetMin] = useState(String(settings?.dailyXpTargetMin ?? 360));
-  const [reportMode, setReportMode] = useState<'before_sleep' | 'fixed'>(
-    settings?.reportMode ?? 'before_sleep'
-  );
-  const [reportFixedTime, setReportFixedTime] = useState(settings?.reportFixedTime ?? '21:00');
-  const [theme, setTheme] = useState<'dark' | 'light'>(settings?.theme ?? 'dark');
-
+  const [draft, setDraft] = useState<SettingsDraft>({});
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [settingsMsg, setSettingsMsg] = useState<string | null>(null);
   const [settingsErr, setSettingsErr] = useState<string | null>(null);
+
+  const cityName = draft.cityName ?? (settings?.cityName ?? 'المحمودية، البحيرة، مصر');
+  const lat = draft.lat ?? String(settings?.lat ?? 31.1839);
+  const lng = draft.lng ?? String(settings?.lng ?? 30.5242);
+  const prayerMethod = draft.prayerMethod ?? String(settings?.prayerMethod ?? 5);
+  const globalOffsetMin = draft.globalOffsetMin ?? String(settings?.globalOffsetMin ?? 0);
+  const prayerOffsets = draft.prayerOffsets ?? (settings?.prayerOffsetsJson ?? DEFAULT_OFFSETS);
+  const wakeOffsetMin = draft.wakeOffsetMin ?? String(settings?.wakeOffsetMin ?? 20);
+  const sleepTargetMin = draft.sleepTargetMin ?? String(settings?.sleepTargetMin ?? 450);
+  const morningGraceMin = draft.morningGraceMin ?? String(settings?.morningGraceMin ?? 50);
+  const dailyXpTargetMin = draft.dailyXpTargetMin ?? String(settings?.dailyXpTargetMin ?? 360);
+  const reportMode = draft.reportMode ?? (settings?.reportMode ?? 'before_sleep');
+  const reportFixedTime = draft.reportFixedTime ?? (settings?.reportFixedTime ?? '21:00');
+  const theme = draft.theme ?? (settings?.theme ?? 'dark');
 
   async function handleSaveSettingsSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -125,6 +138,7 @@ function SettingsEditorForm({
         reportFixedTime,
         theme,
       });
+      setDraft({});
       setSettingsMsg('تم حفظ الإعدادات وإعادة حساب جدول الصلوات بنجاح');
     } catch (error) {
       setSettingsErr(error instanceof Error ? error.message : 'تعذر حفظ الإعدادات');
@@ -144,7 +158,7 @@ function SettingsEditorForm({
             id="cfg-city"
             type="text"
             value={cityName}
-            onChange={(e) => setCityName(e.target.value)}
+            onChange={(e) => setDraft((prev) => ({ ...prev, cityName: e.target.value }))}
             className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm"
           />
         </div>
@@ -158,7 +172,7 @@ function SettingsEditorForm({
             type="number"
             step="0.0001"
             value={lat}
-            onChange={(e) => setLat(e.target.value)}
+            onChange={(e) => setDraft((prev) => ({ ...prev, lat: e.target.value }))}
             className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm tabular-nums"
           />
         </div>
@@ -172,7 +186,7 @@ function SettingsEditorForm({
             type="number"
             step="0.0001"
             value={lng}
-            onChange={(e) => setLng(e.target.value)}
+            onChange={(e) => setDraft((prev) => ({ ...prev, lng: e.target.value }))}
             className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm tabular-nums"
           />
         </div>
@@ -184,7 +198,7 @@ function SettingsEditorForm({
           <select
             id="cfg-method"
             value={prayerMethod}
-            onChange={(e) => setPrayerMethod(e.target.value)}
+            onChange={(e) => setDraft((prev) => ({ ...prev, prayerMethod: e.target.value }))}
             className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm"
           >
             <option value="5">الهيئة المصرية العامة للمساحة (5)</option>
@@ -207,7 +221,7 @@ function SettingsEditorForm({
             min={30}
             max={960}
             value={dailyXpTargetMin}
-            onChange={(e) => setDailyXpTargetMin(e.target.value)}
+            onChange={(e) => setDraft((prev) => ({ ...prev, dailyXpTargetMin: e.target.value }))}
             className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm tabular-nums"
           />
         </div>
@@ -222,7 +236,7 @@ function SettingsEditorForm({
             min={0}
             max={180}
             value={wakeOffsetMin}
-            onChange={(e) => setWakeOffsetMin(e.target.value)}
+            onChange={(e) => setDraft((prev) => ({ ...prev, wakeOffsetMin: e.target.value }))}
             className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm tabular-nums"
           />
         </div>
@@ -237,7 +251,7 @@ function SettingsEditorForm({
             min={180}
             max={720}
             value={sleepTargetMin}
-            onChange={(e) => setSleepTargetMin(e.target.value)}
+            onChange={(e) => setDraft((prev) => ({ ...prev, sleepTargetMin: e.target.value }))}
             className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm tabular-nums"
           />
         </div>
@@ -252,7 +266,7 @@ function SettingsEditorForm({
             min={0}
             max={180}
             value={morningGraceMin}
-            onChange={(e) => setMorningGraceMin(e.target.value)}
+            onChange={(e) => setDraft((prev) => ({ ...prev, morningGraceMin: e.target.value }))}
             className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm tabular-nums"
           />
         </div>
@@ -264,7 +278,12 @@ function SettingsEditorForm({
           <select
             id="cfg-report-mode"
             value={reportMode}
-            onChange={(e) => setReportMode(e.target.value as 'before_sleep' | 'fixed')}
+            onChange={(e) =>
+              setDraft((prev) => ({
+                ...prev,
+                reportMode: e.target.value as 'before_sleep' | 'fixed',
+              }))
+            }
             className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm"
           >
             <option value="before_sleep">قبل النوم بـ 15 دقيقة</option>
@@ -281,7 +300,7 @@ function SettingsEditorForm({
             type="time"
             disabled={reportMode !== 'fixed'}
             value={reportFixedTime}
-            onChange={(e) => setReportFixedTime(e.target.value)}
+            onChange={(e) => setDraft((prev) => ({ ...prev, reportFixedTime: e.target.value }))}
             className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm tabular-nums disabled:opacity-45"
           />
         </div>
@@ -299,7 +318,7 @@ function SettingsEditorForm({
             min={-180}
             max={180}
             value={globalOffsetMin}
-            onChange={(e) => setGlobalOffsetMin(e.target.value)}
+            onChange={(e) => setDraft((prev) => ({ ...prev, globalOffsetMin: e.target.value }))}
             className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-2.5 py-1.5 text-xs tabular-nums"
           />
         </div>
@@ -316,9 +335,12 @@ function SettingsEditorForm({
               max={180}
               value={prayerOffsets[key]}
               onChange={(e) =>
-                setPrayerOffsets((prev) => ({
+                setDraft((prev) => ({
                   ...prev,
-                  [key]: Math.trunc(Number(e.target.value) || 0),
+                  prayerOffsets: {
+                    ...(prev.prayerOffsets ?? prayerOffsets),
+                    [key]: Math.trunc(Number(e.target.value) || 0),
+                  },
                 }))
               }
               className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-2.5 py-1.5 text-xs tabular-nums"
@@ -333,7 +355,9 @@ function SettingsEditorForm({
           <select
             id="cfg-theme"
             value={theme}
-            onChange={(e) => setTheme(e.target.value as 'dark' | 'light')}
+            onChange={(e) =>
+              setDraft((prev) => ({ ...prev, theme: e.target.value as 'dark' | 'light' }))
+            }
             className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-2.5 py-1.5 text-xs"
           >
             <option value="dark">داكن (افتراضي)</option>
@@ -343,12 +367,16 @@ function SettingsEditorForm({
       </div>
 
       {settingsErr && (
-        <div className="rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+        <div role="alert" className="rounded-xl border tone-red px-3 py-2 text-xs">
           {settingsErr}
         </div>
       )}
       {settingsMsg && (
-        <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
+        <div
+          role="status"
+          data-testid="settings-saved-banner"
+          className="rounded-xl border tone-emerald px-3 py-2 text-xs font-semibold"
+        >
           {settingsMsg}
         </div>
       )}
@@ -481,7 +509,7 @@ export function ReportsAndSettingsView({
       <section className="rounded-2xl mizan-card p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-extrabold flex items-center gap-2">
-            <BarChart3 className="h-5 w-5 text-emerald-400" />
+            <BarChart3 className="h-5 w-5 text-[var(--tone-emerald-strong)]" />
             <span>ملخص المذاكرة الفردية الأسبوعي (7 أيام)</span>
           </h2>
           {reportPreview && (
@@ -507,13 +535,13 @@ export function ReportsAndSettingsView({
                 key={day.dateKey}
                 className="flex flex-col items-center justify-end h-full gap-1.5"
               >
-                <div className="text-[11px] font-bold tabular-nums text-emerald-400">
+                <div className="text-[11px] font-bold tabular-nums text-[var(--tone-emerald-strong)]">
                   {formatSecondsToHHMM(day.soloXpSeconds)}
                 </div>
                 <div className="relative w-full max-w-[44px] h-28 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] flex items-end overflow-hidden">
                   {/* Target marker line */}
                   <div
-                    className="absolute inset-x-0 border-t border-dashed border-amber-400/50 pointer-events-none"
+                    className="absolute inset-x-0 border-t border-dashed border-amber-500/60 pointer-events-none"
                     style={{ bottom: `${targetPct}%` }}
                   />
                   <div
@@ -530,12 +558,12 @@ export function ReportsAndSettingsView({
                   </div>
                 </div>
                 {day.neglectCount > 0 && (
-                  <span className="px-1.5 py-0.2 rounded bg-red-500/20 text-red-300 text-[10px] font-bold tabular-nums">
+                  <span className="px-1.5 py-0.2 rounded border tone-red text-[10px] font-bold tabular-nums">
                     {day.neglectCount} إهمال
                   </span>
                 )}
                 {day.isExcused && (
-                  <span className="px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">
+                  <span className="px-1.5 py-0.2 rounded border tone-amber text-[10px] font-bold">
                     عذر
                   </span>
                 )}
@@ -551,15 +579,13 @@ export function ReportsAndSettingsView({
         <section className="rounded-2xl mizan-card p-5 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-base font-extrabold flex items-center gap-2">
-              <Send className="h-5 w-5 text-blue-400" />
+              <Send className="h-5 w-5 text-[var(--tone-blue-strong)]" />
               <span>معاينة التقرير الليلي للصديق</span>
             </h2>
             {reportPreview && (
               <span
                 className={`px-2.5 py-1 rounded-full text-xs font-bold border ${
-                  reportPreview.reportSent
-                    ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
-                    : 'border-blue-500/40 bg-blue-500/15 text-blue-300'
+                  reportPreview.reportSent ? 'tone-emerald' : 'tone-blue'
                 }`}
               >
                 {reportPreview.reportSent
@@ -569,8 +595,8 @@ export function ReportsAndSettingsView({
             )}
           </div>
 
-          <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200 flex items-center gap-2">
-            <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400" />
+          <div className="rounded-xl border tone-emerald px-3 py-2 text-xs flex items-center gap-2">
+            <ShieldCheck className="h-4 w-4 shrink-0 text-[var(--tone-emerald-strong)]" />
             <span>التقرير يقتصر على ساعات المذاكرة، البلوكات، العذر، وحالات الإهمال — بدون أي عبادات خاصة.</span>
           </div>
 
@@ -606,7 +632,7 @@ export function ReportsAndSettingsView({
         <section className="rounded-2xl mizan-card p-5 space-y-3.5">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-base font-extrabold flex items-center gap-2">
-              <AlertOctagon className="h-5 w-5 text-red-400" />
+              <AlertOctagon className="h-5 w-5 text-[var(--tone-red-strong)]" />
               <span>سجل حالات الإهمال (غير قابل للحذف)</span>
             </h2>
             <span className="text-xs text-[var(--text-muted)] flex items-center gap-1">
@@ -616,7 +642,7 @@ export function ReportsAndSettingsView({
           </div>
 
           {reportPreview && reportPreview.neglectLogs.length === 0 ? (
-            <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-6 text-center text-sm text-emerald-300 font-semibold">
+            <div className="rounded-xl border tone-emerald p-6 text-center text-sm font-semibold">
               ✅ صفر حالات إهمال مسجلة لهذا اليوم
             </div>
           ) : (
@@ -646,7 +672,7 @@ export function ReportsAndSettingsView({
                       <td className="py-2 px-2">{row.reason}</td>
                       <td className="py-2 px-2">
                         {row.friendAlerted ? (
-                          <span className="text-red-300 font-semibold">تنبيه فوري</span>
+                          <span className="text-[var(--tone-red-text)] font-semibold">تنبيه فوري</span>
                         ) : (
                           <span className="text-[var(--text-muted)]">ضمن التقرير</span>
                         )}
@@ -666,14 +692,14 @@ export function ReportsAndSettingsView({
         <section className="rounded-2xl mizan-card p-5 space-y-4">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-base font-extrabold flex items-center gap-2">
-              <KeyRound className="h-5 w-5 text-blue-400" />
+              <KeyRound className="h-5 w-5 text-[var(--tone-blue-strong)]" />
               <span>ربط بوت تيليجرام (للمتابعة والتقارير)</span>
             </h2>
             <button
               type="button"
               disabled={pairBusy}
               onClick={() => void handleGenerateToken('both')}
-              className="px-3 py-1.5 rounded-xl border border-blue-500/40 bg-blue-500/15 hover:bg-blue-500/25 text-blue-200 text-xs font-bold cursor-pointer"
+              className="px-3 py-1.5 rounded-xl border tone-blue hover:opacity-90 text-xs font-bold cursor-pointer"
             >
               توليد أكواد جديدة
             </button>
@@ -686,7 +712,9 @@ export function ReportsAndSettingsView({
                 <span className="font-bold text-sm">حسابك الشخصي (للتنبيهات والأزرار)</span>
                 <span
                   className={`text-xs font-bold ${
-                    settings?.userTelegramChatId ? 'text-emerald-400' : 'text-amber-300'
+                    settings?.userTelegramChatId
+                      ? 'text-[var(--tone-emerald-strong)]'
+                      : 'text-[var(--tone-amber-strong)]'
                   }`}
                 >
                   {settings?.userTelegramChatId ? 'متصل ✓' : 'غير مربوط'}
@@ -711,7 +739,7 @@ export function ReportsAndSettingsView({
                   >
                     <span>/start {settings.pairTokenUser}</span>
                     {copiedKey === 'user-pair' ? (
-                      <Check className="h-3.5 w-3.5 text-emerald-400" />
+                      <Check className="h-3.5 w-3.5 text-[var(--tone-emerald-strong)]" />
                     ) : (
                       <Copy className="h-3.5 w-3.5" />
                     )}
@@ -726,7 +754,9 @@ export function ReportsAndSettingsView({
                 <span className="font-bold text-sm">حساب الصديق الموثوق (للتقرير الليلي وتنبيه البلوك 1)</span>
                 <span
                   className={`text-xs font-bold ${
-                    settings?.friendTelegramChatId ? 'text-emerald-400' : 'text-amber-300'
+                    settings?.friendTelegramChatId
+                      ? 'text-[var(--tone-emerald-strong)]'
+                      : 'text-[var(--tone-amber-strong)]'
                   }`}
                 >
                   {settings?.friendTelegramChatId ? 'متصل ✓' : 'غير مربوط'}
@@ -753,14 +783,14 @@ export function ReportsAndSettingsView({
                   >
                     <span>/start {settings.pairTokenFriend}</span>
                     {copiedKey === 'friend-pair' ? (
-                      <Check className="h-3.5 w-3.5 text-emerald-400" />
+                      <Check className="h-3.5 w-3.5 text-[var(--tone-emerald-strong)]" />
                     ) : (
                       <Copy className="h-3.5 w-3.5" />
                     )}
                   </button>
                 )}
               </div>
-              {pairErr && <p className="text-xs text-red-300">{pairErr}</p>}
+              {pairErr && <p className="text-xs text-[var(--tone-red-text)]">{pairErr}</p>}
             </div>
           </div>
         </section>
@@ -769,7 +799,7 @@ export function ReportsAndSettingsView({
         <section className="rounded-2xl mizan-card p-5 space-y-4">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-base font-extrabold flex items-center gap-2">
-              <Bell className="h-5 w-5 text-amber-400" />
+              <Bell className="h-5 w-5 text-[var(--tone-amber-strong)]" />
               <span>إشعارات المتصفح الفورية (Web Push)</span>
             </h2>
             <span className="text-xs font-bold tabular-nums text-[var(--text-muted)]">
@@ -782,7 +812,7 @@ export function ReportsAndSettingsView({
           </p>
 
           {!pushStatus?.configured ? (
-            <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
+            <div className="rounded-xl border tone-amber p-3 text-xs">
               مفاتيح VAPID غير مفعّلة بعد في ملف البيئة (.env). أضف NEXT_PUBLIC_VAPID_PUBLIC_KEY و VAPID_PRIVATE_KEY لتفعيل الإشعارات.
             </div>
           ) : (
@@ -811,22 +841,20 @@ export function ReportsAndSettingsView({
             </div>
           )}
 
-          {pushMsg && <p className="text-xs font-semibold text-emerald-400">{pushMsg}</p>}
+          {pushMsg && (
+            <p className="text-xs font-semibold text-[var(--tone-emerald-strong)]">{pushMsg}</p>
+          )}
         </section>
       </div>
 
       {/* 4. Settings Editor */}
       <section className="rounded-2xl mizan-card p-5 space-y-4">
         <h2 className="text-base font-extrabold flex items-center gap-2">
-          <Settings2 className="h-5 w-5 text-emerald-400" />
+          <Settings2 className="h-5 w-5 text-[var(--tone-emerald-strong)]" />
           <span>إعدادات الموقع، الصلاة، النوم والتقرير الليلي</span>
         </h2>
 
-        <SettingsEditorForm
-          key={settings ? JSON.stringify(settings) : 'default-settings'}
-          settings={settings}
-          onSaveSettings={onSaveSettings}
-        />
+        <SettingsEditorForm settings={settings} onSaveSettings={onSaveSettings} />
       </section>
 
       {/* 5. Subjects & Habits Management */}
@@ -834,7 +862,7 @@ export function ReportsAndSettingsView({
         {/* Subjects Manager */}
         <section className="rounded-2xl mizan-card p-5 space-y-4">
           <h2 className="text-base font-extrabold flex items-center gap-2">
-            <Palette className="h-5 w-5 text-purple-400" />
+            <Palette className="h-5 w-5 text-[var(--tone-purple-strong)]" />
             <span>إدارة المواد الدراسية</span>
           </h2>
 
@@ -893,7 +921,9 @@ export function ReportsAndSettingsView({
               <Plus className="h-4 w-4" />
               <span>إضافة</span>
             </button>
-            {subjectErr && <p className="w-full text-xs text-red-300">{subjectErr}</p>}
+            {subjectErr && (
+              <p className="w-full text-xs text-[var(--tone-red-text)]">{subjectErr}</p>
+            )}
           </form>
         </section>
 

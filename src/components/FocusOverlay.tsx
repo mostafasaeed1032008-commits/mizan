@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { Flag, Lock, Minimize2, Pause, Play, ShieldAlert } from 'lucide-react';
 import {
   formatMinLabel,
@@ -44,23 +44,39 @@ export function FocusOverlay({
   onLap,
   onClose,
 }: FocusOverlayProps) {
+  const onCloseRef = useRef(onClose);
+
   useEffect(() => {
-    if (!open) return;
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    if (!open) {
+      if (document.fullscreenElement) {
+        document.exitFullscreen?.().catch(() => {});
+      }
+      return;
+    }
 
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
-        onClose();
+        onCloseRef.current();
       }
     }
 
     window.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    return () => {
       if (document.fullscreenElement) {
         document.exitFullscreen?.().catch(() => {});
       }
     };
-  }, [open, onClose]);
+  }, []);
 
   if (!open) return null;
 

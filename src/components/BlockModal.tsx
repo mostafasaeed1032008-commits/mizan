@@ -211,7 +211,7 @@ export function BlockModal({
           </div>
 
           {kind === 'lesson' && (
-            <div className="rounded-xl border border-purple-500/40 bg-purple-500/10 px-3 py-2 text-xs text-purple-200">
+            <div className="rounded-xl border tone-purple px-3 py-2 text-xs">
               تتوقف مراقبة تيليجرام تلقائياً خلال موعد الدرس، ولا تُحتسب مدة الدرس ضمن ساعات المذاكرة الفردية (Solo XP).
             </div>
           )}
@@ -224,7 +224,7 @@ export function BlockModal({
                 onClick={() => setIsRecurring(false)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
                   !isRecurring
-                    ? 'border-emerald-500 bg-emerald-500/15 text-emerald-300'
+                    ? 'tone-emerald'
                     : 'border-[var(--border-strong)] text-[var(--text-muted)]'
                 }`}
               >
@@ -235,7 +235,7 @@ export function BlockModal({
                 onClick={() => setIsRecurring(true)}
                 className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
                   isRecurring
-                    ? 'border-purple-500 bg-purple-500/15 text-purple-300'
+                    ? 'tone-purple'
                     : 'border-[var(--border-strong)] text-[var(--text-muted)]'
                 }`}
               >
@@ -271,7 +271,7 @@ export function BlockModal({
                         onClick={() => toggleWeekday(idx)}
                         className={`px-2.5 py-1 rounded-lg text-xs font-semibold border cursor-pointer transition ${
                           selected
-                            ? 'border-purple-500 bg-purple-500/20 text-purple-200'
+                            ? 'tone-purple'
                             : 'border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] text-[var(--text-muted)]'
                         }`}
                       >
@@ -329,7 +329,7 @@ export function BlockModal({
           {errorMsg && (
             <div
               role="alert"
-              className="rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300"
+              className="rounded-xl border tone-red px-3 py-2 text-xs"
             >
               {errorMsg}
             </div>
@@ -341,7 +341,7 @@ export function BlockModal({
                 type="button"
                 disabled={busy}
                 onClick={handleDelete}
-                className="px-3.5 py-2 rounded-xl border border-red-500/40 bg-red-500/10 hover:bg-red-500/20 text-red-300 text-sm font-semibold flex items-center gap-1.5 cursor-pointer"
+                className="px-3.5 py-2 rounded-xl border tone-red hover:opacity-90 text-sm font-semibold flex items-center gap-1.5 cursor-pointer"
               >
                 <Trash2 className="h-4 w-4" />
                 <span>حذف</span>

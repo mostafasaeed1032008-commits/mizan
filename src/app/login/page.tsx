@@ -58,7 +58,7 @@ function LoginForm() {
     <main className="min-h-screen flex items-center justify-center p-4 bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <section className="w-full max-w-md rounded-2xl mizan-card p-7 space-y-6">
         <div className="flex flex-col items-center text-center gap-3">
-          <div className="h-14 w-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+          <div className="h-14 w-14 rounded-2xl border tone-emerald flex items-center justify-center">
             <ShieldCheck className="h-7 w-7" />
           </div>
           <div>
@@ -96,7 +96,7 @@ function LoginForm() {
           {errorMsg && (
             <div
               role="alert"
-              className="rounded-xl border border-red-500/40 bg-red-500/10 px-3.5 py-2.5 text-sm text-red-300"
+              className="rounded-xl border tone-red px-3.5 py-2.5 text-sm"
             >
               {errorMsg}
             </div>

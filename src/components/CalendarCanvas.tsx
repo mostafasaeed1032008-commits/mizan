@@ -37,28 +37,28 @@ const BLOCK_STYLES: Record<
   { container: string; badge: string; shortTag: string }
 > = {
   block_1: {
-    container: 'border-blue-500/70 bg-blue-500/10',
-    badge: 'bg-blue-500/20 text-blue-200 border-blue-400/50',
+    container: 'tone-blue',
+    badge: 'tone-blue',
     shortTag: 'أولوية قصوى',
   },
   block_2: {
-    container: 'border-slate-500/40 bg-slate-500/5',
-    badge: 'bg-slate-500/20 text-slate-200 border-slate-400/40',
+    container: 'tone-slate',
+    badge: 'tone-slate',
     shortTag: 'مرن',
   },
   block_3: {
-    container: 'border-teal-500/50 bg-teal-500/10',
-    badge: 'bg-teal-500/20 text-teal-200 border-teal-400/40',
+    container: 'tone-teal',
+    badge: 'tone-teal',
     shortTag: 'أولوية عالية',
   },
   block_4: {
-    container: 'border-amber-500/80 bg-amber-500/14',
-    badge: 'bg-amber-500/25 text-amber-200 border-amber-400/60',
+    container: 'tone-amber',
+    badge: 'tone-amber',
     shortTag: 'محمي للراحة والأسرة',
   },
   block_5: {
-    container: 'border-indigo-500/40 bg-indigo-500/8',
-    badge: 'bg-indigo-500/20 text-indigo-200 border-indigo-400/40',
+    container: 'tone-indigo',
+    badge: 'tone-indigo',
     shortTag: 'نوم',
   },
 };
@@ -179,8 +179,8 @@ function DayTimelineColumn({
             className="pointer-events-none absolute inset-x-0 z-10"
             style={{ top: `${topPx}px`, height: `${bufferHeightPx}px` }}
           >
-            <div className="border-t-2 border-dashed border-emerald-400/70 w-full relative">
-              <span className="absolute -top-2.5 end-2 px-1.5 py-0.2 rounded bg-[var(--bg-surface)] border border-emerald-500/40 text-[10px] font-bold text-emerald-300 tabular-nums">
+            <div className="border-t-2 border-dashed border-emerald-500/70 w-full relative">
+              <span className="absolute -top-2.5 end-2 px-1.5 py-0.2 rounded bg-[var(--bg-surface)] border border-[var(--tone-emerald-border)] text-[10px] font-bold text-[var(--tone-emerald-text)] tabular-nums">
                 {marker.label} {formatMinutesToHHMM(pMin)}
               </span>
             </div>
@@ -215,10 +215,10 @@ function DayTimelineColumn({
               }
             }}
             data-testid={`calendar-block-${item.id}`}
-            className={`absolute z-20 rounded-xl border p-1.5 text-xs shadow-sm cursor-pointer transition hover:brightness-110 overflow-hidden ${
+            className={`absolute z-20 rounded-xl border p-1.5 text-xs shadow-sm cursor-pointer transition hover:brightness-105 overflow-hidden ${
               isLesson
-                ? 'border-purple-400/80 bg-purple-600/25 text-purple-100'
-                : 'bg-[var(--bg-surface)]/92 text-[var(--text-primary)]'
+                ? 'tone-purple'
+                : 'bg-[var(--bg-surface)]/95 text-[var(--text-primary)]'
             }`}
             style={{
               top: `${topPx}px`,
@@ -245,7 +245,7 @@ function DayTimelineColumn({
                     </span>
                   )}
                   {item.recurrenceDays && item.recurrenceDays.length > 0 && (
-                    <Repeat className="h-3 w-3 inline text-purple-300" />
+                    <Repeat className="h-3 w-3 inline text-[var(--tone-purple-strong)]" />
                   )}
                 </div>
               </div>
@@ -266,7 +266,7 @@ function DayTimelineColumn({
             </div>
 
             {isLesson && (
-              <div className="mt-0.5 inline-flex items-center gap-1 rounded bg-purple-500/30 px-1.5 py-0.5 text-[9px] font-bold text-purple-100">
+              <div className="mt-0.5 inline-flex items-center gap-1 rounded border tone-purple px-1.5 py-0.5 text-[9px] font-bold">
                 <Shield className="h-2.5 w-2.5" />
                 <span>توقف المراقبة</span>
               </div>
@@ -290,7 +290,7 @@ function DayTimelineColumn({
           <div
             key={session.id}
             data-testid={`actual-session-${session.id}`}
-            className={`absolute z-20 rounded-xl border border-emerald-400/80 bg-emerald-500/25 px-2 py-1 text-[11px] text-emerald-100 overflow-hidden ${
+            className={`absolute z-20 rounded-xl border tone-emerald px-2 py-1 text-[11px] overflow-hidden ${
               session.isActive ? 'ring-2 ring-emerald-400 animate-pulse' : ''
             }`}
             style={{
@@ -301,18 +301,18 @@ function DayTimelineColumn({
             }}
           >
             <div className="font-bold truncate flex items-center gap-1">
-              <span className="h-2 w-2 rounded-full bg-emerald-400 shrink-0" />
+              <span className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
               <span className="truncate">{subject?.name ?? 'مذاكرة فردية'}</span>
             </div>
             <div className="text-[10px] tabular-nums opacity-90 flex items-center gap-1">
               <span>{session.durationMin} د</span>
               {session.source === 'manual' && (
-                <span className="px-1 rounded bg-amber-500/30 text-amber-200 text-[9px]">
+                <span className="px-1 rounded border tone-amber text-[9px]">
                   تعديل يدوي
                 </span>
               )}
               {session.isActive && (
-                <span className="px-1 rounded bg-emerald-600/60 text-white text-[9px]">
+                <span className="px-1 rounded bg-emerald-600 text-white text-[9px]">
                   جاري
                 </span>
               )}
@@ -464,7 +464,7 @@ export function CalendarCanvas({
           مذاكرة فعلية (XP)
         </span>
         {isStopwatchLocked && (
-          <span className="inline-flex items-center gap-1 text-amber-300 font-semibold ms-auto">
+          <span className="inline-flex items-center gap-1 text-[var(--tone-amber-strong)] font-semibold ms-auto">
             <Lock className="h-3 w-3" />
             ملاحظة: اليوم مقفول لتعديلات XP
           </span>
@@ -510,7 +510,7 @@ export function CalendarCanvas({
                     <div className="text-xs font-bold flex items-center justify-center gap-1.5">
                       <span>{getWeekdayNameArabic(day.date)}</span>
                       {isToday && (
-                        <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 text-[10px]">
+                        <span className="px-1.5 py-0.2 rounded border tone-emerald text-[10px]">
                           اليوم
                         </span>
                       )}

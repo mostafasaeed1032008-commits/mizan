@@ -54,6 +54,7 @@ export function HabitsView({
   const [draftTomorrow, setDraftTomorrow] = useState<[string, string, string] | null>(null);
   const [tasksBusy, setTasksBusy] = useState(false);
   const [tasksSavedMsg, setTasksSavedMsg] = useState<string | null>(null);
+  const [tasksError, setTasksError] = useState<string | null>(null);
 
   if (loading && !habitsData) {
     return (
@@ -124,11 +125,14 @@ export function HabitsView({
   async function handleSaveTomorrowSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setTasksSavedMsg(null);
+    setTasksError(null);
     setTasksBusy(true);
     try {
       await onSaveTomorrowTasks(tomorrowDateKey, tomorrowInputs);
       setDraftTomorrow(null);
       setTasksSavedMsg('تم حفظ أهم 3 مهام لغدٍ بنجاح');
+    } catch (error) {
+      setTasksError(error instanceof Error ? error.message : 'تعذر حفظ مهام الغد');
     } finally {
       setTasksBusy(false);
     }
@@ -137,9 +141,9 @@ export function HabitsView({
   return (
     <div className="space-y-5">
       {/* Privacy Header */}
-      <div className="rounded-2xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+      <div className="rounded-2xl border tone-emerald px-4 py-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 text-sm">
-          <Lock className="h-4 w-4 text-emerald-400 shrink-0" />
+          <Lock className="h-4 w-4 text-[var(--tone-emerald-strong)] shrink-0" />
           <span>
             <strong>منطقة خاصة بك وحدك:</strong> الصلوات، الأذكار، القرآن، والدعاء لا تُرسل أبداً في تقرير الصديق.
           </span>
@@ -151,11 +155,11 @@ export function HabitsView({
       <section
         aria-label="دعاء البركة والتوفيق والنفع"
         data-testid="preserved-dua-card"
-        className="rounded-2xl border border-amber-500/40 bg-gradient-to-br from-emerald-950/60 via-[var(--bg-surface)] to-amber-950/30 p-5 sm:p-6 space-y-4 shadow-lg"
+        className="rounded-2xl mizan-dua-card p-5 sm:p-6 space-y-4"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-amber-300 font-bold text-sm sm:text-base">
-            <Sparkles className="h-5 w-5" />
+          <div className="flex items-center gap-2 text-[var(--tone-amber-text)] font-bold text-sm sm:text-base">
+            <Sparkles className="h-5 w-5 text-[var(--tone-amber-strong)]" />
             <span>دعاء البركة والتوفيق والنفع</span>
           </div>
 
@@ -171,8 +175,8 @@ export function HabitsView({
               }
               className={`px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-bold border flex items-center gap-1.5 cursor-pointer transition ${
                 duaHabit.completed
-                  ? 'border-emerald-400 bg-emerald-600 text-white'
-                  : 'border-amber-400/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                  ? 'border-emerald-500 bg-emerald-600 text-white'
+                  : 'tone-amber hover:opacity-90'
               }`}
             >
               {duaHabit.completed ? (
@@ -195,10 +199,10 @@ export function HabitsView({
         <section className="rounded-2xl mizan-card p-5 space-y-3.5">
           <div className="flex items-center justify-between">
             <h2 className="text-base font-extrabold flex items-center gap-2">
-              <HeartHandshake className="h-5 w-5 text-emerald-400" />
+              <HeartHandshake className="h-5 w-5 text-[var(--tone-emerald-strong)]" />
               <span>الصلوات الخمس</span>
             </h2>
-            <span className="text-xs font-bold tabular-nums text-emerald-400">
+            <span className="text-xs font-bold tabular-nums text-[var(--tone-emerald-strong)]">
               {prayerHabits.filter((p) => p.completed).length} / {prayerHabits.length}
             </span>
           </div>
@@ -223,7 +227,7 @@ export function HabitsView({
                     }
                     className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition ${
                       prayer.completed
-                        ? 'border-emerald-500 bg-emerald-600/25 text-emerald-200'
+                        ? 'tone-emerald'
                         : 'border-[var(--border-strong)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]'
                     }`}
                   >
@@ -242,7 +246,7 @@ export function HabitsView({
                     }
                     className={`px-3 py-1.5 rounded-lg text-xs font-semibold border flex items-center gap-1 cursor-pointer transition ${
                       prayer.inMosque
-                        ? 'border-blue-500 bg-blue-600/25 text-blue-200'
+                        ? 'tone-blue'
                         : 'border-[var(--border-strong)] text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)]'
                     }`}
                   >
@@ -258,7 +262,7 @@ export function HabitsView({
         {/* Quran Pages Stepper + Worship Habits */}
         <section className="rounded-2xl mizan-card p-5 space-y-4">
           <h2 className="text-base font-extrabold flex items-center gap-2">
-            <BookOpen className="h-5 w-5 text-amber-400" />
+            <BookOpen className="h-5 w-5 text-[var(--tone-amber-strong)]" />
             <span>القرآن والأذكار والعبادات</span>
           </h2>
 
@@ -266,11 +270,11 @@ export function HabitsView({
           {quranHabit && (
             <div
               data-testid="quran-habit-card"
-              className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 space-y-2.5"
+              className="rounded-xl border tone-amber p-3.5 space-y-2.5"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <div className="font-bold text-sm">{quranHabit.title}</div>
+                  <div className="font-bold text-sm text-[var(--text-primary)]">{quranHabit.title}</div>
                   <div className="text-xs text-[var(--text-muted)]">
                     {quranHabit.targetLabel || 'صفحة واحدة يومياً على الأقل'}
                   </div>
@@ -282,7 +286,7 @@ export function HabitsView({
                     aria-label="إنقاص صفحات القرآن"
                     data-testid="quran-decrement-btn"
                     onClick={() => void handleQuranCountChange(quranHabit, quranHabit.countValue - 1)}
-                    className="h-8 w-8 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] flex items-center justify-center hover:bg-[var(--bg-surface-hover)] cursor-pointer"
+                    className="h-8 w-8 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] flex items-center justify-center hover:bg-[var(--bg-surface-hover)] cursor-pointer"
                   >
                     <Minus className="h-4 w-4" />
                   </button>
@@ -295,14 +299,14 @@ export function HabitsView({
                     onChange={(e) =>
                       void handleQuranCountChange(quranHabit, Number(e.target.value) || 0)
                     }
-                    className="w-16 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-1 text-center text-sm font-extrabold tabular-nums"
+                    className="w-16 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] px-2 py-1 text-center text-sm font-extrabold tabular-nums"
                   />
                   <button
                     type="button"
                     aria-label="زيادة صفحات القرآن"
                     data-testid="quran-increment-btn"
                     onClick={() => void handleQuranCountChange(quranHabit, quranHabit.countValue + 1)}
-                    className="h-8 w-8 rounded-lg border border-emerald-500/60 bg-emerald-600/20 text-emerald-200 flex items-center justify-center hover:bg-emerald-600/35 cursor-pointer"
+                    className="h-8 w-8 rounded-lg border tone-emerald flex items-center justify-center hover:opacity-90 cursor-pointer"
                   >
                     <Plus className="h-4 w-4" />
                   </button>
@@ -328,7 +332,7 @@ export function HabitsView({
               >
                 <span className="flex items-center gap-2.5">
                   {habit.completed ? (
-                    <CheckCircle2 className="h-5 w-5 text-emerald-400 shrink-0" />
+                    <CheckCircle2 className="h-5 w-5 text-[var(--tone-emerald-strong)] shrink-0" />
                   ) : (
                     <Circle className="h-5 w-5 text-[var(--text-muted)] shrink-0" />
                   )}
@@ -370,7 +374,7 @@ export function HabitsView({
                   className="flex items-center gap-2.5 text-sm cursor-pointer text-start"
                 >
                   {habit.completed ? (
-                    <CheckCircle2 className="h-5 w-5 text-emerald-400 shrink-0" />
+                    <CheckCircle2 className="h-5 w-5 text-[var(--tone-emerald-strong)] shrink-0" />
                   ) : (
                     <Circle className="h-5 w-5 text-[var(--text-muted)] shrink-0" />
                   )}
@@ -414,7 +418,7 @@ export function HabitsView({
                       type="button"
                       title="أرشفة العادة"
                       onClick={() => void onToggleHabitArchive(habit.id, false)}
-                      className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-amber-300 hover:bg-[var(--bg-surface-hover)] cursor-pointer"
+                      className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--tone-amber-strong)] hover:bg-[var(--bg-surface-hover)] cursor-pointer"
                     >
                       <Archive className="h-4 w-4" />
                     </button>
@@ -466,7 +470,9 @@ export function HabitsView({
             </div>
 
             {customError && (
-              <div className="text-xs text-red-300">{customError}</div>
+              <div role="alert" className="rounded-xl border tone-red px-3 py-2 text-xs">
+                {customError}
+              </div>
             )}
           </form>
         </section>
@@ -474,7 +480,7 @@ export function HabitsView({
         {/* Top 3 Priority Tasks (Today + Tomorrow) */}
         <section className="rounded-2xl mizan-card p-5 space-y-4">
           <h2 className="text-base font-extrabold flex items-center gap-2">
-            <ListTodo className="h-5 w-5 text-blue-400" />
+            <ListTodo className="h-5 w-5 text-[var(--tone-blue-strong)]" />
             <span>أهم 3 مهام (Top 3 Tasks)</span>
           </h2>
 
@@ -497,7 +503,7 @@ export function HabitsView({
                     className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] px-3.5 py-2 flex items-center gap-2.5 text-sm cursor-pointer"
                   >
                     {task.completed ? (
-                      <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" />
+                      <CheckCircle2 className="h-4 w-4 text-[var(--tone-emerald-strong)] shrink-0" />
                     ) : (
                       <Circle className="h-4 w-4 text-[var(--text-muted)] shrink-0" />
                     )}
@@ -535,9 +541,15 @@ export function HabitsView({
               />
             ))}
 
+            {tasksError && (
+              <div role="alert" className="rounded-xl border tone-red px-3 py-2 text-xs">
+                {tasksError}
+              </div>
+            )}
+
             <div className="flex items-center justify-between gap-2">
               {tasksSavedMsg ? (
-                <span className="text-xs text-emerald-400 font-semibold">{tasksSavedMsg}</span>
+                <span className="text-xs text-[var(--tone-emerald-strong)] font-semibold">{tasksSavedMsg}</span>
               ) : (
                 <span />
               )}

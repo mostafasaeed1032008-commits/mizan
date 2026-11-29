@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull } from 'drizzle-orm';
+import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import {
   appSettings,
   dailyReports,
@@ -36,6 +36,16 @@ export class ValidationError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'ValidationError';
+  }
+}
+
+/** Thrown when a concurrent state change conflicts with the requested stopwatch transition. */
+export class ConflictError extends Error {
+  readonly status = 409;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'ConflictError';
   }
 }
 
@@ -236,11 +246,59 @@ function normalizeNotes(notes: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
-function computeOrphanCloseDate(orphanDateKey: string, startedAt: Date, now: Date): Date {
-  // 23:59:59 in Africa/Cairo on orphanDateKey
+function computeOrphanCloseDate(
+  orphanDateKey: string,
+  startedAt: Date,
+  now: Date,
+  reportSentAt?: Date | null
+): Date {
+  // 23:59:59 in Africa/Cairo on orphanDateKey, capped at report.sentAt if that date was already reported
   const endOfDayMs = cairoDateTimeToUtc(orphanDateKey, 1439).getTime() + 59_000;
-  const clampedMs = Math.max(startedAt.getTime(), Math.min(endOfDayMs, now.getTime()));
+  let maxCloseMs = Math.min(endOfDayMs, now.getTime());
+  if (reportSentAt) {
+    maxCloseMs = Math.min(maxCloseMs, reportSentAt.getTime());
+  }
+  const clampedMs = Math.max(startedAt.getTime(), maxCloseMs);
   return new Date(clampedMs);
+}
+
+async function closeOrphanOpenSession(
+  db: Database,
+  openRow: typeof studySessions.$inferSelect,
+  now: Date
+): Promise<void> {
+  const [reportRow] = await db
+    .select({ sentAt: dailyReports.sentAt })
+    .from(dailyReports)
+    .where(eq(dailyReports.date, openRow.date))
+    .limit(1);
+
+  const closeAt = computeOrphanCloseDate(
+    openRow.date,
+    openRow.startedAt,
+    now,
+    reportRow?.sentAt ?? null
+  );
+
+  await db
+    .update(studySessions)
+    .set({ endedAt: closeAt })
+    .where(and(eq(studySessions.id, openRow.id), isNull(studySessions.endedAt)));
+}
+
+function extractExecutedRows(result: unknown): unknown[] {
+  if (Array.isArray(result)) {
+    return result;
+  }
+  if (
+    result &&
+    typeof result === 'object' &&
+    'rows' in result &&
+    Array.isArray((result as { rows?: unknown }).rows)
+  ) {
+    return (result as { rows: unknown[] }).rows;
+  }
+  return [];
 }
 
 async function hasDailyReportForDate(db: Database, dateKey: string): Promise<boolean> {
@@ -374,11 +432,7 @@ export async function startStopwatch(
     if (existingOpen.date === todayDateKey) {
       return getStopwatchSnapshot(todayDateKey, { ...options, db, now });
     }
-    const closeAt = computeOrphanCloseDate(existingOpen.date, existingOpen.startedAt, now);
-    await db
-      .update(studySessions)
-      .set({ endedAt: closeAt })
-      .where(and(eq(studySessions.id, existingOpen.id), isNull(studySessions.endedAt)));
+    await closeOrphanOpenSession(db, existingOpen, now);
   }
 
   const prayerDay = await ensurePrayerDay(todayDateKey, {
@@ -410,11 +464,7 @@ export async function startStopwatch(
         return getStopwatchSnapshot(todayDateKey, { ...options, db, now });
       }
       // Close an orphaned earlier-date session discovered during a midnight race, then retry once
-      const closeAt = computeOrphanCloseDate(racerOpen.date, racerOpen.startedAt, now);
-      await db
-        .update(studySessions)
-        .set({ endedAt: closeAt })
-        .where(and(eq(studySessions.id, racerOpen.id), isNull(studySessions.endedAt)));
+      await closeOrphanOpenSession(db, racerOpen, now);
     }
   }
 
@@ -492,44 +542,53 @@ export async function lapStopwatch(
   });
   const blockCode = resolveBlockCodeForMinute(prayerDay, getCairoMinutes(effectiveNow));
 
-  const updateQuery = db
-    .update(studySessions)
-    .set({ endedAt: effectiveNow, lastHeartbeatAt: effectiveNow })
-    .where(and(eq(studySessions.id, openRow.id), isNull(studySessions.endedAt)))
-    .returning();
-
-  const insertQuery = db
-    .insert(studySessions)
-    .values({
-      date: openRow.date,
-      subjectId,
-      blockCode,
-      startedAt: effectiveNow,
-      endedAt: null,
-      source: 'stopwatch',
-      manualReason: null,
+  const effectiveNowIso = effectiveNow.toISOString();
+  const cteQuery = sql`
+    WITH closed AS (
+      UPDATE study_sessions
+      SET ended_at = ${effectiveNowIso}::timestamptz,
+          last_heartbeat_at = ${effectiveNowIso}::timestamptz
+      WHERE id = ${openRow.id}::uuid AND ended_at IS NULL
+      RETURNING id
+    )
+    INSERT INTO study_sessions (
+      date,
+      subject_id,
+      block_code,
+      started_at,
+      ended_at,
+      source,
+      manual_reason,
       notes,
-      lastHeartbeatAt: effectiveNow,
-    })
-    .returning();
+      last_heartbeat_at
+    )
+    SELECT
+      ${openRow.date}::text,
+      ${subjectId}::uuid,
+      ${blockCode}::text,
+      ${effectiveNowIso}::timestamptz,
+      NULL,
+      'stopwatch'::study_session_source,
+      NULL,
+      ${notes}::text,
+      ${effectiveNowIso}::timestamptz
+    FROM closed
+    RETURNING id
+  `;
 
-  if (typeof (db as { batch?: unknown }).batch === 'function') {
-    const [closedRows, insertedRows] = (await db.batch([updateQuery, insertQuery])) as [
-      Array<typeof studySessions.$inferSelect>,
-      Array<typeof studySessions.$inferSelect>,
-    ];
-    if (closedRows.length === 0) {
-      if (insertedRows[0]) {
-        await db.delete(studySessions).where(eq(studySessions.id, insertedRows[0].id));
-      }
-      throw new ValidationError('No active stopwatch session is running');
+  let execResult: unknown;
+  try {
+    execResult = await db.execute(cteQuery);
+  } catch (error) {
+    if (getPgErrorCode(error) === '23505') {
+      throw new ConflictError('Stopwatch session state changed concurrently');
     }
-  } else {
-    const closedRows = await updateQuery;
-    if (closedRows.length === 0) {
-      throw new ValidationError('No active stopwatch session is running');
-    }
-    await insertQuery;
+    throw error;
+  }
+
+  const insertedRows = extractExecutedRows(execResult);
+  if (insertedRows.length === 0) {
+    throw new ConflictError('Active stopwatch session was closed concurrently');
   }
 
   return getStopwatchSnapshot(openRow.date, { ...options, db, now: effectiveNow });

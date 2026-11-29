@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { DayLockedError, ValidationError, type StopwatchSnapshot } from '@/lib/stopwatch-service';
+import {
+  ConflictError,
+  DayLockedError,
+  ValidationError,
+  type StopwatchSnapshot,
+} from '@/lib/stopwatch-service';
 
 const mockIsAuthenticatedRequest = vi.fn<() => Promise<boolean>>();
 const mockGetStopwatchSnapshot = vi.fn();
@@ -92,6 +97,12 @@ describe('stopwatch API routes', () => {
       new Request('http://localhost/api/stopwatch/lap', { method: 'POST', body: '{}' })
     );
     expect(badLapRes.status).toBe(400);
+
+    mockLapStopwatch.mockRejectedValueOnce(new ConflictError('Concurrent lap conflict'));
+    const conflictLapRes = await lapStopwatchRoute(
+      new Request('http://localhost/api/stopwatch/lap', { method: 'POST', body: '{}' })
+    );
+    expect(conflictLapRes.status).toBe(409);
 
     mockAddManualAdjustment.mockRejectedValueOnce(
       Object.assign(new Error('fk'), { code: '23503' })

@@ -1,3 +1,4 @@
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_PRAYER_OFFSETS,
@@ -10,6 +11,7 @@ import {
   type Database,
 } from '@/db';
 import {
+  ConflictError,
   DayLockedError,
   ValidationError,
   addManualAdjustment,
@@ -57,8 +59,10 @@ function createInMemoryStopwatchDb(seed?: {
   prayerRows?: PrayerDayRow[];
   dailyXpTargetMin?: number;
   simulateUniqueOpenViolationOnInsert?: boolean;
-  failSecondInsertError?: unknown;
+  failOnExecuteError?: unknown;
+  beforeLapExecute?: (ctx: { sessionRows: StudySessionRow[] }) => Promise<void> | void;
 }) {
+  const pgDialect = new PgDialect();
   let sessionRows: StudySessionRow[] = (seed?.sessions ?? []).map((s) => ({ ...s }));
   const reportRows: DailyReportRow[] = (seed?.reports ?? []).map((r) => ({ ...r }));
   const subjectRows: SubjectRow[] = (
@@ -106,7 +110,6 @@ function createInMemoryStopwatchDb(seed?: {
 
   let idSeq = 1;
   let forceUniqueViolationOnce = Boolean(seed?.simulateUniqueOpenViolationOnInsert);
-  let insertCount = 0;
 
   const extractStringParams = (clause: unknown): string[] => {
     const out: string[] = [];
@@ -219,10 +222,6 @@ function createInMemoryStopwatchDb(seed?: {
       values: (vals: unknown) => {
         const executeInsert = () => {
           if (table === studySessions && vals && typeof vals === 'object') {
-            insertCount += 1;
-            if (seed?.failSecondInsertError && insertCount >= 2) {
-              throw seed.failSecondInsertError;
-            }
             const v = vals as Partial<StudySessionRow> & {
               date: string;
               blockCode: BlockCode;
@@ -370,10 +369,81 @@ function createInMemoryStopwatchDb(seed?: {
         };
       },
     }),
-    batch: async (queries: Array<{ _exec?: () => unknown }>) => {
+    execute: async (query: Parameters<PgDialect['sqlToQuery']>[0]) => {
+      if (seed?.beforeLapExecute) {
+        await seed.beforeLapExecute({ sessionRows });
+      }
+      if (seed?.failOnExecuteError) {
+        throw seed.failOnExecuteError;
+      }
+      const { sql: compiledSql, params } = pgDialect.sqlToQuery(query);
+      if (
+        !compiledSql.includes('WITH closed AS') ||
+        !compiledSql.includes('UPDATE study_sessions') ||
+        !compiledSql.includes('ended_at IS NULL') ||
+        !compiledSql.includes('INSERT INTO study_sessions') ||
+        !compiledSql.includes('FROM closed')
+      ) {
+        throw new Error(`Unexpected raw SQL query in test mock: ${compiledSql}`);
+      }
+
+      const [
+        endedAtIso,
+        heartbeatIso,
+        targetId,
+        dateKey,
+        subjectId,
+        blockCode,
+        startedAtIso,
+        notes,
+        newHeartbeatIso,
+      ] = params as [
+        string,
+        string,
+        string,
+        string,
+        string | null,
+        BlockCode,
+        string,
+        string | null,
+        string,
+      ];
+
+      const idx = sessionRows.findIndex((s) => s.id === targetId && s.endedAt === null);
+      if (idx === -1) {
+        // Atomic CTE invariant: 0 rows updated in `closed` => 0 rows inserted
+        return { rows: [] };
+      }
+
       const snapshot = sessionRows.map((s) => ({ ...s }));
       try {
-        return queries.map((q) => (q._exec ? q._exec() : []));
+        sessionRows[idx] = {
+          ...sessionRows[idx],
+          endedAt: new Date(endedAtIso),
+          lastHeartbeatAt: new Date(heartbeatIso),
+        };
+
+        if (sessionRows.some((s) => s.endedAt === null)) {
+          throw Object.assign(
+            new Error('duplicate key value violates unique constraint "study_sessions_single_open_idx"'),
+            { code: '23505', constraint: 'study_sessions_single_open_idx' }
+          );
+        }
+
+        const newRow: StudySessionRow = {
+          id: `00000000-0000-4000-8000-${String(idSeq++).padStart(12, '0')}`,
+          date: dateKey,
+          subjectId,
+          blockCode,
+          startedAt: new Date(startedAtIso),
+          endedAt: null,
+          source: 'stopwatch',
+          manualReason: null,
+          notes,
+          lastHeartbeatAt: new Date(newHeartbeatIso),
+        };
+        sessionRows.push(newRow);
+        return { rows: [{ id: newRow.id }] };
       } catch (err) {
         sessionRows = snapshot;
         throw err;
@@ -513,6 +583,45 @@ describe('stopwatch cloud session lifecycle', () => {
     expect(snap.todayXpSeconds).toBe(0);
   });
 
+  it('caps orphaned open session at daily_reports.sentAt when orphan date was already reported', async () => {
+    const reportSentAt = new Date('2026-11-28T19:00:00Z'); // 21:00 Cairo on 2026-11-28
+    const db = createInMemoryStopwatchDb({
+      sessions: [
+        {
+          id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          date: '2026-11-28',
+          subjectId: SUBJECT_CHEM_ID,
+          blockCode: 'block_3',
+          startedAt: new Date('2026-11-28T15:00:00Z'), // 17:00 Cairo
+          endedAt: null,
+          source: 'stopwatch',
+          manualReason: null,
+          notes: null,
+          lastHeartbeatAt: new Date('2026-11-28T18:45:00Z'),
+        },
+      ],
+      reports: [
+        {
+          id: 'rrrrrrrr-rrrr-4rrr-8rrr-rrrrrrrrrrrr',
+          date: '2026-11-28',
+          sentAt: reportSentAt,
+          payloadJson: {},
+          telegramMessageId: 55,
+        },
+      ],
+    });
+    const fetchImpl = createAladhanFetchMock();
+    const now = new Date('2026-11-29T05:00:00Z'); // 07:00 Cairo on 2026-11-29
+
+    const snap = await startStopwatch({ subjectId: SUBJECT_PHYS_ID }, now, { db, fetchImpl });
+
+    const rows = db.sessionRows();
+    expect(rows).toHaveLength(2);
+    const orphan = rows.find((r) => r.date === '2026-11-28')!;
+    expect(orphan.endedAt?.toISOString()).toBe(reportSentAt.toISOString());
+    expect(snap.activeSession?.date).toBe('2026-11-29');
+  });
+
   it('pauses active session, updates heartbeat, and detects Block 4 protection', async () => {
     const db = createInMemoryStopwatchDb();
     const fetchImpl = createAladhanFetchMock();
@@ -575,7 +684,7 @@ describe('stopwatch cloud session lifecycle', () => {
 
   it('rolls back lap atomically if opening the new session fails', async () => {
     const db = createInMemoryStopwatchDb({
-      failSecondInsertError: Object.assign(new Error('FK violation'), { code: '23503' }),
+      failOnExecuteError: Object.assign(new Error('FK violation'), { code: '23503' }),
     });
     const fetchImpl = createAladhanFetchMock();
 
@@ -589,7 +698,66 @@ describe('stopwatch cloud session lifecycle', () => {
       })
     ).rejects.toThrow('FK violation');
 
-    // Original open session remains untouched because batch rolled back
+    // Original open session remains untouched because atomic CTE rolled back
+    const rows = db.sessionRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].endedAt).toBeNull();
+  });
+
+  it('does not insert a new session when concurrent pause closes the row before lap CTE runs', async () => {
+    const tPause = new Date('2026-11-29T06:20:00Z');
+    const db = createInMemoryStopwatchDb({
+      beforeLapExecute: ({ sessionRows }) => {
+        // Simulate concurrent pauseStopwatch closing the open session before lap CTE executes
+        for (const row of sessionRows) {
+          if (row.endedAt === null) {
+            row.endedAt = tPause;
+            row.lastHeartbeatAt = tPause;
+          }
+        }
+      },
+    });
+    const fetchImpl = createAladhanFetchMock();
+
+    await startStopwatch({ subjectId: SUBJECT_CHEM_ID }, new Date('2026-11-29T06:00:00Z'), {
+      db,
+      fetchImpl,
+    });
+
+    await expect(
+      lapStopwatch({ subjectId: SUBJECT_PHYS_ID }, new Date('2026-11-29T06:30:00Z'), {
+        db,
+        fetchImpl,
+      })
+    ).rejects.toThrow(ConflictError);
+
+    // 0 rows closed => 0 rows inserted invariant: still only the 1 paused row
+    const rows = db.sessionRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].endedAt?.toISOString()).toBe(tPause.toISOString());
+  });
+
+  it('maps Postgres 23505 on lap CTE to ConflictError cleanly', async () => {
+    const db = createInMemoryStopwatchDb({
+      failOnExecuteError: Object.assign(
+        new Error('duplicate key value violates unique constraint "study_sessions_single_open_idx"'),
+        { code: '23505', constraint: 'study_sessions_single_open_idx' }
+      ),
+    });
+    const fetchImpl = createAladhanFetchMock();
+
+    await startStopwatch({ subjectId: SUBJECT_CHEM_ID }, new Date('2026-11-29T06:00:00Z'), {
+      db,
+      fetchImpl,
+    });
+
+    await expect(
+      lapStopwatch({ subjectId: SUBJECT_PHYS_ID }, new Date('2026-11-29T06:30:00Z'), {
+        db,
+        fetchImpl,
+      })
+    ).rejects.toThrow(ConflictError);
+
     const rows = db.sessionRows();
     expect(rows).toHaveLength(1);
     expect(rows[0].endedAt).toBeNull();

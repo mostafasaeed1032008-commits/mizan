@@ -1,5 +1,10 @@
 import { NextResponse } from 'next/server';
-import { DayLockedError, ValidationError, getPgErrorCode } from './stopwatch-service';
+import {
+  ConflictError,
+  DayLockedError,
+  ValidationError,
+  getPgErrorCode,
+} from './stopwatch-service';
 
 /** Parses a JSON request body that may be empty (defaults to `{}`), returning a 400 response on invalid input. */
 export async function parseOptionalJsonObject(
@@ -52,6 +57,9 @@ export async function parseRequiredJsonObject(
 export function handleStopwatchError(error: unknown, fallbackMessage: string): NextResponse {
   if (error instanceof DayLockedError) {
     return NextResponse.json({ error: error.message }, { status: 403 });
+  }
+  if (error instanceof ConflictError) {
+    return NextResponse.json({ error: error.message }, { status: 409 });
   }
   if (error instanceof ValidationError) {
     return NextResponse.json({ error: error.message }, { status: 400 });

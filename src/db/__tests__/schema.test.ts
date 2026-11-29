@@ -1,10 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { getTableConfig } from 'drizzle-orm/pg-core';
 import * as schema from '../schema';
-import { PRESERVED_DUA_TEXT, PRESEEDED_HABITS, PRESEEDED_SUBJECTS } from '../seed';
+import type { Database } from '../index';
+import { PRESERVED_DUA_TEXT, PRESEEDED_HABITS, PRESEEDED_SUBJECTS, ensureSeeded } from '../seed';
 
 describe('database schema and defaults', () => {
-  it('defines all 12 required tables and open-session partial unique index', () => {
+  it('defines all 12 required tables, open-session partial unique index, and unique subject key', () => {
     const tables = [
       schema.appSettings,
       schema.prayerDays,
@@ -30,9 +31,13 @@ describe('database schema and defaults', () => {
     expect(
       habitLogsCfg.indexes.some((idx) => idx.config.unique && idx.config.columns.length === 2),
     ).toBe(true);
+
+    const subjectsCfg = getTableConfig(schema.subjects);
+    const keyCol = subjectsCfg.columns.find((c) => c.name === 'key');
+    expect(keyCol?.isUnique).toBe(true);
   });
 
-  it('seeds El Mahmoudia subjects, 13 habits (5 prayers), and verbatim Dua text', () => {
+  it('seeds El Mahmoudia subjects with unique keys, 13 habits (5 prayers), and verbatim Dua text', () => {
     expect(PRESEEDED_SUBJECTS.map((s) => s.name)).toEqual([
       'كيمياء',
       'فيزياء',
@@ -40,6 +45,9 @@ describe('database schema and defaults', () => {
       'لغة عربية',
       'لغة إنجليزية',
     ]);
+    const subjectKeys = PRESEEDED_SUBJECTS.map((s) => s.key);
+    expect(new Set(subjectKeys).size).toBe(5);
+    expect(subjectKeys.every((k) => k.length > 0)).toBe(true);
     expect(PRESERVED_DUA_TEXT).toBe(
       '«اللهم بارك لي في وقتي، وأعنّي على ذكرك وشكرك وحسن عبادتك، ووفّقني لما تحب وترضى، وانفعني بما علّمتني وعلّمني ما ينفعني، وارزقني الإخلاص والقبول، واجعل علمي نافعًا وعملي صالحًا»',
     );
@@ -51,5 +59,30 @@ describe('database schema and defaults', () => {
     const quran = PRESEEDED_HABITS.find((h) => h.tracksCount);
     expect(quran?.title).toBe('ورد القرآن اليومي');
     expect(quran?.targetLabel).toBe('صفحة واحدة يوميًا على الأقل');
+  });
+
+  it('seeds appSettings, subjects, and habits atomically via onConflictDoNothing without select-before-insert', async () => {
+    const insertedTargets: Array<{ table: unknown; conflictTarget: unknown }> = [];
+    const selectSpy = vi.fn();
+
+    const fakeDb = {
+      select: selectSpy,
+      insert: (table: unknown) => ({
+        values: () => ({
+          onConflictDoNothing: async (opts: { target: unknown }) => {
+            insertedTargets.push({ table, conflictTarget: opts.target });
+          },
+        }),
+      }),
+    } as unknown as Database;
+
+    await ensureSeeded(fakeDb);
+
+    expect(selectSpy).not.toHaveBeenCalled();
+    expect(insertedTargets).toEqual([
+      { table: schema.appSettings, conflictTarget: schema.appSettings.id },
+      { table: schema.subjects, conflictTarget: schema.subjects.key },
+      { table: schema.habits, conflictTarget: schema.habits.key },
+    ]);
   });
 });

@@ -5,17 +5,18 @@ export const PRESERVED_DUA_TEXT =
   '«اللهم بارك لي في وقتي، وأعنّي على ذكرك وشكرك وحسن عبادتك، ووفّقني لما تحب وترضى، وانفعني بما علّمتني وعلّمني ما ينفعني، وارزقني الإخلاص والقبول، واجعل علمي نافعًا وعملي صالحًا»';
 
 export interface SeedSubject {
+  key: string;
   name: string;
   color: string;
   sortOrder: number;
 }
 
 export const PRESEEDED_SUBJECTS: readonly SeedSubject[] = [
-  { name: 'كيمياء', color: '#10b981', sortOrder: 1 },
-  { name: 'فيزياء', color: '#3b82f6', sortOrder: 2 },
-  { name: 'أحياء', color: '#8b5cf6', sortOrder: 3 },
-  { name: 'لغة عربية', color: '#f59e0b', sortOrder: 4 },
-  { name: 'لغة إنجليزية', color: '#ec4899', sortOrder: 5 },
+  { key: 'chemistry', name: 'كيمياء', color: '#10b981', sortOrder: 1 },
+  { key: 'physics', name: 'فيزياء', color: '#3b82f6', sortOrder: 2 },
+  { key: 'biology', name: 'أحياء', color: '#8b5cf6', sortOrder: 3 },
+  { key: 'arabic', name: 'لغة عربية', color: '#f59e0b', sortOrder: 4 },
+  { key: 'english', name: 'لغة إنجليزية', color: '#ec4899', sortOrder: 5 },
 ] as const;
 
 export interface SeedHabit {
@@ -173,14 +174,10 @@ export async function ensureSeeded(db: Database): Promise<void> {
     })
     .onConflictDoNothing({ target: appSettings.id });
 
-  const existingSubjects = await db
-    .select({ id: subjects.id })
-    .from(subjects)
-    .limit(1);
-
-  if (existingSubjects.length === 0) {
-    await db.insert(subjects).values([...PRESEEDED_SUBJECTS]);
-  }
+  await db
+    .insert(subjects)
+    .values([...PRESEEDED_SUBJECTS])
+    .onConflictDoNothing({ target: subjects.key });
 
   await db
     .insert(habits)

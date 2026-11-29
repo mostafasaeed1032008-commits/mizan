@@ -90,6 +90,7 @@ export const prayerDays = pgTable('prayer_days', {
 /** Study subjects shown in the calendar and stopwatch selector. */
 export const subjects = pgTable('subjects', {
   id: uuid('id').defaultRandom().primaryKey(),
+  key: text('key').unique(),
   name: text('name').notNull(),
   color: text('color').notNull(),
   sortOrder: integer('sort_order').notNull().default(0),

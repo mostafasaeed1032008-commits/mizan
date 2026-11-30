@@ -3,6 +3,7 @@ import type { NightlyReportPreviewPayload, SubjectItem } from '../ui-types';
 import {
   buildSubjectStudyBreakdown,
   computeReportCardMetrics,
+  deriveLiveReportPreview,
   formatReportImageFilename,
   truncateCanvasLabel,
 } from '../report-image';
@@ -140,5 +141,54 @@ describe('report-image minimal card metrics & subject aggregation', () => {
       'مراجعة الكيمياء العضوية…'
     );
     expect(truncateCanvasLabel('كيمياء', 24)).toBe('كيمياء');
+  });
+
+  it('derives live open-session statistics into previewText, blocks, percentage, and weeklyDays while freezing sent reports', () => {
+    const staleBase: NightlyReportPreviewPayload = {
+      ...SAMPLE_PREVIEW,
+      percentage: 0,
+      previewText: 'stale 00:00 report',
+      weeklyDays: [
+        { dateKey: '2026-11-29', soloXpSeconds: 3600, targetMinutes: 360, isExcused: false, neglectCount: 0 },
+        { dateKey: '2026-11-30', soloXpSeconds: 0, targetMinutes: 360, isExcused: false, neglectCount: 0 },
+      ],
+      data: {
+        ...SAMPLE_PREVIEW.data,
+        soloXpSeconds: 0,
+        blockMinutes: { block_1: 0, block_2: 0, block_3: 0 },
+        manualAdjustments: [],
+      },
+    };
+
+    const live = deriveLiveReportPreview(
+      staleBase,
+      [
+        { blockCode: 'block_1', durationSeconds: 5400 }, // 90m
+        { blockCode: 'block_3', durationSeconds: 1800 }, // 30m
+        { blockCode: 'block_4', durationSeconds: 900 },  // 15m extra
+      ],
+      8100, // 02:15 (135m total)
+      { targetMinutes: 360 }
+    )!;
+
+    expect(live.data.soloXpSeconds).toBe(8100);
+    expect(live.percentage).toBe(38); // 135/360 = 37.5 -> 38%
+    expect(live.data.blockMinutes).toEqual({ block_1: 90, block_2: 0, block_3: 30 });
+    expect(live.data.extraMinutes).toBe(15);
+    expect(live.previewText).toContain('02:15');
+    expect(live.previewText).toContain('البلوك 1 (الصباحي): 90 دقيقة');
+    expect(live.previewText).toContain('البلوك 3 (المسائي): 30 دقيقة');
+    expect(live.previewText).toContain('15 دقيقة');
+    expect(live.weeklyDays[1].soloXpSeconds).toBe(8100);
+    expect(live.previewText).not.toMatch(/الفجر|الظهر|العصر|المغرب|العشاء|أذكار|قرآن|الوتر|قيام|المسجد|دعاء/);
+
+    // Already-sent frozen report MUST NOT mutate
+    const sentBase: NightlyReportPreviewPayload = { ...staleBase, reportSent: true, isLocked: true };
+    const frozen = deriveLiveReportPreview(
+      sentBase,
+      [{ blockCode: 'block_1', durationSeconds: 9999 }],
+      9999
+    );
+    expect(frozen).toBe(sentBase);
   });
 });

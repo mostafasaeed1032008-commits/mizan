@@ -12,7 +12,7 @@ import {
   mergeLiveStopwatchIntoDaySessions,
   stopwatchSessionsToCalendarSessions,
 } from '@/lib/calendar-sync';
-import { buildSubjectStudyBreakdown } from '@/lib/report-image';
+import { buildSubjectStudyBreakdown, deriveLiveReportPreview } from '@/lib/report-image';
 import { addDaysToDateKey, getCairoDateKey, getCairoSecondsOfDay } from '@/lib/time';
 import {
   ApiClientError,
@@ -1074,7 +1074,19 @@ export function DashboardClient() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [reportModalOpen]);
 
-  const handleOpenReportScreenshot = useCallback(() => setReportModalOpen(true), []);
+  const handleChangeTab = useCallback(
+    (tab: ActiveTab) => {
+      setActiveTab(tab);
+      if (tab === 'reports') {
+        void fetchReportPreviewOnly(todayDateKey);
+      }
+    },
+    [fetchReportPreviewOnly, todayDateKey]
+  );
+  const handleOpenReportScreenshot = useCallback(() => {
+    setReportModalOpen(true);
+    void fetchReportPreviewOnly(todayDateKey);
+  }, [fetchReportPreviewOnly, todayDateKey]);
   const handleNavigateDate = useCallback(
     (delta: number) => setSelectedDateKey((prev) => addDaysToDateKey(prev, delta)),
     []
@@ -1134,18 +1146,39 @@ export function DashboardClient() {
         : [],
     [todayCalDay, todayDateKey, stopwatch?.activeSession, effectiveNowMs]
   );
-  const subjectBreakdown = useMemo(
+  const liveSessionsForBreakdown = useMemo(
     () =>
-      buildSubjectStudyBreakdown(
-        todayCalDay
-          ? liveTodaySessions
-          : (stopwatch?.dateKey === todayDateKey ? stopwatch.sessions : []).map((s) => ({
-              subjectId: s.subjectId,
-              durationSeconds: s.isActive ? liveLapSeconds : s.durationSeconds,
-            })),
-        subjects
-      ),
-    [todayCalDay, liveTodaySessions, stopwatch, todayDateKey, liveLapSeconds, subjects]
+      todayCalDay
+        ? liveTodaySessions
+        : (stopwatch?.dateKey === todayDateKey ? stopwatch.sessions : []).map((s) => ({
+            subjectId: s.subjectId,
+            blockCode: s.blockCode,
+            durationSeconds: s.isActive ? liveLapSeconds : s.durationSeconds,
+          })),
+    [todayCalDay, liveTodaySessions, stopwatch, todayDateKey, liveLapSeconds]
+  );
+  const subjectBreakdown = useMemo(
+    () => buildSubjectStudyBreakdown(liveSessionsForBreakdown, subjects),
+    [liveSessionsForBreakdown, subjects]
+  );
+  const liveReportPreview = useMemo(
+    () =>
+      deriveLiveReportPreview(reportPreview, liveSessionsForBreakdown, liveXpSeconds, {
+        liveDateKey: todayDateKey,
+        targetMinutes: stopwatch?.dailyXpTargetMin ?? settings?.dailyXpTargetMin,
+        isExcused: todayPrayerDay?.isExcused,
+        excuseReason: todayPrayerDay?.excuseReason,
+      }),
+    [
+      reportPreview,
+      liveSessionsForBreakdown,
+      liveXpSeconds,
+      todayDateKey,
+      stopwatch?.dailyXpTargetMin,
+      settings?.dailyXpTargetMin,
+      todayPrayerDay?.isExcused,
+      todayPrayerDay?.excuseReason,
+    ]
   );
   const todayBlockSummaries = useMemo(
     () =>
@@ -1192,8 +1225,8 @@ export function DashboardClient() {
         isLocked={isLocked}
         theme={activeTheme}
         activeTab={activeTab}
-        reportPreviewText={reportPreview?.previewText ?? null}
-        onChangeTab={setActiveTab}
+        reportPreviewText={liveReportPreview?.previewText ?? null}
+        onChangeTab={handleChangeTab}
         onOpenReportScreenshot={handleOpenReportScreenshot}
         onToggleTheme={handleToggleTheme}
         onLogout={handleLogout}
@@ -1306,7 +1339,7 @@ export function DashboardClient() {
                       countValue,
                     })
                   }
-                  onOpenHabitsTab={() => setActiveTab('habits')}
+                  onOpenHabitsTab={() => handleChangeTab('habits')}
                 />
               </div>
             </div>
@@ -1339,7 +1372,7 @@ export function DashboardClient() {
                       countValue,
                     })
                   }
-                  onOpenHabitsTab={() => setActiveTab('habits')}
+                  onOpenHabitsTab={() => handleChangeTab('habits')}
                 />
               </div>
             )}
@@ -1360,7 +1393,7 @@ export function DashboardClient() {
 
         {activeTab === 'reports' && (
           <ReportsAndSettingsView
-            reportPreview={reportPreview}
+            reportPreview={liveReportPreview}
             subjectBreakdown={subjectBreakdown}
             settings={settings}
             subjects={subjects}
@@ -1384,7 +1417,7 @@ export function DashboardClient() {
       >
         <button
           type="button"
-          onClick={() => setActiveTab('calendar')}
+          onClick={() => handleChangeTab('calendar')}
           className={`py-2.5 flex flex-col items-center gap-0.5 text-[11px] font-bold cursor-pointer ${
             activeTab === 'calendar' ? 'text-[var(--tone-emerald-strong)]' : 'text-[var(--text-muted)]'
           }`}
@@ -1394,7 +1427,7 @@ export function DashboardClient() {
         </button>
         <button
           type="button"
-          onClick={() => setActiveTab('focus')}
+          onClick={() => handleChangeTab('focus')}
           className={`py-2.5 flex flex-col items-center gap-0.5 text-[11px] font-bold cursor-pointer ${
             activeTab === 'focus' ? 'text-[var(--tone-emerald-strong)]' : 'text-[var(--text-muted)]'
           }`}
@@ -1404,7 +1437,7 @@ export function DashboardClient() {
         </button>
         <button
           type="button"
-          onClick={() => setActiveTab('habits')}
+          onClick={() => handleChangeTab('habits')}
           className={`py-2.5 flex flex-col items-center gap-0.5 text-[11px] font-bold cursor-pointer ${
             activeTab === 'habits' ? 'text-[var(--tone-emerald-strong)]' : 'text-[var(--text-muted)]'
           }`}
@@ -1414,7 +1447,7 @@ export function DashboardClient() {
         </button>
         <button
           type="button"
-          onClick={() => setActiveTab('reports')}
+          onClick={() => handleChangeTab('reports')}
           className={`py-2.5 flex flex-col items-center gap-0.5 text-[11px] font-bold cursor-pointer ${
             activeTab === 'reports' ? 'text-[var(--tone-emerald-strong)]' : 'text-[var(--text-muted)]'
           }`}
@@ -1436,7 +1469,7 @@ export function DashboardClient() {
       )}
 
       {/* Minimal Report Screenshot Modal */}
-      {reportModalOpen && reportPreview && (
+      {reportModalOpen && liveReportPreview && (
         <div
           role="dialog"
           aria-modal="true"
@@ -1464,7 +1497,7 @@ export function DashboardClient() {
             </div>
 
             <ReportShareCard
-              reportPreview={reportPreview}
+              reportPreview={liveReportPreview}
               subjectBreakdown={subjectBreakdown}
               defaultTheme={activeTheme}
             />

@@ -1,3 +1,8 @@
+import {
+  buildNightlyReportText,
+  computeStudyCompletionPercent,
+  formatBlockCodeLabel,
+} from './report-format';
 import { formatMinutesToHHMM } from './time';
 import {
   formatArabicGregorianDate,
@@ -7,6 +12,13 @@ import {
   type NightlyReportPreviewPayload,
   type SubjectItem,
 } from './ui-types';
+
+export interface LiveReportPreviewOptions {
+  liveDateKey?: string;
+  targetMinutes?: number;
+  isExcused?: boolean;
+  excuseReason?: string | null;
+}
 
 export interface ReportSubjectBreakdownItem {
   subjectId: string | null;
@@ -57,21 +69,6 @@ export interface ReportCardMetrics {
   subjects: ReportSubjectBreakdownItem[];
 }
 
-function formatBlockLabelSafe(code: BlockCode): string {
-  switch (code) {
-    case 'block_1':
-      return 'البلوك 1';
-    case 'block_2':
-      return 'البلوك 2';
-    case 'block_3':
-      return 'البلوك 3';
-    case 'block_4':
-      return 'البلوك 4';
-    case 'block_5':
-      return 'البلوك 5';
-  }
-}
-
 /** Truncates long Canvas text labels cleanly with an ellipsis before measurement. */
 export function truncateCanvasLabel(label: string, maxChars: number = 22): string {
   const trimmed = label.trim();
@@ -82,6 +79,84 @@ export function truncateCanvasLabel(label: string, maxChars: number = 22): strin
 /** Formats canonical download filename for the minimal report image. */
 export function formatReportImageFilename(dateKey: string): string {
   return `mizan-report-${dateKey}.png`;
+}
+
+/**
+ * Derives up-to-date client report statistics (open-session Solo XP, block
+ * minutes, percentage, formatted preview text, and matching weekly bar) while
+ * leaving already-sent historical/locked reports completely untouched.
+ */
+export function deriveLiveReportPreview(
+  base: NightlyReportPreviewPayload | null,
+  liveSessions: ReadonlyArray<{ blockCode: BlockCode; durationSeconds: number }>,
+  liveXpSeconds: number,
+  options?: LiveReportPreviewOptions
+): NightlyReportPreviewPayload | null {
+  if (!base) return null;
+  if (base.reportSent) return base;
+  if (options?.liveDateKey && base.dateKey !== options.liveDateKey) return base;
+
+  const targetMinutes =
+    options?.targetMinutes !== undefined &&
+    Number.isFinite(options.targetMinutes) &&
+    options.targetMinutes > 0
+      ? options.targetMinutes
+      : base.data.targetMinutes;
+
+  const isExcused = options?.isExcused !== undefined ? options.isExcused : base.data.isExcused;
+  const excuseReason =
+    options?.excuseReason !== undefined ? options.excuseReason : base.data.excuseReason;
+
+  let blockMinutes = base.data.blockMinutes;
+  let extraMinutes = base.data.extraMinutes ?? 0;
+  if (liveSessions.length > 0) {
+    let b1Sec = 0;
+    let b2Sec = 0;
+    let b3Sec = 0;
+    let extraSec = 0;
+    for (const session of liveSessions) {
+      const sec = Math.max(0, session.durationSeconds);
+      if (session.blockCode === 'block_1') b1Sec += sec;
+      else if (session.blockCode === 'block_2') b2Sec += sec;
+      else if (session.blockCode === 'block_3') b3Sec += sec;
+      else extraSec += sec;
+    }
+    blockMinutes = {
+      block_1: Math.floor(b1Sec / 60),
+      block_2: Math.floor(b2Sec / 60),
+      block_3: Math.floor(b3Sec / 60),
+    };
+    extraMinutes = Math.floor(extraSec / 60);
+  }
+
+  const soloXpSeconds = Math.max(base.data.soloXpSeconds, Math.max(0, Math.floor(liveXpSeconds)));
+  const percentage = computeStudyCompletionPercent(soloXpSeconds, targetMinutes);
+  const nextData = {
+    ...base.data,
+    soloXpSeconds,
+    targetMinutes,
+    isExcused,
+    excuseReason,
+    blockMinutes,
+    extraMinutes,
+  };
+
+  return {
+    ...base,
+    data: nextData,
+    percentage,
+    previewText: buildNightlyReportText(nextData),
+    weeklyDays: base.weeklyDays.map((day) =>
+      day.dateKey === base.dateKey
+        ? {
+            ...day,
+            soloXpSeconds,
+            targetMinutes,
+            isExcused,
+          }
+        : day
+    ),
+  };
 }
 
 /**
@@ -204,7 +279,7 @@ export function computeReportCardMetrics(
       neglectCount === 0 ? '✅ صفر حالات إهمال' : `🚨 ${neglectCount} حالات إهمال`,
     neglectItems: data.neglectLogs.map((item) => ({
       timeLabel: item.timeLabel,
-      blockLabel: formatBlockLabelSafe(item.blockCode),
+      blockLabel: formatBlockCodeLabel(item.blockCode),
       minutesMissed: item.minutesMissed,
       reason: item.reason,
     })),

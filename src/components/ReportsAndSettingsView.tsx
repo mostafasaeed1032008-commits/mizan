@@ -18,6 +18,7 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
+import type { ReportSubjectBreakdownItem } from '@/lib/report-image';
 import { buildWhatsAppShareUrl, normalizeWhatsAppPhone } from '@/lib/whatsapp';
 import {
   BLOCK_ARABIC_NAMES,
@@ -32,9 +33,11 @@ import {
   type SubjectItem,
   type WhatsAppFriendContact,
 } from '@/lib/ui-types';
+import { ReportShareCard } from './ReportShareCard';
 
 export interface ReportsAndSettingsViewProps {
   reportPreview: NightlyReportPreviewPayload | null;
+  subjectBreakdown?: ReportSubjectBreakdownItem[];
   settings: AppSettingsData | null;
   subjects: SubjectItem[];
   allHabits: DailyHabitItem[];
@@ -400,6 +403,7 @@ function SettingsEditorForm({
 
 export function ReportsAndSettingsView({
   reportPreview,
+  subjectBreakdown = [],
   settings,
   subjects,
   allHabits,
@@ -670,9 +674,17 @@ export function ReportsAndSettingsView({
             <span>التقرير يقتصر على ساعات المذاكرة، البلوكات، العذر، وحالات الإهمال — بدون أي عبادات خاصة.</span>
           </div>
 
+          {reportPreview && (
+            <ReportShareCard
+              reportPreview={reportPreview}
+              subjectBreakdown={subjectBreakdown}
+              defaultTheme={settings?.theme ?? 'dark'}
+            />
+          )}
+
           <pre
             data-testid="nightly-report-preview"
-            className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-4 text-xs sm:text-sm leading-relaxed whitespace-pre-wrap font-sans overflow-x-auto"
+            className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3.5 text-xs leading-relaxed whitespace-pre-wrap font-sans overflow-x-auto max-h-44 overflow-y-auto mizan-scroll"
           >
             {reportPreview?.previewText ?? 'لا تتوفر بيانات تقرير بعد.'}
           </pre>

@@ -839,6 +839,33 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
       expect(reportText).not.toContain(forbidden);
     }
 
+    // Visual minimal screenshot card checks + Canvas PNG download + modal trigger
+    const visualCard = page.getByTestId('report-screenshot-card');
+    await expect(visualCard).toBeVisible();
+    await expect(visualCard).toContainText('ميزان • التقرير اليومي');
+    await expect(visualCard).toContainText('يوم عذر');
+    const visualCardText = (await visualCard.textContent()) ?? '';
+    for (const forbidden of ['الفجر', 'أذكار', 'القرآن', 'قيام الليل', 'اللهم بارك', 'في المسجد']) {
+      expect(visualCardText).not.toContain(forbidden);
+    }
+
+    await page.getByTestId('report-card-theme-light').click();
+    await expect(visualCard).toHaveAttribute('data-card-theme', 'light');
+    await page.getByTestId('report-card-theme-dark').click();
+    await expect(visualCard).toHaveAttribute('data-card-theme', 'dark');
+
+    const [pngDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('report-download-image-btn').click(),
+    ]);
+    expect(pngDownload.suggestedFilename()).toBe(`mizan-report-${getCairoDateKey()}.png`);
+    await expect(page.getByTestId('report-image-feedback')).toContainText('تم تحميل صورة التقرير PNG');
+
+    await page.getByTestId('topbar-screenshot-report-btn').click();
+    await expect(page.getByTestId('report-screenshot-modal')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('report-screenshot-modal')).toBeHidden();
+
     // One-click WhatsApp Share (picker + TopStatusBar + saved friend quick-send) without private worship terms
     const pickerHref = await page.getByTestId('whatsapp-share-picker-btn').getAttribute('href');
     expect(pickerHref?.startsWith('https://wa.me/?text=')).toBe(true);

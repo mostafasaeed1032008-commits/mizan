@@ -2,13 +2,14 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { BarChart3, CalendarDays, CheckSquare, Timer } from 'lucide-react';
+import { BarChart3, CalendarDays, CheckSquare, Timer, X } from 'lucide-react';
 import {
   computeBlockSyncSummaries,
   computeFiveBlockSummaries,
   findPreferredActiveBlockSummary,
   mergeLiveStopwatchIntoDaySessions,
 } from '@/lib/calendar-sync';
+import { buildSubjectStudyBreakdown } from '@/lib/report-image';
 import { addDaysToDateKey, getCairoDateKey, getCairoSecondsOfDay } from '@/lib/time';
 import {
   ApiClientError,
@@ -28,6 +29,7 @@ import { BlockModal, type BlockModalDraft } from './BlockModal';
 import { CalendarCanvas, type CalendarMode } from './CalendarCanvas';
 import { FocusOverlay } from './FocusOverlay';
 import { HabitsView } from './HabitsView';
+import { ReportShareCard } from './ReportShareCard';
 import { ReportsAndSettingsView } from './ReportsAndSettingsView';
 import { StopwatchSidebar } from './StopwatchSidebar';
 import { TopStatusBar, type ActiveTab } from './TopStatusBar';
@@ -72,6 +74,7 @@ export function DashboardClient() {
 
   const [blockDraft, setBlockDraft] = useState<BlockModalDraft | null>(null);
   const [focusOverlayOpen, setFocusOverlayOpen] = useState(false);
+  const [reportModalOpen, setReportModalOpen] = useState(false);
 
   const hasInitialSubjectChoiceRef = useRef(false);
   const prevActiveSessionIdRef = useRef<string | null | undefined>(undefined);
@@ -673,6 +676,17 @@ export function DashboardClient() {
     }
   }
 
+  useEffect(() => {
+    if (!reportModalOpen) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        setReportModalOpen(false);
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [reportModalOpen]);
+
   const isLocked = Boolean(stopwatch?.isLocked || reportPreview?.isLocked);
 
   const todayCalDay = calendarData?.days.find((d) => d.date === todayDateKey) ?? null;
@@ -685,6 +699,15 @@ export function DashboardClient() {
         nowMs
       )
     : [];
+  const subjectBreakdown = buildSubjectStudyBreakdown(
+    todayCalDay
+      ? liveTodaySessions
+      : (stopwatch?.dateKey === todayDateKey ? stopwatch.sessions : []).map((s) => ({
+          subjectId: s.subjectId,
+          durationSeconds: s.isActive ? liveLapSeconds : s.durationSeconds,
+        })),
+    subjects
+  );
   const todayBlockSummaries = todayCalDay
     ? computeBlockSyncSummaries(todayCalDay.blocks, liveTodaySessions)
     : new Map();
@@ -720,6 +743,7 @@ export function DashboardClient() {
         activeTab={activeTab}
         reportPreviewText={reportPreview?.previewText ?? null}
         onChangeTab={setActiveTab}
+        onOpenReportScreenshot={() => setReportModalOpen(true)}
         onToggleTheme={() => void handleToggleTheme()}
         onLogout={() => void handleLogout()}
         onSubmitExcuse={handleSubmitExcuse}
@@ -907,6 +931,7 @@ export function DashboardClient() {
         {activeTab === 'reports' && (
           <ReportsAndSettingsView
             reportPreview={reportPreview}
+            subjectBreakdown={subjectBreakdown}
             settings={settings}
             subjects={subjects}
             allHabits={habitsData?.allHabits ?? []}
@@ -978,6 +1003,43 @@ export function DashboardClient() {
           onSave={handleSaveBlock}
           onDelete={handleDeleteBlock}
         />
+      )}
+
+      {/* Minimal Report Screenshot Modal */}
+      {reportModalOpen && reportPreview && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="اسكرين التقرير اليومي"
+          data-testid="report-screenshot-modal"
+          onClick={() => setReportModalOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm overflow-y-auto"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl rounded-3xl mizan-card p-5 sm:p-6 space-y-4 my-auto"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base sm:text-lg font-extrabold">
+                مشاركة التقرير اليومي كصورة (اسكرين مينيمال)
+              </h2>
+              <button
+                type="button"
+                onClick={() => setReportModalOpen(false)}
+                aria-label="إغلاق نافذة الاسكرين"
+                className="p-1.5 rounded-xl hover:bg-[var(--bg-surface-hover)] text-[var(--text-muted)] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <ReportShareCard
+              reportPreview={reportPreview}
+              subjectBreakdown={subjectBreakdown}
+              defaultTheme={activeTheme}
+            />
+          </div>
+        </div>
       )}
 
       {/* Fullscreen Focus Overlay */}

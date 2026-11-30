@@ -7,6 +7,7 @@ import {
   CheckSquare,
   BarChart3,
   Clock,
+  Image as ImageIcon,
   LogOut,
   MessageCircle,
   Moon,
@@ -39,6 +40,7 @@ export interface TopStatusBarProps {
   activeTab: ActiveTab;
   reportPreviewText?: string | null;
   onChangeTab: (tab: ActiveTab) => void;
+  onOpenReportScreenshot?: () => void;
   onToggleTheme: () => void;
   onLogout: () => void;
   onSubmitExcuse: (payload: { isExcused: boolean; reason?: string }) => Promise<void>;
@@ -56,6 +58,7 @@ export function TopStatusBar({
   activeTab,
   reportPreviewText = null,
   onChangeTab,
+  onOpenReportScreenshot,
   onToggleTheme,
   onLogout,
   onSubmitExcuse,
@@ -214,6 +217,19 @@ export function TopStatusBar({
 
             {/* Utility Actions */}
             <div className="flex items-center gap-2 flex-wrap">
+              {reportPreviewText && onOpenReportScreenshot && (
+                <button
+                  type="button"
+                  onClick={onOpenReportScreenshot}
+                  data-testid="topbar-screenshot-report-btn"
+                  title="فتح كارت التقرير المينيمال ومشاركته كصورة"
+                  className="px-2.5 sm:px-3 py-1.5 rounded-xl text-xs sm:text-sm font-bold border tone-blue hover:brightness-105 transition flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ImageIcon className="h-4 w-4" />
+                  <span>اسكرين التقرير</span>
+                </button>
+              )}
+
               {reportPreviewText && (
                 <a
                   href={buildWhatsAppShareUrl(reportPreviewText)}

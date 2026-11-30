@@ -32,7 +32,7 @@ export function normalizeWhatsAppPhone(raw: string): string {
     cleaned = `20${cleaned.slice(1)}`;
   }
 
-  if (!/^\d{8,15}$/.test(cleaned)) {
+  if (!/^[1-9]\d{7,14}$/.test(cleaned)) {
     throw new WhatsAppPhoneValidationError(
       'أدخل رقم واتساب صحيحاً (مثل 01012345678 أو برمز الدولة 2010...)'
     );

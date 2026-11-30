@@ -213,4 +213,69 @@ describe('calendar-sync real-time 1:1 geometry & block synchronization', () => {
     const target = findPreferredActiveBlockSummary(blocks, summaries, null, PHYS_ID, 645);
     expect(target?.block.id).toBe('blk-phys');
   });
+
+  it('marks only the currently active block (not earlier ended blocks) as isLiveSynced across multi-block sessions', () => {
+    const blocks: CalendarBlockRow[] = [
+      {
+        id: 'blk-morning',
+        date: DAY_KEY,
+        recurrenceDays: null,
+        title: 'حصة صباحية أولى',
+        kind: 'study_plan',
+        subjectId: PHYS_ID,
+        startMin: 540, // 09:00
+        endMin: 600,   // 10:00
+        suppressesMonitoring: false,
+        notes: null,
+      },
+      {
+        id: 'blk-midday',
+        date: DAY_KEY,
+        recurrenceDays: null,
+        title: 'حصة ثانية ممتدة',
+        kind: 'study_plan',
+        subjectId: PHYS_ID,
+        startMin: 600, // 10:00
+        endMin: 660,   // 11:00
+        suppressesMonitoring: false,
+        notes: null,
+      },
+    ];
+
+    // Unlinked session spanning 09:30..10:30 Cairo
+    const nowMs = Date.parse('2026-11-30T08:30:00.000Z'); // 10:30 Cairo
+    const sessions: CalendarStudySessionItem[] = [
+      {
+        id: 's-span',
+        date: DAY_KEY,
+        subjectId: PHYS_ID,
+        calendarBlockId: null,
+        blockCode: 'block_1',
+        startedAt: '2026-11-30T07:30:00.000Z', // 09:30 Cairo
+        endedAt: null,
+        source: 'stopwatch',
+        manualReason: null,
+        notes: null,
+        startMin: 570,
+        endMin: 630,
+        durationMin: 60,
+        isActive: true,
+      },
+    ];
+
+    const live = mergeLiveStopwatchIntoDaySessions(DAY_KEY, sessions, null, nowMs);
+    const summaries = computeBlockSyncSummaries(blocks, live);
+
+    // Morning block already ended at 10:00 -> must NOT be marked isLiveSynced
+    expect(summaries.get('blk-morning')!.studiedSeconds).toBe(1800);
+    expect(summaries.get('blk-morning')!.isLiveSynced).toBe(false);
+
+    // Midday block is currently touching `now` (10:30) -> MUST be isLiveSynced
+    expect(summaries.get('blk-midday')!.studiedSeconds).toBe(1800);
+    expect(summaries.get('blk-midday')!.isLiveSynced).toBe(true);
+
+    // Preferred active target resolves to blk-midday, not the expired blk-morning
+    const activeTarget = findPreferredActiveBlockSummary(blocks, summaries, null, PHYS_ID, 630);
+    expect(activeTarget?.block.id).toBe('blk-midday');
+  });
 });

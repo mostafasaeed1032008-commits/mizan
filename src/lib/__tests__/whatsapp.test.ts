@@ -18,11 +18,15 @@ describe('whatsapp report share helpers', () => {
     expect(normalizeWhatsAppPhone('+966 (50) 123-4567')).toBe('966501234567');
   });
 
-  it('rejects empty, malformed, or out-of-range WhatsApp phone numbers', () => {
+  it('rejects empty, malformed, leading-zero non-Egyptian, or out-of-range WhatsApp phone numbers', () => {
     expect(isValidWhatsAppPhone('')).toBe(false);
     expect(isValidWhatsAppPhone('12345')).toBe(false);
     expect(isValidWhatsAppPhone('1234567890123456')).toBe(false);
     expect(isValidWhatsAppPhone('abc1234567')).toBe(false);
+    expect(isValidWhatsAppPhone('01312345678')).toBe(false);
+    expect(isValidWhatsAppPhone('0000000000')).toBe(false);
+    expect(isValidWhatsAppPhone('0223456789')).toBe(false);
+    expect(() => normalizeWhatsAppPhone('01312345678')).toThrow(WhatsAppPhoneValidationError);
     expect(() => normalizeWhatsAppPhone('123')).toThrow(WhatsAppPhoneValidationError);
   });
 

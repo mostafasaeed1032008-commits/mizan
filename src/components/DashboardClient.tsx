@@ -77,6 +77,7 @@ export function DashboardClient() {
   const prevActiveSessionIdRef = useRef<string | null | undefined>(undefined);
   const selectedSubjectIdRef = useRef<string>('');
   const subjectsRef = useRef<SubjectItem[]>([]);
+  const stopwatchActionInFlightRef = useRef(false);
 
   const updateSelectedSubjectId = useCallback((nextId: string, markInitial: boolean = true) => {
     selectedSubjectIdRef.current = nextId;
@@ -376,6 +377,10 @@ export function DashboardClient() {
     body?: Record<string, unknown>,
     rethrowOnError: boolean = false
   ): Promise<void> {
+    if (stopwatchActionInFlightRef.current) {
+      return;
+    }
+    stopwatchActionInFlightRef.current = true;
     setStopwatchError(null);
     setGlobalError(null);
     setStopwatchBusy(true);
@@ -401,6 +406,7 @@ export function DashboardClient() {
         throw error;
       }
     } finally {
+      stopwatchActionInFlightRef.current = false;
       setStopwatchBusy(false);
     }
   }
@@ -785,6 +791,7 @@ export function DashboardClient() {
                 calendarData={calendarData}
                 loading={calendarLoading}
                 isStopwatchLocked={isLocked}
+                stopwatchBusy={stopwatchBusy}
                 nowMs={nowMs}
                 activeSession={stopwatch?.activeSession ?? null}
                 onChangeMode={setCalendarMode}

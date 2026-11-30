@@ -267,7 +267,7 @@ export function computeBlockSyncSummaries(
       );
       studiedByBlockId.set(winner.id, (studiedByBlockId.get(winner.id) ?? 0) + sliceSeconds);
 
-      if (session.isActive && session.endMinExact >= segEnd - 1e-6) {
+      if (session.isActive && segEnd >= session.endMinExact - 1e-6) {
         liveSyncedBlockIds.add(winner.id);
       }
     }

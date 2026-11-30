@@ -42,6 +42,7 @@ export interface CalendarCanvasProps {
   calendarData: CalendarRangePayload | null;
   loading: boolean;
   isStopwatchLocked: boolean;
+  stopwatchBusy?: boolean;
   nowMs: number;
   activeSession: StopwatchSessionItem | null;
   onChangeMode: (mode: CalendarMode) => void;
@@ -121,6 +122,7 @@ function DayTimelineColumnInner({
   nowMinExact,
   activeSession,
   isStopwatchLocked,
+  stopwatchBusy,
   onOpenCreateBlock,
   onOpenEditBlock,
   onQuickStartBlock,
@@ -140,6 +142,7 @@ function DayTimelineColumnInner({
   nowMs: number;
   activeSession: StopwatchSessionItem | null;
   isStopwatchLocked: boolean;
+  stopwatchBusy: boolean;
   onOpenCreateBlock: (dateKey: string, startMin: number, endMin: number) => void;
   onOpenEditBlock: (block: CalendarBlockRow) => void;
   onQuickStartBlock: (block: CalendarBlockRow) => void;
@@ -405,6 +408,7 @@ function DayTimelineColumnInner({
               {item.kind === 'study_plan' && isToday && !compact && !isStopwatchLocked && (
                 <button
                   type="button"
+                  disabled={stopwatchBusy}
                   title={isSyncedNow ? 'إيقاف العداد مؤقتاً' : 'ابدأ العداد متزامناً مع هذا البلوك'}
                   data-testid={`calendar-block-play-${item.id}`}
                   onClick={(e) => {
@@ -415,7 +419,7 @@ function DayTimelineColumnInner({
                       onQuickStartBlock(item);
                     }
                   }}
-                  className={`shrink-0 h-7 w-7 rounded-xl text-white flex items-center justify-center transition cursor-pointer shadow-xs ${
+                  className={`shrink-0 h-7 w-7 rounded-xl text-white flex items-center justify-center transition cursor-pointer shadow-xs disabled:opacity-45 ${
                     isSyncedNow
                       ? 'bg-amber-600 hover:bg-amber-500'
                       : 'bg-emerald-600 hover:bg-emerald-500'
@@ -553,6 +557,7 @@ export function CalendarCanvas({
   calendarData,
   loading,
   isStopwatchLocked,
+  stopwatchBusy = false,
   nowMs,
   activeSession,
   onChangeMode,
@@ -912,6 +917,7 @@ export function CalendarCanvas({
                   nowMs={nowMs}
                   activeSession={activeSession}
                   isStopwatchLocked={isStopwatchLocked}
+                  stopwatchBusy={stopwatchBusy}
                   onOpenCreateBlock={onOpenCreateBlock}
                   onOpenEditBlock={onOpenEditBlock}
                   onQuickStartBlock={onQuickStartBlock}

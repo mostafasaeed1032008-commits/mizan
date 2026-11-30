@@ -4,6 +4,7 @@ import {
   buildSubjectStudyBreakdown,
   computeReportCardMetrics,
   formatReportImageFilename,
+  truncateCanvasLabel,
 } from '../report-image';
 
 const SAMPLE_SUBJECTS: SubjectItem[] = [
@@ -122,5 +123,22 @@ describe('report-image minimal card metrics & subject aggregation', () => {
     expect(metrics.excuseReason).toBe('إرهاق وسفر');
     expect(metrics.neglectCount).toBe(1);
     expect(metrics.neglectItems[0].blockLabel).toBe('البلوك 3');
+  });
+
+  it('tracks extra-block minutes outside Blocks 1-3 and truncates overly long subject labels for Canvas chips', () => {
+    const withExtra: NightlyReportPreviewPayload = {
+      ...SAMPLE_PREVIEW,
+      data: {
+        ...SAMPLE_PREVIEW.data,
+        soloXpSeconds: 19800, // 330m total vs 270m in Blocks 1-3 => 60m extra
+        extraMinutes: 60,
+      },
+    };
+    const metrics = computeReportCardMetrics(withExtra);
+    expect(metrics.extraMinutes).toBe(60);
+    expect(truncateCanvasLabel('مراجعة الكيمياء العضوية التفصيلية والباب الرابع كاملاً', 24)).toBe(
+      'مراجعة الكيمياء العضوية…'
+    );
+    expect(truncateCanvasLabel('كيمياء', 24)).toBe('كيمياء');
   });
 });

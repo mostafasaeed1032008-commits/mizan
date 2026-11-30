@@ -43,6 +43,7 @@ export interface ReportCardMetrics {
   autoPausedAtReport: boolean;
   statusText: string;
   blocks: ReportBlockBreakdownItem[];
+  extraMinutes: number;
   neglectCount: number;
   neglectSummaryText: string;
   neglectItems: Array<{
@@ -69,6 +70,13 @@ function formatBlockLabelSafe(code: BlockCode): string {
     case 'block_5':
       return 'البلوك 5';
   }
+}
+
+/** Truncates long Canvas text labels cleanly with an ellipsis before measurement. */
+export function truncateCanvasLabel(label: string, maxChars: number = 22): string {
+  const trimmed = label.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  return `${trimmed.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
 }
 
 /** Formats canonical download filename for the minimal report image. */
@@ -190,6 +198,7 @@ export function computeReportCardMetrics(
     autoPausedAtReport: data.autoPausedAtReport,
     statusText: data.isExcused ? 'يوم عذر' : 'يوم التزام',
     blocks,
+    extraMinutes: Math.max(0, data.extraMinutes ?? 0),
     neglectCount,
     neglectSummaryText:
       neglectCount === 0 ? '✅ صفر حالات إهمال' : `🚨 ${neglectCount} حالات إهمال`,
@@ -322,6 +331,7 @@ export async function renderReportCardToBlob(
   const visibleSubjects = metrics.subjects.slice(0, 6);
   const hasExcuseBanner = metrics.isExcused;
   const shownNeglects = metrics.neglectItems.slice(0, 2);
+  const hasExtraMinutes = metrics.extraMinutes > 0;
 
   const logicalW = 720;
   const outerPad = 24;
@@ -337,7 +347,8 @@ export async function renderReportCardToBlob(
     let currentRow: Array<{ subj: ReportSubjectBreakdownItem; width: number }> = [];
     let rowWidth = 0;
     for (const subj of visibleSubjects) {
-      const label = `${subj.name} • ${subj.timeLabel}`;
+      const safeName = truncateCanvasLabel(subj.name, 22);
+      const label = `${safeName} • ${subj.timeLabel}`;
       const chipW = probeCtx.measureText(label).width + 32;
       const needed = currentRow.length === 0 ? chipW : chipW + 8;
       if (rowWidth + needed > contentW && currentRow.length > 0) {
@@ -360,6 +371,7 @@ export async function renderReportCardToBlob(
   cursorY += 158; // Hero XP box
   if (subjectRows.length > 0) cursorY += subjectRows.length * 40 + 10;
   cursorY += 118; // 3 Blocks grid
+  if (hasExtraMinutes) cursorY += 24;
   cursorY += 60; // Integrity / Wake-Sleep row
   if (shownNeglects.length > 0) cursorY += shownNeglects.length * 26 + 6;
   cursorY += 34; // Watermark footer
@@ -538,7 +550,7 @@ export async function renderReportCardToBlob(
     for (const row of subjectRows) {
       let chipCursorX = rightX;
       for (const { subj, width: w } of row) {
-        const label = `${subj.name} • ${subj.timeLabel}`;
+        const label = `${truncateCanvasLabel(subj.name, 22)} • ${subj.timeLabel}`;
         drawRoundRect(
           ctx,
           chipCursorX - w,
@@ -597,6 +609,16 @@ export async function renderReportCardToBlob(
   });
 
   y += 118;
+
+  if (hasExtraMinutes) {
+    ctx.direction = 'rtl';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    ctx.font = `600 12px ${fontStack}`;
+    ctx.fillStyle = palette.textMuted;
+    ctx.fillText(`+ وقت إضافي خارج البلوكات (1–3): ${metrics.extraMinutes} دقيقة`, rightX - 6, y + 8);
+    y += 24;
+  }
 
   // 6. Integrity & Schedule Row
   drawRoundRect(ctx, leftX, y, contentW, 48, 14, palette.innerCardBg, palette.innerCardBorder, 1);

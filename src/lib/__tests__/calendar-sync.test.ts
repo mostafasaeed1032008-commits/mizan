@@ -8,6 +8,8 @@ import type {
 import {
   computeBlockSyncSummaries,
   computeFiveBlockSummaries,
+  computeIntervalOverlapLayout,
+  computeLiveStopwatchState,
   findPreferredActiveBlockSummary,
   mergeLiveStopwatchIntoDaySessions,
   sessionMinutesToPixelBounds,
@@ -277,5 +279,76 @@ describe('calendar-sync real-time 1:1 geometry & block synchronization', () => {
     // Preferred active target resolves to blk-midday, not the expired blk-morning
     const activeTarget = findPreferredActiveBlockSummary(blocks, summaries, null, PHYS_ID, 630);
     expect(activeTarget?.block.id).toBe('blk-midday');
+  });
+
+  it('computes Notion-style column overlap layout so overlapping blocks never cover each other', () => {
+    const layout = computeIntervalOverlapLayout([
+      { id: 'a', startMin: 540, endMin: 660 }, // 09:00..11:00
+      { id: 'b', startMin: 570, endMin: 630 }, // 09:30..10:30 (overlaps a)
+      { id: 'c', startMin: 630, endMin: 690 }, // 10:30..11:30 (overlaps a, reuses b's column!)
+      { id: 'd', startMin: 720, endMin: 780 }, // 12:00..13:00 (standalone cluster)
+    ]);
+
+    expect(layout.get('a')).toEqual({ colIndex: 0, colCount: 2 });
+    expect(layout.get('b')).toEqual({ colIndex: 1, colCount: 2 });
+    expect(layout.get('c')).toEqual({ colIndex: 1, colCount: 2 });
+    expect(layout.get('d')).toEqual({ colIndex: 0, colCount: 1 });
+  });
+
+  it('computes single-source live XP & lap seconds synced seamlessly between Sidebar and Calendar', () => {
+    const t0 = Date.parse('2026-11-30T07:00:00.000Z');
+    const liveSnap = computeLiveStopwatchState(
+      {
+        todayXpSeconds: 1800, // 1200 closed + 600 open at server snapshot
+        activeSession: {
+          id: 'open-1',
+          date: DAY_KEY,
+          subjectId: PHYS_ID,
+          calendarBlockId: null,
+          blockCode: 'block_1',
+          startedAt: '2026-11-30T06:50:00.000Z',
+          endedAt: null,
+          durationSeconds: 600,
+          source: 'stopwatch',
+          manualReason: null,
+          notes: null,
+          lastHeartbeatAt: '2026-11-30T07:00:00.000Z',
+          isActive: true,
+        },
+      },
+      // Client clock matches server + 45s elapsed
+      t0 + 45_000,
+      0
+    );
+
+    expect(liveSnap.liveLapSeconds).toBe(645);
+    expect(liveSnap.liveXpSeconds).toBe(1845);
+    expect(liveSnap.effectiveNowMs).toBe(t0 + 45_000);
+
+    // Even if client clock is skewed behind server by 120s, skew compensation keeps liveLap consistent
+    const skewedSnap = computeLiveStopwatchState(
+      {
+        todayXpSeconds: 1800,
+        activeSession: {
+          id: 'open-1',
+          date: DAY_KEY,
+          subjectId: PHYS_ID,
+          calendarBlockId: null,
+          blockCode: 'block_1',
+          startedAt: '2026-11-30T06:50:00.000Z',
+          endedAt: null,
+          durationSeconds: 600,
+          source: 'stopwatch',
+          manualReason: null,
+          notes: null,
+          lastHeartbeatAt: '2026-11-30T07:00:00.000Z',
+          isActive: true,
+        },
+      },
+      t0 - 120_000, // client wall clock 2m behind
+      120_000       // serverClockOffsetMs = +120s
+    );
+    expect(skewedSnap.liveLapSeconds).toBe(600);
+    expect(skewedSnap.liveXpSeconds).toBe(1800);
   });
 });

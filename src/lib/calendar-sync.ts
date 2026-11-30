@@ -355,3 +355,121 @@ export function findPreferredActiveBlockSummary(
 
   return null;
 }
+
+export interface OverlapLayoutSlot {
+  colIndex: number;
+  colCount: number;
+}
+
+/**
+ * Computes Notion/Google-Calendar-style side-by-side column assignments for
+ * potentially overlapping `[startMin, endMin]` intervals so blocks never hide behind each other.
+ */
+export function computeIntervalOverlapLayout(
+  items: ReadonlyArray<{ id: string; startMin: number; endMin: number }>
+): Map<string, OverlapLayoutSlot> {
+  const result = new Map<string, OverlapLayoutSlot>();
+  if (items.length === 0) {
+    return result;
+  }
+
+  const sorted = [...items].sort((a, b) => a.startMin - b.startMin || a.endMin - b.endMin);
+
+  // Split into connected overlapping clusters
+  const clusters: Array<typeof sorted> = [];
+  let currentCluster: typeof sorted = [];
+  let clusterMaxEnd = -Infinity;
+
+  for (const item of sorted) {
+    if (currentCluster.length === 0) {
+      currentCluster.push(item);
+      clusterMaxEnd = item.endMin;
+    } else if (item.startMin < clusterMaxEnd) {
+      currentCluster.push(item);
+      clusterMaxEnd = Math.max(clusterMaxEnd, item.endMin);
+    } else {
+      clusters.push(currentCluster);
+      currentCluster = [item];
+      clusterMaxEnd = item.endMin;
+    }
+  }
+  if (currentCluster.length > 0) {
+    clusters.push(currentCluster);
+  }
+
+  for (const cluster of clusters) {
+    const colEnds: number[] = [];
+    const assignments: Array<{ id: string; colIndex: number }> = [];
+
+    for (const item of cluster) {
+      let assignedCol = -1;
+      for (let c = 0; c < colEnds.length; c++) {
+        if (item.startMin >= colEnds[c]) {
+          assignedCol = c;
+          colEnds[c] = item.endMin;
+          break;
+        }
+      }
+      if (assignedCol === -1) {
+        assignedCol = colEnds.length;
+        colEnds.push(item.endMin);
+      }
+      assignments.push({ id: item.id, colIndex: assignedCol });
+    }
+
+    const colCount = Math.max(1, colEnds.length);
+    for (const a of assignments) {
+      result.set(a.id, { colIndex: a.colIndex, colCount });
+    }
+  }
+
+  return result;
+}
+
+export interface LiveStopwatchMetrics {
+  liveXpSeconds: number;
+  liveLapSeconds: number;
+  effectiveNowMs: number;
+}
+
+/**
+ * Single source of truth for live Stopwatch XP & active session seconds shared
+ * by StopwatchSidebar, FocusOverlay, TopStatusBar, and CalendarCanvas so
+ * sidebar timers and timeline session bars always agree to the exact second.
+ */
+export function computeLiveStopwatchState(
+  snapshot: {
+    todayXpSeconds: number;
+    activeSession: StopwatchSessionItem | Pick<StopwatchSessionItem, 'startedAt' | 'durationSeconds'> | null;
+  } | null,
+  nowMs: number,
+  serverClockOffsetMs: number = 0
+): LiveStopwatchMetrics {
+  const effectiveNowMs = nowMs + serverClockOffsetMs;
+  if (!snapshot) {
+    return { liveXpSeconds: 0, liveLapSeconds: 0, effectiveNowMs };
+  }
+
+  if (!snapshot.activeSession) {
+    return {
+      liveXpSeconds: Math.max(0, snapshot.todayXpSeconds),
+      liveLapSeconds: 0,
+      effectiveNowMs,
+    };
+  }
+
+  const startedAtMs = Date.parse(snapshot.activeSession.startedAt);
+  const closedBaseSeconds = Math.max(
+    0,
+    snapshot.todayXpSeconds - snapshot.activeSession.durationSeconds
+  );
+  const liveLapSeconds = Number.isFinite(startedAtMs)
+    ? Math.max(0, Math.floor((effectiveNowMs - startedAtMs) / 1000))
+    : Math.max(0, snapshot.activeSession.durationSeconds);
+
+  return {
+    liveXpSeconds: closedBaseSeconds + liveLapSeconds,
+    liveLapSeconds,
+    effectiveNowMs,
+  };
+}

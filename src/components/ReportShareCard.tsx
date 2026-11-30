@@ -384,6 +384,17 @@ export function ReportShareCard({
           ))}
         </div>
 
+        {/* Optional Extra Minutes beyond Blocks 1-3 */}
+        {metrics.extraMinutes > 0 && (
+          <div
+            className={`relative text-xs font-semibold tabular-nums ${
+              isLight ? 'text-slate-600' : 'text-slate-400'
+            }`}
+          >
+            + وقت إضافي خارج البلوكات (1–3): {metrics.extraMinutes} دقيقة
+          </div>
+        )}
+
         {/* 5. Integrity & Schedule Row */}
         <div
           className={`relative rounded-2xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${

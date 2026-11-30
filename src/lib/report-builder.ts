@@ -45,6 +45,7 @@ export interface NightlyReportData {
     block_2: number;
     block_3: number;
   };
+  extraMinutes?: number;
   neglectLogs: NightlyReportNeglectItem[];
   manualAdjustments: NightlyReportManualAdjustment[];
 }
@@ -183,6 +184,9 @@ export function buildNightlyReportText(data: NightlyReportData): string {
   lines.push(`• البلوك 1 (الصباحي): ${data.blockMinutes.block_1} دقيقة`);
   lines.push(`• البلوك 2 (منتصف اليوم): ${data.blockMinutes.block_2} دقيقة`);
   lines.push(`• البلوك 3 (المسائي): ${data.blockMinutes.block_3} دقيقة`);
+  if (typeof data.extraMinutes === 'number' && data.extraMinutes > 0) {
+    lines.push(`• وقت إضافي (خارج البلوكات 1–3): ${data.extraMinutes} دقيقة`);
+  }
 
   lines.push('');
   if (data.neglectLogs.length === 0) {
@@ -267,6 +271,9 @@ function parseStoredReportData(raw: unknown): NightlyReportData | null {
       block_2: blocks.block_2,
       block_3: blocks.block_3,
     },
+    ...(typeof obj.extraMinutes === 'number' && obj.extraMinutes > 0
+      ? { extraMinutes: obj.extraMinutes }
+      : {}),
     neglectLogs: obj.neglectLogs as NightlyReportNeglectItem[],
     manualAdjustments: obj.manualAdjustments as NightlyReportManualAdjustment[],
   };
@@ -351,6 +358,7 @@ export async function assembleNightlyReportData(
       : storedAutoPaused;
 
   let soloXpSeconds = 0;
+  let extraSeconds = 0;
   const blockSeconds = {
     block_1: 0,
     block_2: 0,
@@ -368,6 +376,8 @@ export async function assembleNightlyReportData(
       blockSeconds.block_2 += seconds;
     } else if (session.blockCode === 'block_3') {
       blockSeconds.block_3 += seconds;
+    } else {
+      extraSeconds += seconds;
     }
 
     if (session.source === 'manual') {
@@ -377,6 +387,8 @@ export async function assembleNightlyReportData(
       });
     }
   }
+
+  const extraMinutes = Math.floor(extraSeconds / 60);
 
   const formattedNeglectLogs: NightlyReportNeglectItem[] = neglectRows.map((row) => ({
     timeLabel: formatMinutesToHHMM(getCairoMinutes(row.detectedAt)),
@@ -399,6 +411,7 @@ export async function assembleNightlyReportData(
       block_2: Math.floor(blockSeconds.block_2 / 60),
       block_3: Math.floor(blockSeconds.block_3 / 60),
     },
+    ...(extraMinutes > 0 ? { extraMinutes } : {}),
     neglectLogs: formattedNeglectLogs,
     manualAdjustments,
   };

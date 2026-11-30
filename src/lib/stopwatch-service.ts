@@ -278,6 +278,9 @@ async function resolveCalendarBlockIdForSession(
     if (row.kind !== 'study_plan') {
       throw new ValidationError('Stopwatch can only link to a study_plan calendar block');
     }
+    if (expandRecurringBlocksForDate([row], dateKey).length === 0) {
+      throw new ValidationError('Referenced calendarBlockId does not apply to this date');
+    }
     return row.id;
   }
 
@@ -486,6 +489,15 @@ export async function startStopwatch(
   const existingOpen = await findOpenStudySession(db);
   if (existingOpen) {
     if (existingOpen.date === todayDateKey) {
+      if (explicitCalendarBlockId !== undefined) {
+        await resolveCalendarBlockIdForSession(
+          db,
+          todayDateKey,
+          getCairoMinutes(now),
+          subjectId,
+          explicitCalendarBlockId
+        );
+      }
       return getStopwatchSnapshot(todayDateKey, { ...options, db, now });
     }
     await closeOrphanOpenSession(db, existingOpen, now);

@@ -215,6 +215,7 @@ export interface NightlyReportData {
     block_2: number;
     block_3: number;
   };
+  extraMinutes?: number;
   neglectLogs: NightlyReportNeglectItem[];
   manualAdjustments: NightlyReportManualAdjustment[];
 }

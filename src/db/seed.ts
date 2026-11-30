@@ -149,38 +149,54 @@ export const PRESEEDED_HABITS: readonly SeedHabit[] = [
   },
 ] as const;
 
+const seededByDb = new WeakMap<Database, Promise<void>>();
+
 /**
  * Idempotently inserts the singleton El Mahmoudia app settings row (id = 1),
  * the 5 initial study subjects, and the 13 default private daily habits.
+ * Cached per Database instance so warm requests incur zero repeated seeding roundtrips.
  */
 export async function ensureSeeded(db: Database): Promise<void> {
-  await db
-    .insert(appSettings)
-    .values({
-      id: 1,
-      cityName: 'المحمودية، البحيرة، مصر',
-      lat: 31.1839,
-      lng: 30.5242,
-      prayerMethod: 5,
-      globalOffsetMin: 0,
-      prayerOffsetsJson: { ...DEFAULT_PRAYER_OFFSETS },
-      wakeOffsetMin: 20,
-      sleepTargetMin: 450,
-      morningGraceMin: 50,
-      dailyXpTargetMin: 360,
-      reportMode: 'before_sleep',
-      reportFixedTime: '21:00',
-      theme: 'dark',
-    })
-    .onConflictDoNothing({ target: appSettings.id });
+  const existing = seededByDb.get(db);
+  if (existing) {
+    return existing;
+  }
 
-  await db
-    .insert(subjects)
-    .values([...PRESEEDED_SUBJECTS])
-    .onConflictDoNothing({ target: subjects.key });
+  const runSeed = Promise.all([
+    db
+      .insert(appSettings)
+      .values({
+        id: 1,
+        cityName: 'المحمودية، البحيرة، مصر',
+        lat: 31.1839,
+        lng: 30.5242,
+        prayerMethod: 5,
+        globalOffsetMin: 0,
+        prayerOffsetsJson: { ...DEFAULT_PRAYER_OFFSETS },
+        wakeOffsetMin: 20,
+        sleepTargetMin: 450,
+        morningGraceMin: 50,
+        dailyXpTargetMin: 360,
+        reportMode: 'before_sleep',
+        reportFixedTime: '21:00',
+        theme: 'dark',
+      })
+      .onConflictDoNothing({ target: appSettings.id }),
+    db
+      .insert(subjects)
+      .values([...PRESEEDED_SUBJECTS])
+      .onConflictDoNothing({ target: subjects.key }),
+    db
+      .insert(habits)
+      .values([...PRESEEDED_HABITS])
+      .onConflictDoNothing({ target: habits.key }),
+  ])
+    .then(() => undefined)
+    .catch((err) => {
+      seededByDb.delete(db);
+      throw err;
+    });
 
-  await db
-    .insert(habits)
-    .values([...PRESEEDED_HABITS])
-    .onConflictDoNothing({ target: habits.key });
+  seededByDb.set(db, runSeed);
+  return runSeed;
 }

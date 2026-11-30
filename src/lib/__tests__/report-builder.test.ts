@@ -306,6 +306,27 @@ describe('nightly friend report builder', () => {
     expect(preview.previewText).not.toMatch(/الفجر|الظهر|العصر|المغرب|العشاء|أذكار|قرآن|الوتر|قيام|المسجد|دعاء/);
   });
 
+  it('accounts for study sessions logged in Block 4 or Block 5 via extraMinutes without breaking Block 1-3 sums', async () => {
+    const text = buildNightlyReportText({
+      dateKey: '2026-11-29',
+      soloXpSeconds: 18000, // 300 min total
+      targetMinutes: 360,
+      wakeLabel: '04:45',
+      sleepLabel: '21:15',
+      isExcused: false,
+      excuseReason: null,
+      autoPausedAtReport: false,
+      blockMinutes: { block_1: 120, block_2: 30, block_3: 90 }, // 240 min
+      extraMinutes: 60, // 60 min studied during Block 4/5
+      neglectLogs: [],
+      manualAdjustments: [],
+    });
+
+    expect(text).toContain('خارج البلوكات');
+    expect(text).toContain('60 دقيقة');
+    expect(text).not.toMatch(/الفجر|الظهر|العصر|المغرب|العشاء|أذكار|قرآن|الوتر|قيام|المسجد|دعاء/);
+  });
+
   it('clamps before_sleep nightly report trigger minutes to [0, 1435]', () => {
     expect(resolveNightlyReportMinutes('before_sleep', '21:00', 1275)).toBe(1260);
     expect(resolveNightlyReportMinutes('before_sleep', '21:00', 1480)).toBe(1435);

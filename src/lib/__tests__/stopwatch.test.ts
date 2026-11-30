@@ -1026,4 +1026,59 @@ describe('stopwatch cloud session lifecycle', () => {
     const lapSwitch = await lapStopwatch({ subjectId: SUBJECT_PHYS_ID }, tLap2, { db, fetchImpl });
     expect(lapSwitch.activeSession?.calendarBlockId).toBe(physBlockId);
   });
+
+  it('rejects explicit calendarBlockId that belongs to a different date or inactive recurrence weekday', async () => {
+    const yesterdayBlockId = '66666666-6666-4666-8666-666666666666';
+    const mondayOnlyBlockId = '77777777-7777-4777-8777-777777777777';
+
+    const db = createInMemoryStopwatchDb({
+      calendarBlockRows: [
+        {
+          id: yesterdayBlockId,
+          date: '2026-11-28', // Saturday, not Sunday 2026-11-29
+          recurrenceDays: null,
+          title: 'بلوك الأمس',
+          kind: 'study_plan',
+          subjectId: SUBJECT_CHEM_ID,
+          startMin: 540,
+          endMin: 600,
+          suppressesMonitoring: false,
+          notes: null,
+          createdAt: new Date('2026-11-28T00:00:00Z'),
+        },
+        {
+          id: mondayOnlyBlockId,
+          date: null,
+          recurrenceDays: [1], // Monday only; 2026-11-29 is Sunday (0)
+          title: 'مذاكرة الاثنين فقط',
+          kind: 'study_plan',
+          subjectId: SUBJECT_CHEM_ID,
+          startMin: 540,
+          endMin: 600,
+          suppressesMonitoring: false,
+          notes: null,
+          createdAt: new Date('2026-11-28T00:00:00Z'),
+        },
+      ],
+    });
+    const fetchImpl = createAladhanFetchMock();
+    const sundayMorning = new Date('2026-11-29T07:30:00Z');
+
+    await expect(
+      startStopwatch({ calendarBlockId: yesterdayBlockId }, sundayMorning, { db, fetchImpl })
+    ).rejects.toThrow(ValidationError);
+
+    await expect(
+      startStopwatch({ calendarBlockId: mondayOnlyBlockId }, sundayMorning, { db, fetchImpl })
+    ).rejects.toThrow(ValidationError);
+
+    // Even when already running on Sunday, passing yesterday's blockId is rejected rather than silently accepted
+    await startStopwatch({ subjectId: SUBJECT_CHEM_ID }, sundayMorning, { db, fetchImpl });
+    await expect(
+      startStopwatch({ calendarBlockId: yesterdayBlockId }, new Date('2026-11-29T07:35:00Z'), {
+        db,
+        fetchImpl,
+      })
+    ).rejects.toThrow(ValidationError);
+  });
 });

@@ -8,7 +8,7 @@ import {
   type Database,
 } from '@/db';
 import { ensureSeeded } from '@/db/seed';
-import { ensurePrayerDay, type PrayerDayResult } from './prayer-day-service';
+import { ensurePrayerDaysBatch, type PrayerDayResult } from './prayer-day-service';
 import { addDaysToDateKey, getCairoDateKey, getCairoMinutes } from './time';
 
 export const MAX_CALENDAR_RANGE_DAYS = 14;
@@ -313,11 +313,7 @@ export async function getCalendarRangePayload(
   await ensureSeeded(db);
 
   const [prayerDaysResult, rawBlocks, rawSessions, subjectRows] = await Promise.all([
-    Promise.all(
-      dates.map((dateKey) =>
-        ensurePrayerDay(dateKey, { db, fetchImpl: options.fetchImpl })
-      )
-    ),
+    ensurePrayerDaysBatch(dates, { db, fetchImpl: options.fetchImpl }),
     db
       .select()
       .from(calendarBlocks)

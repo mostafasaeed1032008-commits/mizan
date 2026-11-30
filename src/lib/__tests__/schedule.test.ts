@@ -109,4 +109,19 @@ describe('5-block dynamic schedule engine', () => {
       { blockCode: 'block_1', startMin: 320, endMin: 695 },
     ]);
   });
+
+  it('maintains valid non-inverted Block 3 and Block 4 bounds even under extreme sleep targets and late Isha', () => {
+    const extreme = computeFiveBlocks(
+      { fajr: 185, sunrise: 295, dhuhr: 720, asr: 950, maghrib: 1150, isha: 1245 },
+      185,
+      { wakeOffsetMin: 30, sleepTargetMin: 720 } // 12h target sleep!
+    );
+    const b3 = extreme.blocks.find((b) => b.code === 'block_3')!;
+    const b4 = extreme.blocks.find((b) => b.code === 'block_4')!;
+    const b5 = extreme.blocks.find((b) => b.code === 'block_5')!;
+    expect(b3.endMin).toBeGreaterThanOrEqual(b3.startMin);
+    expect(b4.startMin).toBeGreaterThanOrEqual(b3.endMin);
+    expect(b4.endMin).toBeGreaterThanOrEqual(b4.startMin);
+    expect(b5.startMin).toBeGreaterThanOrEqual(b4.endMin);
+  });
 });

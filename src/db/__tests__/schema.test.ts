@@ -85,4 +85,35 @@ describe('database schema and defaults', () => {
       { table: schema.habits, conflictTarget: schema.habits.key },
     ]);
   });
+
+  it('caches seeding completion per Database instance and retries after transient errors', async () => {
+    let insertCount = 0;
+    let shouldFail = true;
+
+    const flakyDb = {
+      insert: () => ({
+        values: () => ({
+          onConflictDoNothing: async () => {
+            insertCount += 1;
+            if (shouldFail) {
+              throw new Error('transient network error');
+            }
+          },
+        }),
+      }),
+    } as unknown as Database;
+
+    await expect(ensureSeeded(flakyDb)).rejects.toThrow('transient network error');
+    const insertsAfterFail = insertCount;
+    expect(insertsAfterFail).toBeGreaterThanOrEqual(1);
+
+    // Clear failure -> next call retries and succeeds, then 3rd call hits WeakMap cache (0 inserts)
+    shouldFail = false;
+    await ensureSeeded(flakyDb);
+    const insertsAfterSuccess = insertCount;
+    expect(insertsAfterSuccess).toBe(insertsAfterFail + 3);
+
+    await ensureSeeded(flakyDb);
+    expect(insertCount).toBe(insertsAfterSuccess);
+  });
 });

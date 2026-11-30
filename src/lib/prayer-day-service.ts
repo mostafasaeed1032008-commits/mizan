@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { appSettings, getDb, prayerDays, type Database } from '@/db';
 import { ensureSeeded } from '@/db/seed';
 import {
@@ -35,6 +35,8 @@ export interface EnsurePrayerDayOptions {
   db?: Database;
   fetchImpl?: typeof fetch;
   forceRefresh?: boolean;
+  prefetchedSettings?: typeof appSettings.$inferSelect;
+  prefetchedRows?: Map<string, typeof prayerDays.$inferSelect>;
 }
 
 function buildSettingsSignature(
@@ -107,17 +109,24 @@ async function resolveTomorrowFajrMin(
   prayerCfg: PrayerConfig,
   settingsSignature: string,
   forceRefresh: boolean,
-  fetchImpl?: typeof fetch
+  fetchImpl?: typeof fetch,
+  prefetchedRows?: Map<string, typeof prayerDays.$inferSelect>
 ): Promise<number> {
   if (!forceRefresh) {
-    const [tomorrowRow] = await db
-      .select({
-        fajrMin: prayerDays.fajrMin,
-        blocksJson: prayerDays.blocksJson,
-      })
-      .from(prayerDays)
-      .where(eq(prayerDays.date, tomorrowKey))
-      .limit(1);
+    let tomorrowRow = prefetchedRows?.get(tomorrowKey);
+    if (!tomorrowRow) {
+      const [queried] = await db
+        .select({
+          fajrMin: prayerDays.fajrMin,
+          blocksJson: prayerDays.blocksJson,
+        })
+        .from(prayerDays)
+        .where(eq(prayerDays.date, tomorrowKey))
+        .limit(1);
+      if (queried) {
+        tomorrowRow = queried as typeof prayerDays.$inferSelect;
+      }
+    }
 
     if (tomorrowRow) {
       const tomorrowCached = parseCachedBlocksPayload(tomorrowRow.blocksJson);
@@ -150,12 +159,25 @@ export async function ensurePrayerDay(
 
   await ensureSeeded(db);
 
-  const [settingsRow] = await db
-    .select()
-    .from(appSettings)
-    .where(eq(appSettings.id, 1))
-    .limit(1);
+  const needSettings = !options.prefetchedSettings;
+  const needExisting = !options.prefetchedRows?.has(dateKey);
+  const needTomorrowPrefetch =
+    !options.forceRefresh &&
+    Boolean(options.prefetchedRows) === false;
 
+  const [queriedSettingsRows, queriedExistingRows, queriedTomorrowRows] = await Promise.all([
+    needSettings
+      ? db.select().from(appSettings).where(eq(appSettings.id, 1)).limit(1)
+      : Promise.resolve([options.prefetchedSettings!]),
+    needExisting
+      ? db.select().from(prayerDays).where(eq(prayerDays.date, dateKey)).limit(1)
+      : Promise.resolve([options.prefetchedRows!.get(dateKey)!]),
+    needTomorrowPrefetch
+      ? db.select().from(prayerDays).where(eq(prayerDays.date, tomorrowKey)).limit(1)
+      : Promise.resolve([] as Array<typeof prayerDays.$inferSelect>),
+  ]);
+
+  const settingsRow = queriedSettingsRows[0];
   if (!settingsRow) {
     throw new Error('Failed to load app_settings singleton row');
   }
@@ -173,17 +195,18 @@ export async function ensurePrayerDay(
   };
   const settingsSignature = buildSettingsSignature(prayerCfg, scheduleCfg);
 
-  const [existing] = await db
-    .select()
-    .from(prayerDays)
-    .where(eq(prayerDays.date, dateKey))
-    .limit(1);
+  const existing = queriedExistingRows[0];
 
   if (existing && !options.forceRefresh) {
     const cached = parseCachedBlocksPayload(existing.blocksJson);
     if (cached && cached.settingsSignature === settingsSignature) {
       return mapRowToResult(existing, cached);
     }
+  }
+
+  const mergedPrefetch = options.prefetchedRows ?? new Map<string, typeof prayerDays.$inferSelect>();
+  if (queriedTomorrowRows[0] && !mergedPrefetch.has(tomorrowKey)) {
+    mergedPrefetch.set(tomorrowKey, queriedTomorrowRows[0]);
   }
 
   const [todayPrayers, tomorrowFajrMin] = await Promise.all([
@@ -194,7 +217,8 @@ export async function ensurePrayerDay(
       prayerCfg,
       settingsSignature,
       Boolean(options.forceRefresh),
-      options.fetchImpl
+      options.fetchImpl,
+      mergedPrefetch
     ),
   ]);
 
@@ -245,25 +269,67 @@ export async function ensurePrayerDay(
       .onConflictDoNothing({ target: prayerDays.date });
   }
 
-  const [saved] = await db
-    .select()
-    .from(prayerDays)
-    .where(eq(prayerDays.date, dateKey))
-    .limit(1);
-
-  if (saved) {
-    const savedCached = parseCachedBlocksPayload(saved.blocksJson);
-    if (savedCached) {
-      return mapRowToResult(saved, savedCached);
-    }
+  if (existing) {
+    return {
+      date: dateKey,
+      prayers: todayPrayers,
+      ...schedule,
+      isExcused: existing.isExcused,
+      excuseReason: existing.excuseReason,
+      excusedAt: existing.excusedAt ? existing.excusedAt.toISOString() : null,
+    };
   }
 
   return {
     date: dateKey,
     prayers: todayPrayers,
     ...schedule,
-    isExcused: existing?.isExcused ?? false,
-    excuseReason: existing?.excuseReason ?? null,
-    excusedAt: existing?.excusedAt ? existing.excusedAt.toISOString() : null,
+    isExcused: false,
+    excuseReason: null,
+    excusedAt: null,
   };
+}
+
+/**
+ * Resolves multiple calendar days in a single batch settings + prayer_days read
+ * instead of executing N sequential settings and N*2 prayer_days roundtrips.
+ */
+export async function ensurePrayerDaysBatch(
+  dateKeys: ReadonlyArray<string>,
+  options: EnsurePrayerDayOptions = {}
+): Promise<PrayerDayResult[]> {
+  if (dateKeys.length === 0) return [];
+  if (dateKeys.length === 1) {
+    return [await ensurePrayerDay(dateKeys[0], options)];
+  }
+
+  const db = options.db ?? getDb();
+  await ensureSeeded(db);
+
+  const allNeededDates = Array.from(
+    new Set([...dateKeys, addDaysToDateKey(dateKeys[dateKeys.length - 1], 1)])
+  );
+
+  const [settingsRows, prefetchedRowList] = await Promise.all([
+    db.select().from(appSettings).where(eq(appSettings.id, 1)).limit(1),
+    db.select().from(prayerDays).where(inArray(prayerDays.date, allNeededDates)),
+  ]);
+
+  const settingsRow = settingsRows[0];
+  if (!settingsRow) {
+    throw new Error('Failed to load app_settings singleton row');
+  }
+
+  const prefetchedRows = new Map(prefetchedRowList.map((r) => [r.date, r]));
+
+  return Promise.all(
+    dateKeys.map((dateKey) =>
+      ensurePrayerDay(dateKey, {
+        ...options,
+        db,
+        prefetchedSettings: settingsRow,
+        prefetchedRows,
+      })
+    )
+  );
 }

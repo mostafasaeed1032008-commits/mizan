@@ -62,11 +62,13 @@ export function computeFiveBlocks(
   const needsNapWarning = overnightSleepMin < cfg.sleepTargetMin;
 
   const block4End = actualSleepStart - 15;
-  const block4Start = Math.min(
+  const rawBlock4Start = Math.min(
     Math.max(today.isha + 30, actualSleepStart - 165),
     block4End - 60
   );
-  const block3End = block4Start - 5;
+  const safeBlock4Start = Math.max(today.asr, Math.min(block4End, rawBlock4Start));
+  const block3End = Math.max(today.asr, safeBlock4Start - 5);
+  const block4Start = Math.max(block3End, safeBlock4Start);
 
   const blocks: DailyBlock[] = [
     {

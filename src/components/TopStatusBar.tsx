@@ -104,10 +104,7 @@ export function TopStatusBar({
   const targetSeconds = Math.max(60, dailyXpTargetMin * 60);
   const xpPercent = Math.min(100, Math.round((liveXpSeconds / targetSeconds) * 100));
   const sleepMin = prayerDay?.sleepMin ?? 1350;
-  const sleepSecRemaining =
-    sleepMin * 60 >= nowSecOfDay
-      ? sleepMin * 60 - nowSecOfDay
-      : 86400 - nowSecOfDay + sleepMin * 60;
+  // sleepSecRemaining removed — compact UI shows sleepMin label only (no countdown in row 2)
 
   function openExcuseModal() {
     setExcuseReason(prayerDay?.excuseReason ?? '');
@@ -150,83 +147,83 @@ export function TopStatusBar({
 
   return (
     <>
-      <header className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur md:sticky md:top-0 z-30">
-        <div className="max-w-[1600px] mx-auto px-3 sm:px-5 py-2.5 space-y-2.5">
-          {/* Row 1: Brand + Dates + Navigation + Theme & Actions */}
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="h-9 w-9 shrink-0 rounded-xl border tone-emerald flex items-center justify-center font-extrabold">
+      <header className="border-b border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/90 backdrop-blur-md md:sticky md:top-0 z-30">
+        <div className="max-w-[1600px] mx-auto px-3 sm:px-5 py-2 space-y-1.5">
+          {/* Row 1: Brand + Clean Nav + Compact Actions */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="h-8 w-8 shrink-0 rounded-xl border tone-emerald flex items-center justify-center font-extrabold text-sm">
                 م
               </div>
               <div className="min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="font-extrabold text-base sm:text-lg">ميزان</span>
-                  <span className="text-xs px-2 py-0.5 rounded-full bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] text-[var(--text-muted)]">
-                    {cityName}
+                <div className="flex items-center gap-2">
+                  <span className="font-extrabold text-base tracking-tight">ميزان</span>
+                  <span className="hidden sm:inline text-xs text-[var(--text-muted)] truncate">
+                    {cityName} • {gregorianLabel}
+                    {hijriLabel ? ` (${hijriLabel})` : ''}
                   </span>
                 </div>
-                <p className="text-xs text-[var(--text-muted)] truncate">
+                <p className="sm:hidden text-[11px] text-[var(--text-muted)] truncate">
                   {gregorianLabel}
-                  {hijriLabel ? ` • ${hijriLabel}` : ''}
                 </p>
               </div>
             </div>
 
-            {/* Desktop Navigation Pills */}
+            {/* Desktop Minimal Navigation */}
             <nav
               aria-label="التنقل الرئيسي"
-              className="hidden md:flex items-center gap-1.5 rounded-xl bg-[var(--bg-surface-elevated)] p-1 border border-[var(--border-subtle)]"
+              className="hidden md:flex items-center gap-1 rounded-xl bg-[var(--bg-surface-elevated)]/70 p-0.5 border border-[var(--border-subtle)]/70"
             >
               <button
                 type="button"
                 onClick={() => onChangeTab('calendar')}
-                className={`px-3 py-1.5 rounded-lg text-sm font-semibold flex items-center gap-1.5 transition cursor-pointer ${
+                className={`px-3 py-1 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
                   activeTab === 'calendar' || activeTab === 'focus'
-                    ? 'bg-emerald-600 text-white shadow-sm'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]'
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                <CalendarDays className="h-4 w-4" />
-                <span>📅 الكالندر</span>
+                <CalendarDays className="h-3.5 w-3.5" />
+                <span>الكالندر</span>
               </button>
               <button
                 type="button"
                 onClick={() => onChangeTab('habits')}
-                className={`px-3 py-1.5 rounded-lg text-sm font-semibold flex items-center gap-1.5 transition cursor-pointer ${
+                className={`px-3 py-1 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
                   activeTab === 'habits'
-                    ? 'bg-emerald-600 text-white shadow-sm'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]'
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                <CheckSquare className="h-4 w-4" />
-                <span>✅ العادات والمهام</span>
+                <CheckSquare className="h-3.5 w-3.5" />
+                <span>العادات والمهام</span>
               </button>
               <button
                 type="button"
                 onClick={() => onChangeTab('reports')}
-                className={`px-3 py-1.5 rounded-lg text-sm font-semibold flex items-center gap-1.5 transition cursor-pointer ${
+                className={`px-3 py-1 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
                   activeTab === 'reports'
-                    ? 'bg-emerald-600 text-white shadow-sm'
-                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]'
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                <BarChart3 className="h-4 w-4" />
-                <span>📊 التقارير والإعدادات</span>
+                <BarChart3 className="h-3.5 w-3.5" />
+                <span>التقارير والإعدادات</span>
               </button>
             </nav>
 
-            {/* Utility Actions */}
-            <div className="flex items-center gap-2 flex-wrap">
+            {/* Quiet Utility Cluster */}
+            <div className="flex items-center gap-1.5 flex-wrap">
               {reportPreviewText && onOpenReportScreenshot && (
                 <button
                   type="button"
                   onClick={onOpenReportScreenshot}
                   data-testid="topbar-screenshot-report-btn"
                   title="فتح كارت التقرير المينيمال ومشاركته كصورة"
-                  className="px-2.5 sm:px-3 py-1.5 rounded-xl text-xs sm:text-sm font-bold border tone-blue hover:brightness-105 transition flex items-center gap-1.5 cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-xl text-xs font-semibold border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/80 hover:bg-[var(--bg-surface-hover)] text-[var(--text-secondary)] transition flex items-center gap-1 cursor-pointer"
                 >
-                  <ImageIcon className="h-4 w-4" />
-                  <span>اسكرين التقرير</span>
+                  <ImageIcon className="h-3.5 w-3.5 text-[var(--tone-blue-strong)]" />
+                  <span>اسكرين</span>
                 </button>
               )}
 
@@ -237,10 +234,10 @@ export function TopStatusBar({
                   rel="noopener noreferrer"
                   data-testid="topbar-whatsapp-report-btn"
                   title="إرسال التقرير اليومي على واتساب لصحابك بضغطة واحدة"
-                  className="px-3 py-1.5 rounded-xl text-xs sm:text-sm font-bold border tone-emerald hover:brightness-105 transition flex items-center gap-1.5"
+                  className="px-2.5 py-1.5 rounded-xl text-xs font-semibold border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/80 hover:bg-emerald-500/10 text-[var(--tone-emerald-strong)] transition flex items-center gap-1"
                 >
-                  <MessageCircle className="h-4 w-4" />
-                  <span>واتساب التقرير</span>
+                  <MessageCircle className="h-3.5 w-3.5" />
+                  <span>واتساب</span>
                 </a>
               )}
 
@@ -248,14 +245,14 @@ export function TopStatusBar({
                 type="button"
                 onClick={openExcuseModal}
                 data-testid="excuse-day-button"
-                className={`px-3 py-1.5 rounded-xl text-xs sm:text-sm font-semibold border transition cursor-pointer flex items-center gap-1.5 ${
+                className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer flex items-center gap-1 ${
                   prayerDay?.isExcused
                     ? 'tone-amber'
-                    : 'border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/80 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]'
                 }`}
               >
-                <ShieldAlert className="h-4 w-4" />
-                <span>{prayerDay?.isExcused ? 'يوم عذر مفعل' : 'يوم عذر / راحة'}</span>
+                <ShieldAlert className="h-3.5 w-3.5" />
+                <span>{prayerDay?.isExcused ? 'يوم عذر مفعل' : 'يوم عذر'}</span>
               </button>
 
               <button
@@ -264,12 +261,12 @@ export function TopStatusBar({
                 aria-label={theme === 'dark' ? 'التبديل إلى الوضع النهاري' : 'التبديل إلى الوضع الليلي'}
                 title={theme === 'dark' ? 'الوضع النهاري ☀️' : 'الوضع الليلي 🌙'}
                 data-testid="theme-toggle-button"
-                className="h-9 w-9 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] flex items-center justify-center transition cursor-pointer"
+                className="h-8 w-8 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/80 hover:bg-[var(--bg-surface-hover)] flex items-center justify-center transition cursor-pointer"
               >
                 {theme === 'dark' ? (
-                  <Sun className="h-4 w-4 text-amber-400" />
+                  <Sun className="h-3.5 w-3.5 text-amber-400" />
                 ) : (
-                  <Moon className="h-4 w-4 text-indigo-600" />
+                  <Moon className="h-3.5 w-3.5 text-indigo-600" />
                 )}
               </button>
 
@@ -277,77 +274,66 @@ export function TopStatusBar({
                 type="button"
                 onClick={onLogout}
                 title="تسجيل الخروج"
-                className="px-2.5 py-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] hover:bg-red-500/15 hover:border-red-500/40 text-xs font-semibold text-[var(--text-secondary)] flex items-center gap-1 transition cursor-pointer"
+                aria-label="تسجيل الخروج"
+                className="h-8 w-8 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/80 hover:bg-red-500/15 text-[var(--text-muted)] hover:text-[var(--tone-red-strong)] flex items-center justify-center transition cursor-pointer"
               >
                 <LogOut className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">خروج</span>
               </button>
             </div>
           </div>
 
-          {/* Row 2: 5 Prayer Pills + Daily Solo XP Progress + Sleep Target */}
-          <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1 border-t border-[var(--border-subtle)]/70">
-            {/* 5 Prayer Pills */}
+          {/* Row 2: Whisper-Quiet Prayer Line & XP Summary (Zero Box Clutter) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--border-subtle)]/50 text-xs text-[var(--text-muted)]">
             <div
               data-testid="prayer-pills-strip"
-              className="flex flex-wrap items-center gap-1.5"
+              className="flex flex-wrap items-center gap-x-3 gap-y-1"
             >
               {prayers.map((prayer) => {
                 const isNext = nextPrayer?.key === prayer.key;
                 return (
-                  <div
+                  <span
                     key={prayer.key}
-                    className={`px-2.5 py-1 rounded-lg text-xs flex items-center gap-1.5 border transition ${
-                      isNext
-                        ? 'tone-emerald font-bold'
-                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] text-[var(--text-secondary)]'
+                    className={`inline-flex items-center gap-1 tabular-nums ${
+                      isNext ? 'text-[var(--tone-emerald-strong)] font-bold' : ''
                     }`}
                   >
-                    <span>🕌 {prayer.label}</span>
-                    <span className="tabular-nums font-semibold">{formatMinLabel(prayer.min)}</span>
-                  </div>
+                    <span>{prayer.label}</span>
+                    <span>{formatMinLabel(prayer.min)}</span>
+                  </span>
                 );
               })}
 
               {nextPrayer && (
                 <span
                   data-testid="next-prayer-countdown"
-                  className="text-xs px-2.5 py-1 rounded-lg border tone-blue font-semibold tabular-nums"
+                  className="font-semibold tabular-nums text-[var(--tone-blue-strong)]"
                 >
-                  القادمة ({nextPrayer.label}): {formatSecondsToHHMMSS(nextPrayer.remainingSec)}
+                  • القادمة ({nextPrayer.label}): {formatSecondsToHHMMSS(nextPrayer.remainingSec)}
                 </span>
               )}
             </div>
 
-            {/* Daily Solo XP Progress & Bedtime */}
             <div className="flex flex-wrap items-center gap-3">
               <div
                 data-testid="top-xp-progress"
-                className="flex items-center gap-2.5 bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] rounded-xl px-3 py-1.5"
+                className="flex items-center gap-2 tabular-nums"
               >
-                <span className="text-xs font-semibold text-[var(--text-secondary)]">Solo XP</span>
-                <span className="text-xs font-bold tabular-nums text-[var(--tone-emerald-strong)]">
-                  {formatSecondsToHHMM(liveXpSeconds)} / {formatMinLabel(dailyXpTargetMin)}
+                <span className="font-semibold text-[var(--tone-emerald-strong)]">
+                  Solo XP {formatSecondsToHHMM(liveXpSeconds)} / {formatMinLabel(dailyXpTargetMin)}
                 </span>
-                <div className="w-20 sm:w-28 h-2 rounded-full bg-[var(--bg-canvas)] overflow-hidden">
+                <div className="w-16 sm:w-20 h-1.5 rounded-full bg-[var(--bg-surface-elevated)] overflow-hidden">
                   <div
                     className="h-full bg-emerald-500 transition-all duration-300"
                     style={{ width: `${xpPercent}%` }}
                   />
                 </div>
-                <span className="text-[11px] tabular-nums text-[var(--text-muted)]">{xpPercent}%</span>
+                <span className="text-[11px]">{xpPercent}%</span>
               </div>
 
-              <div className="flex items-center gap-1.5 bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] rounded-xl px-3 py-1.5 text-xs">
-                <Clock className="h-3.5 w-3.5 text-[var(--tone-indigo-strong)]" />
-                <span className="font-semibold text-[var(--text-secondary)]">نوم</span>
-                <span className="font-bold tabular-nums text-[var(--tone-indigo-text)]">
-                  {formatMinLabel(sleepMin)}
-                </span>
-                <span className="text-[var(--text-muted)] tabular-nums">
-                  (متبقي {formatSecondsToHHMM(sleepSecRemaining)})
-                </span>
-              </div>
+              <span className="hidden sm:inline-flex items-center gap-1 tabular-nums">
+                <Clock className="h-3 w-3 text-[var(--tone-indigo-strong)]" />
+                <span>نوم {formatMinLabel(sleepMin)}</span>
+              </span>
             </div>
           </div>
 

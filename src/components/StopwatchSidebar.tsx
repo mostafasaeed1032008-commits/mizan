@@ -349,16 +349,19 @@ export function StopwatchSidebar({
       >
         <div className="flex items-center justify-between gap-2">
           <div>
-            <h2 className="text-base font-extrabold">ساعة المذاكرة (Solo XP)</h2>
-            <p className="text-xs text-[var(--text-muted)]">
+            <h2 className="text-base font-extrabold tracking-tight">ساعة المذاكرة</h2>
+            <p className="text-xs text-[var(--text-muted)] mt-0.5">
               {snapshot?.currentBlockCode
                 ? BLOCK_ARABIC_NAMES[snapshot.currentBlockCode]
                 : 'مزامنة سحابية فورية'}
+              {currentFiveBlock && !activeSyncedBlock
+                ? ` • متبقي ${formatSecondsToHHMM(currentFiveBlock.remainingWindowSeconds)}`
+                : ''}
             </p>
           </div>
           {isRunning && (
-            <span className="px-2.5 py-1 rounded-full border tone-emerald text-xs font-bold animate-pulse">
-              نشط الآن
+            <span className="px-2.5 py-0.5 rounded-full border tone-emerald text-[11px] font-bold animate-pulse">
+              نشط
             </span>
           )}
         </div>
@@ -387,8 +390,8 @@ export function StopwatchSidebar({
           </div>
         )}
 
-        {/* Giant Tabular Stopwatch Readout */}
-        <div className="rounded-2xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] p-4 text-center space-y-1.5">
+        {/* Clean Typographic Stopwatch Readout */}
+        <div className="rounded-2xl bg-[var(--bg-surface-elevated)]/55 py-5 px-4 text-center space-y-1.5">
           <div
             data-testid="stopwatch-display"
             className="text-4xl sm:text-5xl font-extrabold tracking-tight tabular-nums text-[var(--text-primary)]"
@@ -403,56 +406,40 @@ export function StopwatchSidebar({
           </div>
         </div>
 
-        {/* Synchronized Calendar Block Progress Card */}
-        {(activeSyncedBlock || currentFiveBlock) && (
+        {/* Synchronized Calendar Planned Block Card (shown cleanly only when a study plan block is active/matched) */}
+        {activeSyncedBlock && (
           <div
             data-testid="stopwatch-block-sync-card"
-            className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/80 px-3 py-2.5 space-y-1.5 text-xs"
+            className="rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-surface-elevated)]/60 px-3 py-2.5 space-y-1.5 text-xs"
           >
-            {activeSyncedBlock && (
-              <>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-bold truncate text-[var(--text-primary)]">
-                    {activeSyncedBlock.isLiveSynced ? '● متزامن: ' : 'البلوك المخطط: '}
-                    {activeSyncedBlock.block.title}
-                  </span>
-                  <span className="shrink-0 font-extrabold tabular-nums text-[var(--tone-emerald-strong)]">
-                    {activeSyncedBlock.progressPct}%
-                  </span>
-                </div>
-                <div className="h-1.5 w-full rounded-full bg-black/15 dark:bg-white/10 overflow-hidden">
-                  <div
-                    className="h-full rounded-full bg-emerald-500 transition-all duration-500"
-                    style={{ width: `${activeSyncedBlock.progressPct}%` }}
-                  />
-                </div>
-                <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] tabular-nums">
-                  <span>
-                    {formatSecondsToHHMMSS(activeSyncedBlock.studiedSeconds)} /{' '}
-                    {formatSecondsToHHMM(activeSyncedBlock.plannedSeconds)}
-                  </span>
-                  <span>
-                    {activeSyncedBlock.isCompleted
-                      ? `✨ تجاوز +${formatSecondsToHHMMSS(activeSyncedBlock.overtimeSeconds)}`
-                      : `متبقي ${formatSecondsToHHMMSS(activeSyncedBlock.remainingSeconds)}`}
-                  </span>
-                </div>
-              </>
-            )}
-
-            {currentFiveBlock && (
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-bold truncate text-[var(--text-primary)]">
+                {activeSyncedBlock.isLiveSynced ? '● متزامن: ' : 'البلوك المخطط: '}
+                {activeSyncedBlock.block.title}
+              </span>
+              <span className="shrink-0 font-extrabold tabular-nums text-[var(--tone-emerald-strong)]">
+                {activeSyncedBlock.progressPct}%
+              </span>
+            </div>
+            <div className="h-1.5 w-full rounded-full bg-black/15 dark:bg-white/10 overflow-hidden">
               <div
-                className={`flex items-center justify-between text-[11px] text-[var(--text-muted)] tabular-nums ${
-                  activeSyncedBlock ? 'pt-1 border-t border-[var(--border-subtle)]/60' : ''
-                }`}
-              >
-                <span className="truncate">{BLOCK_ARABIC_NAMES[currentFiveBlock.block.code]}</span>
-                <span>
-                  تم {formatSecondsToHHMM(currentFiveBlock.studiedSeconds)} • متبقي بالبلوك{' '}
-                  {formatSecondsToHHMM(currentFiveBlock.remainingWindowSeconds)}
-                </span>
-              </div>
-            )}
+                className="h-full rounded-full bg-emerald-500 transition-all duration-500"
+                style={{ width: `${activeSyncedBlock.progressPct}%` }}
+              />
+            </div>
+            <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] tabular-nums">
+              <span>
+                {formatSecondsToHHMMSS(activeSyncedBlock.studiedSeconds)} /{' '}
+                {formatSecondsToHHMM(activeSyncedBlock.plannedSeconds)}
+              </span>
+              <span>
+                {activeSyncedBlock.isCompleted
+                  ? activeSyncedBlock.overtimeSeconds > 0
+                    ? `✨ تجاوز +${formatSecondsToHHMMSS(activeSyncedBlock.overtimeSeconds)}`
+                    : '✓ مكتمل'
+                  : `متبقي ${formatSecondsToHHMMSS(activeSyncedBlock.remainingSeconds)}`}
+              </span>
+            </div>
           </div>
         )}
 
@@ -532,9 +519,9 @@ export function StopwatchSidebar({
           <button
             type="button"
             onClick={handleToggleFloatingPip}
-            className="py-2 px-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer"
+            className="py-2 px-1.5 rounded-xl bg-[var(--bg-surface-elevated)]/65 hover:bg-[var(--bg-surface-hover)] text-[11px] font-semibold flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer transition"
           >
-            <PictureInPicture2 className="h-3.5 w-3.5 text-[var(--tone-blue-strong)]" />
+            <PictureInPicture2 className="h-3.5 w-3.5 shrink-0 text-[var(--tone-blue-strong)]" />
             <span>نافذة عائمة</span>
           </button>
 
@@ -542,9 +529,9 @@ export function StopwatchSidebar({
             type="button"
             onClick={onOpenFocusOverlay}
             data-testid="focus-fullscreen-btn"
-            className="py-2 px-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer"
+            className="py-2 px-1.5 rounded-xl bg-[var(--bg-surface-elevated)]/65 hover:bg-[var(--bg-surface-hover)] text-[11px] font-semibold flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer transition"
           >
-            <Maximize2 className="h-3.5 w-3.5 text-[var(--tone-emerald-strong)]" />
+            <Maximize2 className="h-3.5 w-3.5 shrink-0 text-[var(--tone-emerald-strong)]" />
             <span>ملء الشاشة</span>
           </button>
 
@@ -553,9 +540,9 @@ export function StopwatchSidebar({
             disabled={isLocked || busy}
             onClick={openManualModal}
             data-testid="manual-adjust-btn"
-            className="py-2 px-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-45 text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer"
+            className="py-2 px-1.5 rounded-xl bg-[var(--bg-surface-elevated)]/65 hover:bg-[var(--bg-surface-hover)] disabled:opacity-45 text-[11px] font-semibold flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer transition"
           >
-            <Edit3 className="h-3.5 w-3.5 text-[var(--tone-amber-strong)]" />
+            <Edit3 className="h-3.5 w-3.5 shrink-0 text-[var(--tone-amber-strong)]" />
             <span>تعديل يدوي</span>
           </button>
         </div>

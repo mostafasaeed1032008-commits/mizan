@@ -13,6 +13,7 @@ import {
   findPreferredActiveBlockSummary,
   mergeLiveStopwatchIntoDaySessions,
   sessionMinutesToPixelBounds,
+  stopwatchSessionsToCalendarSessions,
 } from '../calendar-sync';
 
 const DAY_KEY = '2026-11-30';
@@ -350,5 +351,35 @@ describe('calendar-sync real-time 1:1 geometry & block synchronization', () => {
     );
     expect(skewedSnap.liveLapSeconds).toBe(600);
     expect(skewedSnap.liveXpSeconds).toBe(1800);
+
+    const mapped = stopwatchSessionsToCalendarSessions(
+      [
+        {
+          id: 'open-1',
+          date: DAY_KEY,
+          subjectId: PHYS_ID,
+          calendarBlockId: null,
+          subjectName: 'فيزياء',
+          subjectColor: '#3b82f6',
+          blockCode: 'block_1',
+          startedAt: '2026-11-30T06:50:00.000Z', // 08:50 Cairo (530)
+          endedAt: null,
+          durationSeconds: 600,
+          source: 'stopwatch',
+          manualReason: null,
+          notes: null,
+          lastHeartbeatAt: '2026-11-30T07:00:00.000Z',
+          isActive: true,
+        },
+      ],
+      t0
+    );
+    expect(mapped[0]).toMatchObject({
+      id: 'open-1',
+      startMin: 530,
+      endMin: 540,
+      durationMin: 10,
+      isActive: true,
+    });
   });
 });

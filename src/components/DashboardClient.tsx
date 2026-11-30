@@ -1,13 +1,16 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { BarChart3, CalendarDays, CheckSquare, Timer, X } from 'lucide-react';
 import {
   computeBlockSyncSummaries,
   computeFiveBlockSummaries,
+  computeLiveStopwatchState,
+  doesCalendarBlockMatchDate,
   findPreferredActiveBlockSummary,
   mergeLiveStopwatchIntoDaySessions,
+  stopwatchSessionsToCalendarSessions,
 } from '@/lib/calendar-sync';
 import { buildSubjectStudyBreakdown } from '@/lib/report-image';
 import { addDaysToDateKey, getCairoDateKey, getCairoSecondsOfDay } from '@/lib/time';
@@ -17,13 +20,18 @@ import {
   getWeekRangeForDateKey,
   type AppSettingsData,
   type CalendarBlockKind,
+  type CalendarBlockRow,
+  type CalendarDayPayload,
   type CalendarRangePayload,
+  type DailyHabitItem,
   type DailyHabitsAndTasksPayload,
   type NightlyReportPreviewPayload,
   type PrayerDayResult,
   type PushStatusPayload,
+  type StopwatchSessionItem,
   type StopwatchSnapshot,
   type SubjectItem,
+  type TopTaskItem,
 } from '@/lib/ui-types';
 import { BlockModal, type BlockModalDraft } from './BlockModal';
 import { CalendarCanvas, type CalendarMode } from './CalendarCanvas';
@@ -56,9 +64,10 @@ export function DashboardClient() {
   const [settings, setSettings] = useState<AppSettingsData | null>(null);
   const [subjects, setSubjects] = useState<SubjectItem[]>([]);
   const [calendarData, setCalendarData] = useState<CalendarRangePayload | null>(null);
+  const [todayCalendarDay, setTodayCalendarDay] = useState<CalendarDayPayload | null>(null);
   const [todayPrayerDay, setTodayPrayerDay] = useState<PrayerDayResult | null>(null);
   const [stopwatch, setStopwatch] = useState<StopwatchSnapshot | null>(null);
-  const [snapshotSyncedAtMs, setSnapshotSyncedAtMs] = useState<number>(() => Date.now());
+  const [serverClockOffsetMs, setServerClockOffsetMs] = useState<number>(0);
   const [habitsData, setHabitsData] = useState<DailyHabitsAndTasksPayload | null>(null);
   const [reportPreview, setReportPreview] = useState<NightlyReportPreviewPayload | null>(null);
   const [pushStatus, setPushStatus] = useState<PushStatusPayload | null>(null);
@@ -80,6 +89,11 @@ export function DashboardClient() {
   const prevActiveSessionIdRef = useRef<string | null | undefined>(undefined);
   const selectedSubjectIdRef = useRef<string>('');
   const subjectsRef = useRef<SubjectItem[]>([]);
+  const stopwatchRef = useRef<StopwatchSnapshot | null>(null);
+  const calendarDataRef = useRef<CalendarRangePayload | null>(null);
+  const todayCalendarDayRef = useRef<CalendarDayPayload | null>(null);
+  const habitsDataRef = useRef<DailyHabitsAndTasksPayload | null>(null);
+  const serverClockOffsetRef = useRef<number>(0);
   const stopwatchActionInFlightRef = useRef(false);
 
   const updateSelectedSubjectId = useCallback((nextId: string, markInitial: boolean = true) => {
@@ -108,16 +122,55 @@ export function DashboardClient() {
     [router]
   );
 
+  const syncCalendarSessionsFromSnapshot = useCallback((nextSnapshot: StopwatchSnapshot) => {
+    const effectiveNow = Date.now() + serverClockOffsetRef.current;
+    const mappedSessions = stopwatchSessionsToCalendarSessions(nextSnapshot.sessions, effectiveNow);
+
+    setCalendarData((prev) => {
+      if (!prev) return prev;
+      const hasDay = prev.days.some((d) => d.date === nextSnapshot.dateKey);
+      if (!hasDay) return prev;
+      const updated: CalendarRangePayload = {
+        ...prev,
+        days: prev.days.map((d) =>
+          d.date === nextSnapshot.dateKey ? { ...d, sessions: mappedSessions } : d
+        ),
+      };
+      calendarDataRef.current = updated;
+      return updated;
+    });
+
+    setTodayCalendarDay((prev) => {
+      if (!prev || prev.date !== nextSnapshot.dateKey) return prev;
+      const updated = { ...prev, sessions: mappedSessions };
+      todayCalendarDayRef.current = updated;
+      return updated;
+    });
+  }, []);
+
   const applyStopwatchSnapshot = useCallback(
-    (nextSnapshot: StopwatchSnapshot) => {
+    (nextSnapshot: StopwatchSnapshot, isOptimistic: boolean = false) => {
+      if (!isOptimistic && nextSnapshot.activeSession) {
+        const expectedServerNowMs =
+          Date.parse(nextSnapshot.activeSession.startedAt) +
+          nextSnapshot.activeSession.durationSeconds * 1000;
+        const estimatedSkew = expectedServerNowMs - Date.now();
+        const nextSkew = Math.abs(estimatedSkew) > 2000 ? estimatedSkew : 0;
+        serverClockOffsetRef.current = nextSkew;
+        setServerClockOffsetMs(nextSkew);
+      }
+
+      stopwatchRef.current = nextSnapshot;
       setStopwatch(nextSnapshot);
-      setSnapshotSyncedAtMs(Date.now());
+      setNowMs(Date.now());
+      syncCalendarSessionsFromSnapshot(nextSnapshot);
 
       const nextActiveSessionId = nextSnapshot.activeSession?.id ?? null;
       const activeSessionChanged = prevActiveSessionIdRef.current !== nextActiveSessionId;
       prevActiveSessionIdRef.current = nextActiveSessionId;
 
       if (
+        !isOptimistic &&
         nextSnapshot.activeSession &&
         (!hasInitialSubjectChoiceRef.current || activeSessionChanged)
       ) {
@@ -135,7 +188,7 @@ export function DashboardClient() {
         }
       }
     },
-    [updateSelectedSubjectId]
+    [syncCalendarSessionsFromSnapshot, updateSelectedSubjectId]
   );
 
   const fetchCalendarRange = useCallback(
@@ -148,6 +201,7 @@ export function DashboardClient() {
         const payload = await apiJson<CalendarRangePayload>(
           `/api/calendar?start=${encodeURIComponent(range.start)}&end=${encodeURIComponent(range.end)}`
         );
+        calendarDataRef.current = payload;
         setCalendarData(payload);
         subjectsRef.current = payload.subjects;
         setSubjects(payload.subjects);
@@ -164,12 +218,19 @@ export function DashboardClient() {
         }
         const matchedToday = payload.days.find((d) => d.date === todayKey);
         if (matchedToday) {
+          todayCalendarDayRef.current = matchedToday;
+          setTodayCalendarDay(matchedToday);
           setTodayPrayerDay(matchedToday.prayerDay);
-        } else {
-          const fallbackToday = await apiJson<PrayerDayResult>(
-            `/api/schedule/day?date=${encodeURIComponent(todayKey)}`
+        } else if (!todayCalendarDayRef.current || todayCalendarDayRef.current.date !== todayKey) {
+          const todayPayload = await apiJson<CalendarRangePayload>(
+            `/api/calendar?start=${encodeURIComponent(todayKey)}&end=${encodeURIComponent(todayKey)}`
           );
-          setTodayPrayerDay(fallbackToday);
+          const todayEntry = todayPayload.days[0] ?? null;
+          if (todayEntry) {
+            todayCalendarDayRef.current = todayEntry;
+            setTodayCalendarDay(todayEntry);
+            setTodayPrayerDay(todayEntry.prayerDay);
+          }
         }
       } catch (error) {
         handleApiError(error, 'تعذر تحميل بيانات التقويم');
@@ -200,6 +261,7 @@ export function DashboardClient() {
         const payload = await apiJson<DailyHabitsAndTasksPayload>(
           `/api/habits?date=${encodeURIComponent(dateKey)}`
         );
+        habitsDataRef.current = payload;
         setHabitsData(payload);
       } catch (error) {
         handleApiError(error, 'تعذر تحميل العادات اليومية');
@@ -210,26 +272,40 @@ export function DashboardClient() {
     [handleApiError]
   );
 
-  const fetchReportsAndSettings = useCallback(
+  const fetchReportPreviewOnly = useCallback(
     async (dateKey: string) => {
       try {
-        const [preview, cfg, push] = await Promise.all([
-          apiJson<NightlyReportPreviewPayload>(
-            `/api/reports/preview?date=${encodeURIComponent(dateKey)}`
-          ),
-          apiJson<AppSettingsData>('/api/settings'),
-          apiJson<PushStatusPayload>('/api/push/subscribe'),
-        ]);
+        const preview = await apiJson<NightlyReportPreviewPayload>(
+          `/api/reports/preview?date=${encodeURIComponent(dateKey)}`
+        );
         setReportPreview(preview);
-        setSettings(cfg);
-        setPushStatus(push);
       } catch (error) {
-        handleApiError(error, 'تعذر تحميل التقارير والإعدادات');
+        handleApiError(error, 'تعذر تحديث معاينة التقرير');
       } finally {
         setReportsLoading(false);
       }
     },
     [handleApiError]
+  );
+
+  const fetchSettingsAndPush = useCallback(async () => {
+    try {
+      const [cfg, push] = await Promise.all([
+        apiJson<AppSettingsData>('/api/settings'),
+        apiJson<PushStatusPayload>('/api/push/subscribe'),
+      ]);
+      setSettings(cfg);
+      setPushStatus(push);
+    } catch (error) {
+      handleApiError(error, 'تعذر تحميل الإعدادات');
+    }
+  }, [handleApiError]);
+
+  const fetchReportsAndSettings = useCallback(
+    async (dateKey: string) => {
+      await Promise.all([fetchReportPreviewOnly(dateKey), fetchSettingsAndPush()]);
+    },
+    [fetchReportPreviewOnly, fetchSettingsAndPush]
   );
 
   // Sync theme attribute on <html>
@@ -259,8 +335,10 @@ export function DashboardClient() {
     return () => window.clearTimeout(t);
   }, [selectedDateKey, calendarMode, todayDateKey, fetchCalendarRange]);
 
-  // 1-second live timer & Cairo midnight check
+  // Smart live timer: 1s tick ONLY when stopwatch is actively running; quiet 15s tick when idle
+  const isStopwatchRunning = Boolean(stopwatch?.activeSession);
   useEffect(() => {
+    const tickIntervalMs = isStopwatchRunning ? 1000 : 15_000;
     const id = window.setInterval(() => {
       const now = Date.now();
       setNowMs(now);
@@ -269,12 +347,11 @@ export function DashboardClient() {
         setTodayDateKey(currentCairoKey);
         setSelectedDateKey(currentCairoKey);
       }
-    }, 1000);
+    }, tickIntervalMs);
     return () => window.clearInterval(id);
-  }, [todayDateKey]);
+  }, [isStopwatchRunning, todayDateKey]);
 
   // 30-second background sync + visibilitychange resync (heartbeat only when visible & running)
-  const isStopwatchRunning = Boolean(stopwatch?.activeSession);
   useEffect(() => {
     const shouldSendHeartbeat = () =>
       isStopwatchRunning &&
@@ -298,17 +375,11 @@ export function DashboardClient() {
     };
   }, [isStopwatchRunning, fetchStopwatch]);
 
-  const liveXpSeconds = stopwatch
-    ? stopwatch.todayXpSeconds +
-      (stopwatch.activeSession
-        ? Math.max(0, Math.floor((nowMs - snapshotSyncedAtMs) / 1000))
-        : 0)
-    : 0;
-
-  const liveLapSeconds = stopwatch?.activeSession
-    ? stopwatch.activeSession.durationSeconds +
-      Math.max(0, Math.floor((nowMs - snapshotSyncedAtMs) / 1000))
-    : 0;
+  const { liveXpSeconds, liveLapSeconds, effectiveNowMs } = computeLiveStopwatchState(
+    stopwatch,
+    nowMs,
+    serverClockOffsetMs
+  );
 
   const authedApiJson = useCallback(
     async <T,>(url: string, init?: RequestInit): Promise<T> => {
@@ -336,8 +407,7 @@ export function DashboardClient() {
     }
   }
 
-  // Actions
-  async function handleToggleTheme() {
+  const handleToggleTheme = useCallback(async () => {
     const previousTheme = activeTheme;
     const nextTheme: 'dark' | 'light' = activeTheme === 'dark' ? 'light' : 'dark';
     setSettings((prev) => (prev ? { ...prev, theme: nextTheme } : prev));
@@ -352,110 +422,327 @@ export function DashboardClient() {
       setSettings((prev) => (prev ? { ...prev, theme: previousTheme } : prev));
       handleApiError(error, 'تعذر حفظ المظهر');
     }
-  }
+  }, [activeTheme, authedApiJson, handleApiError]);
 
-  async function handleLogout() {
+  const handleLogout = useCallback(async () => {
     await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
     router.replace('/login');
-  }
+  }, [router]);
 
-  async function handleSubmitExcuse(payload: { isExcused: boolean; reason?: string }) {
-    setGlobalError(null);
-    await authedApiJson('/api/day/excuse', {
-      method: 'POST',
-      body: JSON.stringify({
-        dateKey: todayDateKey,
-        isExcused: payload.isExcused,
-        reason: payload.reason,
-      }),
-    });
-    await Promise.all([
-      fetchCalendarRange(selectedDateKey, calendarMode, todayDateKey),
-      fetchReportsAndSettings(todayDateKey),
-    ]);
-  }
-
-  async function runStopwatchAction(
-    endpoint: string,
-    body?: Record<string, unknown>,
-    rethrowOnError: boolean = false
-  ): Promise<void> {
-    if (stopwatchActionInFlightRef.current) {
-      return;
-    }
-    stopwatchActionInFlightRef.current = true;
-    setStopwatchError(null);
-    setGlobalError(null);
-    setStopwatchBusy(true);
-    try {
-      const next = await authedApiJson<StopwatchSnapshot>(endpoint, {
+  const handleSubmitExcuse = useCallback(
+    async (payload: { isExcused: boolean; reason?: string }) => {
+      setGlobalError(null);
+      const saved = await authedApiJson<{
+        dateKey: string;
+        isExcused: boolean;
+        excuseReason: string | null;
+        excusedAt: string | null;
+      }>('/api/day/excuse', {
         method: 'POST',
-        body: body ? JSON.stringify(body) : JSON.stringify({}),
+        body: JSON.stringify({
+          dateKey: todayDateKey,
+          isExcused: payload.isExcused,
+          reason: payload.reason,
+        }),
       });
-      applyStopwatchSnapshot(next);
-      await Promise.all([
-        fetchCalendarRange(selectedDateKey, calendarMode, todayDateKey),
-        fetchReportsAndSettings(todayDateKey),
-      ]);
-    } catch (error) {
-      if (error instanceof ApiClientError && error.status === 401) {
+
+      const patchDay = (pd: PrayerDayResult): PrayerDayResult =>
+        pd.date === saved.dateKey
+          ? {
+              ...pd,
+              isExcused: saved.isExcused,
+              excuseReason: saved.excuseReason,
+              excusedAt: saved.excusedAt,
+            }
+          : pd;
+
+      setTodayPrayerDay((prev) => (prev ? patchDay(prev) : prev));
+      setTodayCalendarDay((prev) => {
+        if (!prev) return prev;
+        const next = { ...prev, prayerDay: patchDay(prev.prayerDay) };
+        todayCalendarDayRef.current = next;
+        return next;
+      });
+      setCalendarData((prev) => {
+        if (!prev) return prev;
+        const next: CalendarRangePayload = {
+          ...prev,
+          days: prev.days.map((d) =>
+            d.date === saved.dateKey ? { ...d, prayerDay: patchDay(d.prayerDay) } : d
+          ),
+        };
+        calendarDataRef.current = next;
+        return next;
+      });
+      void fetchReportPreviewOnly(todayDateKey);
+    },
+    [authedApiJson, fetchReportPreviewOnly, todayDateKey]
+  );
+
+  const buildOptimisticStopwatchSnapshot = useCallback(
+    (
+      prev: StopwatchSnapshot | null,
+      endpoint: string,
+      body?: Record<string, unknown>
+    ): StopwatchSnapshot | null => {
+      if (!prev || prev.isLocked) return null;
+      const effectiveNow = Date.now() + serverClockOffsetRef.current;
+      const nowIso = new Date(effectiveNow).toISOString();
+
+      if (endpoint === '/api/stopwatch/start') {
+        if (prev.activeSession) return null;
+        const subjId = (body?.subjectId as string | null | undefined) ?? null;
+        const subj = subjId ? subjectsRef.current.find((s) => s.id === subjId) ?? null : null;
+        const explicitBlockId =
+          typeof body?.calendarBlockId === 'string' ? body.calendarBlockId : null;
+        const newSession: StopwatchSessionItem = {
+          id: `optimistic-${effectiveNow}`,
+          date: prev.dateKey,
+          subjectId: subjId,
+          calendarBlockId: explicitBlockId,
+          subjectName: subj?.name ?? null,
+          subjectColor: subj?.color ?? null,
+          blockCode: prev.currentBlockCode ?? 'block_1',
+          startedAt: nowIso,
+          endedAt: null,
+          durationSeconds: 0,
+          source: 'stopwatch',
+          manualReason: null,
+          notes: null,
+          lastHeartbeatAt: nowIso,
+          isActive: true,
+        };
+        return {
+          ...prev,
+          activeSession: newSession,
+          sessions: [...prev.sessions, newSession],
+        };
+      }
+
+      if (endpoint === '/api/stopwatch/pause') {
+        const active = prev.activeSession;
+        if (!active) return null;
+        const elapsedSec = Math.max(
+          0,
+          Math.floor((effectiveNow - Date.parse(active.startedAt)) / 1000)
+        );
+        const closedBase = Math.max(0, prev.todayXpSeconds - active.durationSeconds);
+        const updatedSessions = prev.sessions.map((s) =>
+          s.id === active.id
+            ? {
+                ...s,
+                endedAt: nowIso,
+                lastHeartbeatAt: nowIso,
+                durationSeconds: elapsedSec,
+                isActive: false,
+              }
+            : s
+        );
+        return {
+          ...prev,
+          todayXpSeconds: closedBase + elapsedSec,
+          activeSession: null,
+          sessions: updatedSessions,
+        };
+      }
+
+      if (endpoint === '/api/stopwatch/lap') {
+        const active = prev.activeSession;
+        if (!active) return null;
+        const elapsedSec = Math.max(
+          0,
+          Math.floor((effectiveNow - Date.parse(active.startedAt)) / 1000)
+        );
+        const closedBase = Math.max(0, prev.todayXpSeconds - active.durationSeconds);
+        const nextSubjId =
+          body?.subjectId !== undefined ? (body.subjectId as string | null) : active.subjectId;
+        const nextSubj = nextSubjId
+          ? subjectsRef.current.find((s) => s.id === nextSubjId) ?? null
+          : null;
+        const nextBlockId =
+          body?.calendarBlockId !== undefined
+            ? (body.calendarBlockId as string | null)
+            : nextSubjId === active.subjectId
+              ? (active.calendarBlockId ?? null)
+              : null;
+        const closedActive: StopwatchSessionItem = {
+          ...active,
+          endedAt: nowIso,
+          lastHeartbeatAt: nowIso,
+          durationSeconds: elapsedSec,
+          isActive: false,
+        };
+        const nextActive: StopwatchSessionItem = {
+          id: `optimistic-lap-${effectiveNow}`,
+          date: prev.dateKey,
+          subjectId: nextSubjId,
+          calendarBlockId: nextBlockId,
+          subjectName: nextSubj?.name ?? null,
+          subjectColor: nextSubj?.color ?? null,
+          blockCode: prev.currentBlockCode ?? active.blockCode,
+          startedAt: nowIso,
+          endedAt: null,
+          durationSeconds: 0,
+          source: 'stopwatch',
+          manualReason: null,
+          notes: null,
+          lastHeartbeatAt: nowIso,
+          isActive: true,
+        };
+        return {
+          ...prev,
+          todayXpSeconds: closedBase + elapsedSec,
+          activeSession: nextActive,
+          sessions: [...prev.sessions.map((s) => (s.id === active.id ? closedActive : s)), nextActive],
+        };
+      }
+
+      return null;
+    },
+    []
+  );
+
+  const runStopwatchAction = useCallback(
+    async (
+      endpoint: string,
+      body?: Record<string, unknown>,
+      rethrowOnError: boolean = false
+    ): Promise<void> => {
+      if (stopwatchActionInFlightRef.current) {
         return;
       }
-      const message = error instanceof Error ? error.message : 'تعذر تنفيذ عملية العداد';
-      setStopwatchError(message);
-      if (!rethrowOnError) {
-        setGlobalError(message);
-      } else {
-        throw error;
+      stopwatchActionInFlightRef.current = true;
+      setStopwatchError(null);
+      setGlobalError(null);
+      setStopwatchBusy(true);
+
+      const rollbackStopwatch = stopwatchRef.current;
+      const rollbackCalendar = calendarDataRef.current;
+      const rollbackTodayCalDay = todayCalendarDayRef.current;
+
+      const optimistic = buildOptimisticStopwatchSnapshot(rollbackStopwatch, endpoint, body);
+      if (optimistic) {
+        applyStopwatchSnapshot(optimistic, true);
       }
-    } finally {
-      stopwatchActionInFlightRef.current = false;
-      setStopwatchBusy(false);
-    }
-  }
 
-  async function handleStartStopwatch(override?: {
-    subjectId?: string | null;
-    calendarBlockId?: string | null;
-  }) {
-    const subj = override?.subjectId !== undefined ? override.subjectId : selectedSubjectId || null;
-    if (override?.subjectId !== undefined) {
-      updateSelectedSubjectId(override.subjectId ?? '', true);
-    }
+      try {
+        const next = await authedApiJson<StopwatchSnapshot>(endpoint, {
+          method: 'POST',
+          body: body ? JSON.stringify(body) : JSON.stringify({}),
+        });
+        applyStopwatchSnapshot(next, false);
+        void fetchReportPreviewOnly(todayDateKey);
+      } catch (error) {
+        if (optimistic) {
+          stopwatchRef.current = rollbackStopwatch;
+          setStopwatch(rollbackStopwatch);
+          calendarDataRef.current = rollbackCalendar;
+          setCalendarData(rollbackCalendar);
+          todayCalendarDayRef.current = rollbackTodayCalDay;
+          setTodayCalendarDay(rollbackTodayCalDay);
+        }
+        if (error instanceof ApiClientError && error.status === 401) {
+          return;
+        }
+        const message = error instanceof Error ? error.message : 'تعذر تنفيذ عملية العداد';
+        setStopwatchError(message);
+        if (!rethrowOnError) {
+          setGlobalError(message);
+        } else {
+          throw error;
+        }
+      } finally {
+        stopwatchActionInFlightRef.current = false;
+        setStopwatchBusy(false);
+      }
+    },
+    [
+      applyStopwatchSnapshot,
+      authedApiJson,
+      buildOptimisticStopwatchSnapshot,
+      fetchReportPreviewOnly,
+      todayDateKey,
+    ]
+  );
 
-    const payload: Record<string, unknown> = { subjectId: subj };
-    if (override?.calendarBlockId !== undefined) {
-      payload.calendarBlockId = override.calendarBlockId;
-    }
+  const handleStartStopwatch = useCallback(
+    async (override?: { subjectId?: string | null; calendarBlockId?: string | null }) => {
+      const subj =
+        override?.subjectId !== undefined ? override.subjectId : selectedSubjectId || null;
+      if (override?.subjectId !== undefined) {
+        updateSelectedSubjectId(override.subjectId ?? '', true);
+      }
 
-    if (stopwatch?.activeSession && override?.calendarBlockId !== undefined) {
-      await runStopwatchAction('/api/stopwatch/lap', payload);
-      return;
-    }
+      const payload: Record<string, unknown> = { subjectId: subj };
+      if (override?.calendarBlockId !== undefined) {
+        payload.calendarBlockId = override.calendarBlockId;
+      }
 
-    await runStopwatchAction('/api/stopwatch/start', payload);
-  }
+      if (stopwatchRef.current?.activeSession && override?.calendarBlockId !== undefined) {
+        await runStopwatchAction('/api/stopwatch/lap', payload);
+        return;
+      }
 
-  async function handlePauseStopwatch() {
+      await runStopwatchAction('/api/stopwatch/start', payload);
+    },
+    [runStopwatchAction, selectedSubjectId, updateSelectedSubjectId]
+  );
+
+  const handlePauseStopwatch = useCallback(async () => {
     await runStopwatchAction('/api/stopwatch/pause');
-  }
+  }, [runStopwatchAction]);
 
-  async function handleLapStopwatch() {
+  const handleLapStopwatch = useCallback(async () => {
     await runStopwatchAction('/api/stopwatch/lap', {
       subjectId: selectedSubjectId || null,
     });
-  }
+  }, [runStopwatchAction, selectedSubjectId]);
 
-  async function handleManualAdjustment(payload: {
-    dateKey: string;
-    subjectId: string | null;
-    startMin: number;
-    endMin: number;
-    reason: string;
-    notes: string | null;
-  }) {
-    await runStopwatchAction('/api/stopwatch/manual', payload, true);
-  }
+  const handleManualAdjustment = useCallback(
+    async (payload: {
+      dateKey: string;
+      subjectId: string | null;
+      startMin: number;
+      endMin: number;
+      reason: string;
+      notes: string | null;
+    }) => {
+      await runStopwatchAction('/api/stopwatch/manual', payload, true);
+    },
+    [runStopwatchAction]
+  );
+
+  const applySavedBlockLocally = useCallback((savedBlock: CalendarBlockRow, isEdit: boolean) => {
+    const patchDayBlocks = (day: CalendarDayPayload): CalendarDayPayload => {
+      const filtered = day.blocks.filter((b) => b.id !== savedBlock.id);
+      if (doesCalendarBlockMatchDate(savedBlock, day.date)) {
+        filtered.push(savedBlock);
+        filtered.sort((a, b) => a.startMin - b.startMin || a.endMin - b.endMin);
+      }
+      return { ...day, blocks: filtered };
+    };
+
+    setCalendarData((prev) => {
+      if (!prev) return prev;
+      const nextBlocks = isEdit
+        ? prev.calendarBlocks.map((b) => (b.id === savedBlock.id ? savedBlock : b))
+        : [...prev.calendarBlocks, savedBlock];
+      const next: CalendarRangePayload = {
+        ...prev,
+        calendarBlocks: nextBlocks,
+        days: prev.days.map(patchDayBlocks),
+      };
+      calendarDataRef.current = next;
+      return next;
+    });
+
+    setTodayCalendarDay((prev) => {
+      if (!prev) return prev;
+      const next = patchDayBlocks(prev);
+      todayCalendarDayRef.current = next;
+      return next;
+    });
+  }, []);
 
   async function handleSaveBlock(payload: {
     id?: string;
@@ -469,42 +756,55 @@ export function DashboardClient() {
     notes: string | null;
   }) {
     setGlobalError(null);
-    if (payload.id) {
-      await authedApiJson(`/api/calendar/${payload.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          title: payload.title,
-          kind: payload.kind,
-          subjectId: payload.subjectId,
-          date: payload.date,
-          recurrenceDays: payload.recurrenceDays,
-          startMin: payload.startMin,
-          endMin: payload.endMin,
-          notes: payload.notes,
-        }),
-      });
+    const reqBody = JSON.stringify({
+      title: payload.title,
+      kind: payload.kind,
+      subjectId: payload.subjectId,
+      date: payload.date,
+      recurrenceDays: payload.recurrenceDays,
+      startMin: payload.startMin,
+      endMin: payload.endMin,
+      notes: payload.notes,
+    });
+    const savedBlock = payload.id
+      ? await authedApiJson<CalendarBlockRow>(`/api/calendar/${payload.id}`, {
+          method: 'PATCH',
+          body: reqBody,
+        })
+      : await authedApiJson<CalendarBlockRow>('/api/calendar', {
+          method: 'POST',
+          body: reqBody,
+        });
+
+    if (savedBlock && typeof savedBlock.id === 'string') {
+      applySavedBlockLocally(savedBlock, Boolean(payload.id));
     } else {
-      await authedApiJson('/api/calendar', {
-        method: 'POST',
-        body: JSON.stringify({
-          title: payload.title,
-          kind: payload.kind,
-          subjectId: payload.subjectId,
-          date: payload.date,
-          recurrenceDays: payload.recurrenceDays,
-          startMin: payload.startMin,
-          endMin: payload.endMin,
-          notes: payload.notes,
-        }),
-      });
+      await fetchCalendarRange(selectedDateKey, calendarMode, todayDateKey);
     }
-    await fetchCalendarRange(selectedDateKey, calendarMode, todayDateKey);
   }
 
   async function handleDeleteBlock(id: string) {
     setGlobalError(null);
     await authedApiJson(`/api/calendar/${id}`, { method: 'DELETE' });
-    await fetchCalendarRange(selectedDateKey, calendarMode, todayDateKey);
+    setCalendarData((prev) => {
+      if (!prev) return prev;
+      const next: CalendarRangePayload = {
+        ...prev,
+        calendarBlocks: prev.calendarBlocks.filter((b) => b.id !== id),
+        days: prev.days.map((d) => ({
+          ...d,
+          blocks: d.blocks.filter((b) => b.id !== id),
+        })),
+      };
+      calendarDataRef.current = next;
+      return next;
+    });
+    setTodayCalendarDay((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, blocks: prev.blocks.filter((b) => b.id !== id) };
+      todayCalendarDayRef.current = next;
+      return next;
+    });
   }
 
   async function handleToggleHabit(input: {
@@ -514,12 +814,69 @@ export function DashboardClient() {
     countValue?: number | null;
     inMosque?: boolean;
   }) {
+    const prevHabits = habitsDataRef.current;
+
+    if (prevHabits) {
+      const patchHabit = (h: DailyHabitItem): DailyHabitItem => {
+        if (h.id !== input.habitId) return h;
+        const nextCount = h.tracksCount
+          ? input.completed
+            ? Math.max(1, Math.floor(input.countValue ?? (h.countValue || 1)))
+            : 0
+          : 0;
+        const nextMosque =
+          h.tracksMosque && input.completed
+            ? input.inMosque !== undefined
+              ? Boolean(input.inMosque)
+              : h.inMosque
+            : false;
+        return {
+          ...h,
+          completed: input.completed,
+          countValue: nextCount,
+          inMosque: nextMosque,
+          completedAt: input.completed ? h.completedAt ?? new Date().toISOString() : null,
+        };
+      };
+
+      const optimisticHabits: DailyHabitsAndTasksPayload = {
+        ...prevHabits,
+        habits: prevHabits.habits.map(patchHabit),
+        allHabits: prevHabits.allHabits.map(patchHabit),
+      };
+      habitsDataRef.current = optimisticHabits;
+      setHabitsData(optimisticHabits);
+    }
+
     await runDirectMutation(async () => {
-      await authedApiJson('/api/habits/log', {
-        method: 'POST',
-        body: JSON.stringify(input),
-      });
-      await fetchHabits(todayDateKey);
+      try {
+        const saved = await authedApiJson<Partial<DailyHabitItem>>('/api/habits/log', {
+          method: 'POST',
+          body: JSON.stringify(input),
+        });
+        if (saved && saved.id) {
+          setHabitsData((curr) => {
+            if (!curr) return curr;
+            const mergeItem = (h: DailyHabitItem): DailyHabitItem =>
+              h.id === saved.id ? { ...h, ...saved } : h;
+            const synced: DailyHabitsAndTasksPayload = {
+              ...curr,
+              habits: curr.habits.map(mergeItem),
+              allHabits: curr.allHabits.map(mergeItem),
+            };
+            habitsDataRef.current = synced;
+            return synced;
+          });
+        } else {
+          await fetchHabits(todayDateKey);
+        }
+      } catch (error) {
+        if (prevHabits) {
+          habitsDataRef.current = prevHabits;
+          setHabitsData(prevHabits);
+        }
+        throw error;
+      }
     }, 'تعذر تحديث حالة العادة');
   }
 
@@ -550,12 +907,42 @@ export function DashboardClient() {
   }
 
   async function handleToggleTodayTask(taskId: string, completed: boolean) {
+    const prevHabits = habitsDataRef.current;
+    if (prevHabits) {
+      const optimisticTasks: DailyHabitsAndTasksPayload = {
+        ...prevHabits,
+        todayTasks: prevHabits.todayTasks.map((t) =>
+          t.id === taskId ? { ...t, completed } : t
+        ),
+      };
+      habitsDataRef.current = optimisticTasks;
+      setHabitsData(optimisticTasks);
+    }
+
     await runDirectMutation(async () => {
-      await authedApiJson(`/api/tasks/top3/${taskId}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ completed }),
-      });
-      await fetchHabits(todayDateKey);
+      try {
+        const updated = await authedApiJson<TopTaskItem>(`/api/tasks/top3/${taskId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ completed }),
+        });
+        if (updated && updated.id) {
+          setHabitsData((curr) => {
+            if (!curr) return curr;
+            const synced: DailyHabitsAndTasksPayload = {
+              ...curr,
+              todayTasks: curr.todayTasks.map((t) => (t.id === updated.id ? updated : t)),
+            };
+            habitsDataRef.current = synced;
+            return synced;
+          });
+        }
+      } catch (error) {
+        if (prevHabits) {
+          habitsDataRef.current = prevHabits;
+          setHabitsData(prevHabits);
+        }
+        throw error;
+      }
     }, 'تعذر تحديث حالة المهمة');
   }
 
@@ -687,47 +1074,111 @@ export function DashboardClient() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [reportModalOpen]);
 
+  const handleOpenReportScreenshot = useCallback(() => setReportModalOpen(true), []);
+  const handleNavigateDate = useCallback(
+    (delta: number) => setSelectedDateKey((prev) => addDaysToDateKey(prev, delta)),
+    []
+  );
+  const handleGoToday = useCallback(() => setSelectedDateKey(todayDateKey), [todayDateKey]);
+  const handleOpenCreateBlock = useCallback((date: string, startMin: number, endMin: number) => {
+    setBlockDraft({
+      editingBlock: null,
+      defaultDate: date,
+      defaultStartMin: startMin,
+      defaultEndMin: endMin,
+    });
+  }, []);
+  const handleOpenEditBlock = useCallback(
+    (block: CalendarBlockRow) => {
+      setBlockDraft({
+        editingBlock: block,
+        defaultDate: block.date ?? selectedDateKey,
+        defaultStartMin: block.startMin,
+        defaultEndMin: block.endMin,
+      });
+    },
+    [selectedDateKey]
+  );
+  const handleQuickStartBlock = useCallback(
+    (block: CalendarBlockRow) => {
+      void handleStartStopwatch({
+        subjectId: block.subjectId,
+        calendarBlockId: block.id,
+      });
+    },
+    [handleStartStopwatch]
+  );
+  const handlePauseFromCalendar = useCallback(() => {
+    void handlePauseStopwatch();
+  }, [handlePauseStopwatch]);
+
   const isLocked = Boolean(stopwatch?.isLocked || reportPreview?.isLocked);
 
-  const todayCalDay = calendarData?.days.find((d) => d.date === todayDateKey) ?? null;
-  const nowMinExact = getCairoSecondsOfDay(new Date(nowMs)) / 60;
-  const liveTodaySessions = todayCalDay
-    ? mergeLiveStopwatchIntoDaySessions(
-        todayDateKey,
-        todayCalDay.sessions,
-        stopwatch?.activeSession ?? null,
-        nowMs
-      )
-    : [];
-  const subjectBreakdown = buildSubjectStudyBreakdown(
-    todayCalDay
-      ? liveTodaySessions
-      : (stopwatch?.dateKey === todayDateKey ? stopwatch.sessions : []).map((s) => ({
-          subjectId: s.subjectId,
-          durationSeconds: s.isActive ? liveLapSeconds : s.durationSeconds,
-        })),
-    subjects
+  const todayCalDay = useMemo(
+    () =>
+      todayCalendarDay ??
+      calendarData?.days.find((d) => d.date === todayDateKey) ??
+      null,
+    [todayCalendarDay, calendarData, todayDateKey]
   );
-  const todayBlockSummaries = todayCalDay
-    ? computeBlockSyncSummaries(todayCalDay.blocks, liveTodaySessions)
-    : new Map();
-  const activeSyncedBlock = todayCalDay
-    ? findPreferredActiveBlockSummary(
-        todayCalDay.blocks,
-        todayBlockSummaries,
-        stopwatch?.activeSession ?? null,
-        selectedSubjectId,
-        nowMinExact
-      )
-    : null;
-  const currentFiveBlock = todayCalDay
-    ? computeFiveBlockSummaries(
-        todayCalDay.prayerDay.blocks,
-        liveTodaySessions,
-        nowMinExact,
-        true
-      ).find((f) => f.isCurrent) ?? null
-    : null;
+  const nowMinExact = getCairoSecondsOfDay(new Date(effectiveNowMs)) / 60;
+  const liveTodaySessions = useMemo(
+    () =>
+      todayCalDay
+        ? mergeLiveStopwatchIntoDaySessions(
+            todayDateKey,
+            todayCalDay.sessions,
+            stopwatch?.activeSession ?? null,
+            effectiveNowMs
+          )
+        : [],
+    [todayCalDay, todayDateKey, stopwatch?.activeSession, effectiveNowMs]
+  );
+  const subjectBreakdown = useMemo(
+    () =>
+      buildSubjectStudyBreakdown(
+        todayCalDay
+          ? liveTodaySessions
+          : (stopwatch?.dateKey === todayDateKey ? stopwatch.sessions : []).map((s) => ({
+              subjectId: s.subjectId,
+              durationSeconds: s.isActive ? liveLapSeconds : s.durationSeconds,
+            })),
+        subjects
+      ),
+    [todayCalDay, liveTodaySessions, stopwatch, todayDateKey, liveLapSeconds, subjects]
+  );
+  const todayBlockSummaries = useMemo(
+    () =>
+      todayCalDay
+        ? computeBlockSyncSummaries(todayCalDay.blocks, liveTodaySessions)
+        : new Map(),
+    [todayCalDay, liveTodaySessions]
+  );
+  const activeSyncedBlock = useMemo(
+    () =>
+      todayCalDay
+        ? findPreferredActiveBlockSummary(
+            todayCalDay.blocks,
+            todayBlockSummaries,
+            stopwatch?.activeSession ?? null,
+            selectedSubjectId,
+            nowMinExact
+          )
+        : null,
+    [todayCalDay, todayBlockSummaries, stopwatch?.activeSession, selectedSubjectId, nowMinExact]
+  );
+  const currentFiveBlock = useMemo(
+    () =>
+      todayCalDay
+        ? computeFiveBlockSummaries(
+            todayCalDay.prayerDay.blocks,
+            liveTodaySessions,
+            nowMinExact,
+            true
+          ).find((f) => f.isCurrent) ?? null
+        : null,
+    [todayCalDay, liveTodaySessions, nowMinExact]
+  );
 
   return (
     <div className="min-h-screen flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
@@ -737,15 +1188,15 @@ export function DashboardClient() {
         prayerDay={todayPrayerDay}
         liveXpSeconds={liveXpSeconds}
         dailyXpTargetMin={stopwatch?.dailyXpTargetMin ?? settings?.dailyXpTargetMin ?? 360}
-        nowMs={nowMs}
+        nowMs={effectiveNowMs}
         isLocked={isLocked}
         theme={activeTheme}
         activeTab={activeTab}
         reportPreviewText={reportPreview?.previewText ?? null}
         onChangeTab={setActiveTab}
-        onOpenReportScreenshot={() => setReportModalOpen(true)}
-        onToggleTheme={() => void handleToggleTheme()}
-        onLogout={() => void handleLogout()}
+        onOpenReportScreenshot={handleOpenReportScreenshot}
+        onToggleTheme={handleToggleTheme}
+        onLogout={handleLogout}
         onSubmitExcuse={handleSubmitExcuse}
       />
 
@@ -816,37 +1267,16 @@ export function DashboardClient() {
                 loading={calendarLoading}
                 isStopwatchLocked={isLocked}
                 stopwatchBusy={stopwatchBusy}
-                nowMs={nowMs}
+                nowMs={effectiveNowMs}
                 activeSession={stopwatch?.activeSession ?? null}
                 onChangeMode={setCalendarMode}
-                onNavigateDate={(delta) =>
-                  setSelectedDateKey((prev) => addDaysToDateKey(prev, delta))
-                }
-                onGoToday={() => setSelectedDateKey(todayDateKey)}
+                onNavigateDate={handleNavigateDate}
+                onGoToday={handleGoToday}
                 onSelectDay={setSelectedDateKey}
-                onOpenCreateBlock={(date, startMin, endMin) =>
-                  setBlockDraft({
-                    editingBlock: null,
-                    defaultDate: date,
-                    defaultStartMin: startMin,
-                    defaultEndMin: endMin,
-                  })
-                }
-                onOpenEditBlock={(block) =>
-                  setBlockDraft({
-                    editingBlock: block,
-                    defaultDate: block.date ?? selectedDateKey,
-                    defaultStartMin: block.startMin,
-                    defaultEndMin: block.endMin,
-                  })
-                }
-                onQuickStartBlock={(block) =>
-                  void handleStartStopwatch({
-                    subjectId: block.subjectId,
-                    calendarBlockId: block.id,
-                  })
-                }
-                onPauseStopwatch={() => void handlePauseStopwatch()}
+                onOpenCreateBlock={handleOpenCreateBlock}
+                onOpenEditBlock={handleOpenEditBlock}
+                onQuickStartBlock={handleQuickStartBlock}
+                onPauseStopwatch={handlePauseFromCalendar}
               />
 
               <div className="hidden md:block md:sticky md:top-28">

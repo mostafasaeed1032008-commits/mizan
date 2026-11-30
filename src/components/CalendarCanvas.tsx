@@ -1,10 +1,11 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Lock,
   Pause,
   Play,
@@ -12,13 +13,16 @@ import {
   Radio,
   Repeat,
   Shield,
+  X,
 } from 'lucide-react';
 import {
   computeBlockSyncSummaries,
   computeFiveBlockSummaries,
+  computeIntervalOverlapLayout,
   mergeLiveStopwatchIntoDaySessions,
   sessionMinutesToPixelBounds,
   type BlockSyncSummary,
+  type LiveCalendarSession,
 } from '@/lib/calendar-sync';
 import { formatMinutesToHHMM, getCairoSecondsOfDay } from '@/lib/time';
 import {
@@ -109,6 +113,77 @@ function minToPx(min: number, gridStartMin: number, hourHeightPx: number): numbe
   return ((min - gridStartMin) / 60) * hourHeightPx;
 }
 
+const StaticHourGrid = memo(function StaticHourGrid({
+  dateKey,
+  hourTicks,
+  gridStartMin,
+  hourHeightPx,
+  compact,
+  onOpenCreateBlock,
+}: {
+  dateKey: string;
+  hourTicks: ReadonlyArray<number>;
+  gridStartMin: number;
+  hourHeightPx: number;
+  compact: boolean;
+  onOpenCreateBlock: (dateKey: string, startMin: number, endMin: number) => void;
+}) {
+  return (
+    <>
+      {hourTicks.map((hourMin) => {
+        const topPx = minToPx(hourMin, gridStartMin, hourHeightPx);
+        const halfPx = hourHeightPx / 2;
+        return (
+          <div
+            key={hourMin}
+            className="absolute inset-x-0"
+            style={{
+              top: `${topPx}px`,
+              height: `${hourHeightPx}px`,
+              borderBottom: '1px solid var(--cal-grid-hour)',
+            }}
+          >
+            {/* Top half-hour click target (:00) */}
+            <button
+              type="button"
+              onClick={() => onOpenCreateBlock(dateKey, hourMin, Math.min(1440, hourMin + 60))}
+              aria-label={`إضافة بلوك الساعة ${formatMinutesToHHMM(hourMin)}`}
+              className="group absolute inset-x-0 top-0 text-start cursor-pointer transition-colors hover:bg-emerald-500/[0.045]"
+              style={{ height: `${halfPx}px` }}
+            >
+              {!compact && (
+                <span className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity absolute top-1 end-2 text-[10px] font-semibold text-emerald-500 bg-[var(--bg-surface)]/95 px-2 py-0.5 rounded-full border border-emerald-500/30 shadow-xs">
+                  + {formatMinutesToHHMM(hourMin)}
+                </span>
+              )}
+            </button>
+
+            {/* Bottom half-hour click target (:30) */}
+            <button
+              type="button"
+              onClick={() =>
+                onOpenCreateBlock(dateKey, hourMin + 30, Math.min(1440, hourMin + 90))
+              }
+              aria-label={`إضافة بلوك الساعة ${formatMinutesToHHMM(hourMin + 30)}`}
+              className="group absolute inset-x-0 bottom-0 text-start cursor-pointer transition-colors hover:bg-emerald-500/[0.045]"
+              style={{
+                height: `${halfPx}px`,
+                borderTop: '1px dashed var(--cal-grid-half)',
+              }}
+            >
+              {!compact && (
+                <span className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity absolute top-1 end-2 text-[10px] font-semibold text-emerald-500 bg-[var(--bg-surface)]/95 px-2 py-0.5 rounded-full border border-emerald-500/30 shadow-xs">
+                  + {formatMinutesToHHMM(hourMin + 30)}
+                </span>
+              )}
+            </button>
+          </div>
+        );
+      })}
+    </>
+  );
+});
+
 function DayTimelineColumnInner({
   day,
   gridStartMin,
@@ -127,6 +202,7 @@ function DayTimelineColumnInner({
   onOpenEditBlock,
   onQuickStartBlock,
   onPauseStopwatch,
+  onInspectSession,
   nowMs,
 }: {
   day: CalendarDayPayload;
@@ -147,16 +223,40 @@ function DayTimelineColumnInner({
   onOpenEditBlock: (block: CalendarBlockRow) => void;
   onQuickStartBlock: (block: CalendarBlockRow) => void;
   onPauseStopwatch: () => void;
+  onInspectSession: (session: LiveCalendarSession) => void;
 }) {
-  const liveSessions = mergeLiveStopwatchIntoDaySessions(
-    day.date,
-    day.sessions,
-    activeSession,
-    nowMs
+  const liveSessions = useMemo(
+    () => mergeLiveStopwatchIntoDaySessions(day.date, day.sessions, activeSession, nowMs),
+    [day.date, day.sessions, activeSession, nowMs]
   );
-  const blockSummaries: Map<string, BlockSyncSummary> = computeBlockSyncSummaries(
-    day.blocks,
-    liveSessions
+
+  const blockSummaries: Map<string, BlockSyncSummary> = useMemo(
+    () => computeBlockSyncSummaries(day.blocks, liveSessions),
+    [day.blocks, liveSessions]
+  );
+
+  const plannedOverlapLayout = useMemo(
+    () =>
+      computeIntervalOverlapLayout(
+        day.blocks.map((b) => ({
+          id: b.id,
+          startMin: Math.max(gridStartMin, b.startMin),
+          endMin: Math.min(gridEndMin, b.endMin),
+        }))
+      ),
+    [day.blocks, gridStartMin, gridEndMin]
+  );
+
+  const sessionOverlapLayout = useMemo(
+    () =>
+      computeIntervalOverlapLayout(
+        liveSessions.map((s) => ({
+          id: s.id,
+          startMin: s.startMinExact,
+          endMin: Math.max(s.startMinExact + 1, s.endMinExact),
+        }))
+      ),
+    [liveSessions]
   );
 
   const showNowLine = isToday && nowMinExact >= gridStartMin && nowMinExact <= gridEndMin;
@@ -170,38 +270,15 @@ function DayTimelineColumnInner({
       }`}
       style={{ height: `${totalHeightPx}px` }}
     >
-      {/* Interactive Hour & Half-Hour Grid Slots */}
-      {hourTicks.map((hourMin) => {
-        const topPx = minToPx(hourMin, gridStartMin, hourHeightPx);
-        return (
-          <button
-            key={hourMin}
-            type="button"
-            onClick={() => onOpenCreateBlock(day.date, hourMin, Math.min(1440, hourMin + 60))}
-            aria-label={`إضافة بلوك الساعة ${formatMinutesToHHMM(hourMin)}`}
-            className="group absolute inset-x-0 text-start cursor-pointer transition-colors hover:bg-emerald-500/[0.04]"
-            style={{
-              top: `${topPx}px`,
-              height: `${hourHeightPx}px`,
-              borderBottom: '1px solid var(--cal-grid-hour)',
-            }}
-          >
-            {/* Subtle 30-minute guideline */}
-            <div
-              className="pointer-events-none absolute inset-x-0"
-              style={{
-                top: `${hourHeightPx / 2}px`,
-                borderTop: '1px dashed var(--cal-grid-half)',
-              }}
-            />
-            {!compact && (
-              <span className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity absolute top-1.5 end-2 text-[10px] font-semibold text-emerald-500 bg-[var(--bg-surface)]/90 px-2 py-0.5 rounded-full border border-emerald-500/30">
-                + إضافة {formatMinutesToHHMM(hourMin)}
-              </span>
-            )}
-          </button>
-        );
-      })}
+      {/* Interactive Half-Hour Grid Slots (Memoized) */}
+      <StaticHourGrid
+        dateKey={day.date}
+        hourTicks={hourTicks}
+        gridStartMin={gridStartMin}
+        hourHeightPx={hourHeightPx}
+        compact={compact}
+        onOpenCreateBlock={onOpenCreateBlock}
+      />
 
       {/* Center Track Divider in Day View (Planned | Actual XP) */}
       {!compact && (
@@ -210,6 +287,24 @@ function DayTimelineColumnInner({
           className="pointer-events-none absolute inset-y-0 border-e border-dashed border-[var(--border-subtle)]/50"
           style={{ insetInlineStart: '58%' }}
         />
+      )}
+
+      {/* Pre-wake night sleep band (00:00..wakeMin) for complete 24h context */}
+      {day.prayerDay.wakeMin > gridStartMin && (
+        <div
+          className="pointer-events-none absolute inset-x-0 bg-indigo-500/[0.04]"
+          style={{
+            top: '0px',
+            height: `${Math.max(12, minToPx(day.prayerDay.wakeMin, gridStartMin, hourHeightPx))}px`,
+          }}
+        >
+          <div className="absolute inset-y-1 start-0 w-[3px] rounded-full bg-indigo-400/45" />
+          {!compact && day.prayerDay.wakeMin >= 60 && (
+            <span className="absolute top-2 end-2.5 px-2 py-0.5 rounded-full border tone-indigo text-[10px] font-semibold opacity-75">
+              نوم واستشفاء (قبل الفجر)
+            </span>
+          )}
+        </div>
       )}
 
       {/* Layer 1: Quiet Atmospheric 5-Block Bands + Edge Rail */}
@@ -268,7 +363,7 @@ function DayTimelineColumnInner({
         );
       })}
 
-      {/* Layer 3A: Planned Study Sub-blocks & Lessons (Start Lane) */}
+      {/* Layer 3A: Planned Study Sub-blocks & Lessons with Notion-style Overlap Columns */}
       {day.blocks.map((item) => {
         const clampedStart = Math.max(gridStartMin, item.startMin);
         const clampedEnd = Math.min(gridEndMin, item.endMin);
@@ -280,6 +375,19 @@ function DayTimelineColumnInner({
         const sync = item.kind === 'study_plan' ? blockSummaries.get(item.id) : undefined;
         const accentColor = subject?.color || '#3b82f6';
         const isSyncedNow = Boolean(sync?.isLiveSynced);
+
+        const slot = plannedOverlapLayout.get(item.id) ?? { colIndex: 0, colCount: 1 };
+        const laneTotalWidthExpr = compact ? '(52% - 8px)' : '(58% - 18px)';
+        const basePadPx = compact ? 4 : 10;
+        const colWidthExpr =
+          slot.colCount === 1
+            ? `calc${laneTotalWidthExpr}`
+            : `calc((${laneTotalWidthExpr} / ${slot.colCount}) - 3px)`;
+        const colStartExpr =
+          slot.colIndex === 0
+            ? `${basePadPx}px`
+            : `calc(${basePadPx}px + ${slot.colIndex} * (${laneTotalWidthExpr} / ${slot.colCount}))`;
+        const isDenseCard = heightPx < 48;
 
         return (
           <div
@@ -297,7 +405,9 @@ function DayTimelineColumnInner({
               }
             }}
             data-testid={`calendar-block-${item.id}`}
-            className={`group absolute z-20 rounded-2xl border px-2.5 py-2 text-xs cursor-pointer transition-all duration-150 overflow-hidden backdrop-blur-md ${
+            className={`group absolute z-20 rounded-xl border text-xs cursor-pointer transition-all duration-150 overflow-hidden backdrop-blur-md ${
+              isDenseCard ? 'px-2 py-1' : 'px-2.5 py-2'
+            } ${
               isLesson
                 ? 'tone-purple shadow-xs hover:brightness-105'
                 : isSyncedNow
@@ -307,8 +417,8 @@ function DayTimelineColumnInner({
             style={{
               top: `${topPx}px`,
               height: `${heightPx}px`,
-              insetInlineStart: compact ? '6px' : '10px',
-              width: compact ? '52%' : 'calc(58% - 18px)',
+              insetInlineStart: colStartExpr,
+              width: colWidthExpr,
               backgroundColor: isLesson ? undefined : 'var(--cal-card-glass)',
               borderColor: isLesson
                 ? undefined
@@ -331,7 +441,7 @@ function DayTimelineColumnInner({
               />
             )}
 
-            <div className="relative z-10 flex items-start justify-between gap-2 h-full">
+            <div className="relative z-10 flex items-start justify-between gap-1.5 h-full">
               <div className="min-w-0 flex-1 flex flex-col justify-between h-full">
                 <div className="space-y-0.5 min-w-0">
                   <div className="flex items-center gap-1.5 min-w-0">
@@ -346,37 +456,39 @@ function DayTimelineColumnInner({
                     )}
                   </div>
 
-                  <div className="text-[10px] opacity-85 tabular-nums flex items-center gap-1.5 flex-wrap">
-                    <span>
-                      {formatMinutesToHHMM(item.startMin)}–{formatMinutesToHHMM(item.endMin)}
-                    </span>
-                    {subject && (
-                      <span
-                        className="px-1.5 py-0.2 rounded-md text-[9px] font-bold"
-                        style={{ backgroundColor: `${accentColor}22`, color: accentColor }}
-                      >
-                        {subject.name}
+                  {!isDenseCard && (
+                    <div className="text-[10px] opacity-85 tabular-nums flex items-center gap-1.5 flex-wrap">
+                      <span>
+                        {formatMinutesToHHMM(item.startMin)}–{formatMinutesToHHMM(item.endMin)}
                       </span>
-                    )}
-                    {item.recurrenceDays && item.recurrenceDays.length > 0 && (
-                      <Repeat className="h-3 w-3 inline text-[var(--tone-purple-strong)]" />
-                    )}
-                  </div>
+                      {subject && slot.colCount === 1 && (
+                        <span
+                          className="px-1.5 py-0.2 rounded-md text-[9px] font-bold"
+                          style={{ backgroundColor: `${accentColor}22`, color: accentColor }}
+                        >
+                          {subject.name}
+                        </span>
+                      )}
+                      {item.recurrenceDays && item.recurrenceDays.length > 0 && (
+                        <Repeat className="h-3 w-3 inline text-[var(--tone-purple-strong)]" />
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Live Block Sync Meter inside Study Plan Card */}
-                {!isLesson && sync && heightPx >= 54 && (
+                {!isLesson && sync && heightPx >= 58 && (
                   <div className="pt-1 space-y-1">
                     <div className="flex items-center justify-between text-[10px] tabular-nums">
-                      <span className="font-semibold text-[var(--text-secondary)] flex items-center gap-1">
+                      <span className="font-semibold text-[var(--text-secondary)] flex items-center gap-1 truncate">
                         {sync.isCompleted && (
-                          <CheckCircle2 className="h-3 w-3 text-[var(--tone-emerald-strong)]" />
+                          <CheckCircle2 className="h-3 w-3 text-[var(--tone-emerald-strong)] shrink-0" />
                         )}
                         {formatSecondsToHHMM(sync.studiedSeconds)} /{' '}
                         {formatSecondsToHHMM(sync.plannedSeconds)}
                       </span>
                       <span
-                        className={`font-extrabold ${
+                        className={`font-extrabold shrink-0 ${
                           sync.isCompleted
                             ? 'text-[var(--tone-emerald-strong)]'
                             : 'text-[var(--text-muted)]'
@@ -397,7 +509,7 @@ function DayTimelineColumnInner({
                   </div>
                 )}
 
-                {isLesson && (
+                {isLesson && heightPx >= 48 && (
                   <div className="mt-0.5 inline-flex items-center gap-1 self-start rounded-full border tone-purple px-2 py-0.2 text-[9px] font-bold">
                     <Shield className="h-2.5 w-2.5" />
                     <span>توقف المراقبة</span>
@@ -419,7 +531,9 @@ function DayTimelineColumnInner({
                       onQuickStartBlock(item);
                     }
                   }}
-                  className={`shrink-0 h-7 w-7 rounded-xl text-white flex items-center justify-center transition cursor-pointer shadow-xs disabled:opacity-45 ${
+                  className={`shrink-0 ${
+                    isDenseCard ? 'h-6 w-6 rounded-lg' : 'h-7 w-7 rounded-xl'
+                  } text-white flex items-center justify-center transition cursor-pointer shadow-xs disabled:opacity-45 ${
                     isSyncedNow
                       ? 'bg-amber-600 hover:bg-amber-500'
                       : 'bg-emerald-600 hover:bg-emerald-500'
@@ -437,7 +551,7 @@ function DayTimelineColumnInner({
         );
       })}
 
-      {/* Layer 3B: Actual Studied Sessions — Exact 1:1 Proportional Timeline Track */}
+      {/* Layer 3B: Actual Studied Sessions — Exact 1:1 Proportional Timeline Track with Overlap Support */}
       {liveSessions.map((session) => {
         const bounds = sessionMinutesToPixelBounds(
           session.startMinExact,
@@ -453,14 +567,31 @@ function DayTimelineColumnInner({
         const subject = session.subjectId ? subjectMap.get(session.subjectId) : null;
         const accentColor = subject?.color || '#10b981';
 
+        const slot = sessionOverlapLayout.get(session.id) ?? { colIndex: 0, colCount: 1 };
+        const actTotalWidthExpr = compact ? '(42% - 8px)' : '(42% - 18px)';
+        const actPadPx = compact ? 4 : 10;
+        const actWidthExpr =
+          slot.colCount === 1
+            ? `calc${actTotalWidthExpr}`
+            : `calc((${actTotalWidthExpr} / ${slot.colCount}) - 2px)`;
+        const actEndExpr =
+          slot.colIndex === 0
+            ? `${actPadPx}px`
+            : `calc(${actPadPx}px + ${slot.colIndex} * (${actTotalWidthExpr} / ${slot.colCount}))`;
+
         return (
-          <div
+          <button
             key={session.id}
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onInspectSession(session);
+            }}
             data-testid={`actual-session-${session.id}`}
             title={`${subject?.name ?? 'مذاكرة فردية'} — ${formatSecondsToHHMMSS(
               session.durationSeconds
-            )}`}
-            className={`absolute z-20 rounded-xl border transition-[height] duration-500 ${
+            )} (اضغط للتفاصيل)`}
+            className={`absolute z-20 rounded-xl border text-start cursor-pointer transition-[height,box-shadow] duration-300 hover:brightness-110 ${
               session.isActive
                 ? 'ring-2 ring-emerald-400/90 shadow-[0_0_16px_rgba(16,185,129,0.28)]'
                 : 'shadow-xs'
@@ -468,8 +599,8 @@ function DayTimelineColumnInner({
             style={{
               top: `${bounds.topPx}px`,
               height: `${barHeightPx}px`,
-              insetInlineEnd: compact ? '5px' : '10px',
-              width: compact ? '41%' : 'calc(42% - 18px)',
+              insetInlineEnd: actEndExpr,
+              width: actWidthExpr,
               backgroundColor: session.isActive ? 'rgba(16, 185, 129, 0.24)' : `${accentColor}22`,
               borderColor: session.isActive ? 'rgba(52, 211, 153, 0.8)' : `${accentColor}88`,
             }}
@@ -482,7 +613,7 @@ function DayTimelineColumnInner({
                     session.isActive ? 'bg-emerald-400 animate-ping' : 'bg-emerald-500'
                   }`}
                 />
-                <span className="truncate max-w-[90px]">{subject?.name ?? 'مذاكرة'}</span>
+                <span className="truncate max-w-[72px]">{subject?.name ?? 'مذاكرة'}</span>
                 <span className="text-[var(--tone-emerald-strong)]">
                   {session.isActive
                     ? formatSecondsToHHMMSS(session.durationSeconds)
@@ -519,7 +650,7 @@ function DayTimelineColumnInner({
                 </div>
               </div>
             )}
-          </div>
+          </button>
         );
       })}
 
@@ -550,7 +681,7 @@ function DayTimelineColumnInner({
   );
 }
 
-export function CalendarCanvas({
+export const CalendarCanvas = memo(function CalendarCanvas({
   mode,
   selectedDateKey,
   todayDateKey,
@@ -569,30 +700,35 @@ export function CalendarCanvas({
   onQuickStartBlock,
   onPauseStopwatch,
 }: CalendarCanvasProps) {
-  const days = calendarData?.days ?? [];
-  const subjects = calendarData?.subjects ?? [];
-  const subjectMap = new Map(subjects.map((s) => [s.id, s]));
+  const [inspectedSession, setInspectedSession] = useState<LiveCalendarSession | null>(null);
 
-  const visibleDays: CalendarDayPayload[] =
-    mode === 'day'
-      ? days.filter((d) => d.date === selectedDateKey).slice(0, 1)
-      : days;
+  const days = useMemo(() => calendarData?.days ?? [], [calendarData]);
+  const subjects = useMemo(() => calendarData?.subjects ?? [], [calendarData]);
+  const subjectMap = useMemo(
+    () => new Map(subjects.map((s) => [s.id, s])),
+    [subjects]
+  );
 
-  let minWakeHourMin = 240; // 04:00 default
-  for (const d of visibleDays) {
-    const wakeHourStart = Math.floor(d.prayerDay.wakeMin / 60) * 60;
-    if (wakeHourStart < minWakeHourMin) {
-      minWakeHourMin = Math.max(0, wakeHourStart);
-    }
-  }
-  const gridStartMin = minWakeHourMin;
+  const visibleDays: CalendarDayPayload[] = useMemo(
+    () =>
+      mode === 'day'
+        ? days.filter((d) => d.date === selectedDateKey).slice(0, 1)
+        : days,
+    [mode, days, selectedDateKey]
+  );
+
+  // Complete 24-hour grid (00:00..24:00) so pre-Fajr sleep/worship and late-night sessions never disappear
+  const gridStartMin = 0;
   const gridEndMin = 1440;
   const hourHeightPx = mode === 'week' ? WEEK_HOUR_HEIGHT_PX : DAY_HOUR_HEIGHT_PX;
 
-  const hours: number[] = [];
-  for (let m = gridStartMin; m < gridEndMin; m += 60) {
-    hours.push(m);
-  }
+  const hours = useMemo(() => {
+    const arr: number[] = [];
+    for (let m = gridStartMin; m < gridEndMin; m += 60) {
+      arr.push(m);
+    }
+    return arr;
+  }, [gridStartMin, gridEndMin]);
 
   const nowSecondOfDay = getCairoSecondsOfDay(new Date(nowMs));
   const nowMinExact = nowSecondOfDay / 60;
@@ -601,32 +737,48 @@ export function CalendarCanvas({
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const didInitialAutoScrollRef = useRef(false);
 
-  useEffect(() => {
-    const el = scrollContainerRef.current;
-    if (!el || didInitialAutoScrollRef.current || visibleDays.length === 0) {
-      return;
-    }
-    const targetMin = Math.max(gridStartMin, Math.floor(nowMinExact) - 90);
-    el.scrollTop = Math.max(0, minToPx(targetMin, gridStartMin, hourHeightPx));
-    didInitialAutoScrollRef.current = true;
-  }, [visibleDays.length, gridStartMin, hourHeightPx, nowMinExact]);
-
   const selectedDayObj =
     visibleDays.find((d) => d.date === selectedDateKey) ?? visibleDays[0] ?? null;
 
-  const fiveBlockHeaderSummaries = selectedDayObj
-    ? computeFiveBlockSummaries(
-        selectedDayObj.prayerDay.blocks,
-        mergeLiveStopwatchIntoDaySessions(
-          selectedDayObj.date,
-          selectedDayObj.sessions,
-          activeSession,
-          nowMs
-        ),
-        nowMinExact,
-        selectedDayObj.date === todayDateKey
-      )
-    : [];
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el || didInitialAutoScrollRef.current || !selectedDayObj) {
+      return;
+    }
+    const isSelectedToday = selectedDayObj.date === todayDateKey;
+    const targetMin = isSelectedToday
+      ? Math.max(0, Math.floor(nowMinExact) - 90)
+      : Math.max(0, selectedDayObj.prayerDay.wakeMin - 30);
+    el.scrollTop = Math.max(0, minToPx(targetMin, gridStartMin, hourHeightPx));
+    didInitialAutoScrollRef.current = true;
+  }, [selectedDayObj, todayDateKey, gridStartMin, hourHeightPx, nowMinExact]);
+
+  useEffect(() => {
+    if (!inspectedSession) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') setInspectedSession(null);
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [inspectedSession]);
+
+  const fiveBlockHeaderSummaries = useMemo(
+    () =>
+      selectedDayObj
+        ? computeFiveBlockSummaries(
+            selectedDayObj.prayerDay.blocks,
+            mergeLiveStopwatchIntoDaySessions(
+              selectedDayObj.date,
+              selectedDayObj.sessions,
+              activeSession,
+              nowMs
+            ),
+            nowMinExact,
+            selectedDayObj.date === todayDateKey
+          )
+        : [],
+    [selectedDayObj, activeSession, nowMs, nowMinExact, todayDateKey]
+  );
 
   return (
     <section
@@ -922,12 +1074,88 @@ export function CalendarCanvas({
                   onOpenEditBlock={onOpenEditBlock}
                   onQuickStartBlock={onQuickStartBlock}
                   onPauseStopwatch={onPauseStopwatch}
+                  onInspectSession={setInspectedSession}
                 />
               ))}
             </div>
           </div>
         </div>
       )}
+
+      {/* Session Inspector Modal (Toggl-style detail drawer on clicking any 1:1 session bar) */}
+      {inspectedSession && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="تفاصيل جلسة المذاكرة"
+          data-testid="session-inspector-modal"
+          onClick={() => setInspectedSession(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-2xl mizan-card p-5 space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Clock className="h-4 w-4 text-[var(--tone-emerald-strong)]" />
+                <h3 className="text-sm font-extrabold">تفاصيل الجلسة الفعلية</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectedSession(null)}
+                aria-label="إغلاق تفاصيل الجلسة"
+                className="p-1 rounded-lg hover:bg-[var(--bg-surface-hover)] text-[var(--text-muted)] cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {(() => {
+              const subj = inspectedSession.subjectId
+                ? subjectMap.get(inspectedSession.subjectId)
+                : null;
+              return (
+                <div className="space-y-2.5 text-xs">
+                  <div className="rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] p-3 flex items-center justify-between">
+                    <span className="font-bold text-sm">{subj?.name ?? 'مذاكرة فردية'}</span>
+                    <span className="text-base font-extrabold tabular-nums text-[var(--tone-emerald-strong)]">
+                      {formatSecondsToHHMMSS(inspectedSession.durationSeconds)}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-[var(--text-secondary)]">
+                    <div className="rounded-xl bg-[var(--bg-surface-elevated)]/60 p-2.5">
+                      <div className="text-[10px] text-[var(--text-muted)]">الوقت</div>
+                      <div className="font-bold tabular-nums mt-0.5">
+                        {formatMinutesToHHMM(Math.floor(inspectedSession.startMinExact))} –{' '}
+                        {inspectedSession.isActive
+                          ? 'الآن'
+                          : formatMinutesToHHMM(Math.ceil(inspectedSession.endMinExact))}
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-[var(--bg-surface-elevated)]/60 p-2.5">
+                      <div className="text-[10px] text-[var(--text-muted)]">المصدر</div>
+                      <div className="font-bold mt-0.5">
+                        {inspectedSession.source === 'manual' ? 'تعديل يدوي' : 'ساعة المذاكرة'}
+                      </div>
+                    </div>
+                  </div>
+                  {inspectedSession.manualReason && (
+                    <div className="rounded-xl border tone-amber px-3 py-2">
+                      <strong>السبب:</strong> {inspectedSession.manualReason}
+                    </div>
+                  )}
+                  {inspectedSession.notes && (
+                    <div className="rounded-xl bg-[var(--bg-surface-elevated)]/60 px-3 py-2 text-[var(--text-secondary)]">
+                      <strong>ملاحظة:</strong> {inspectedSession.notes}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
+        </div>
+      )}
     </section>
   );
-}
+});

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { memo, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   CalendarDays,
@@ -46,7 +46,61 @@ export interface TopStatusBarProps {
   onSubmitExcuse: (payload: { isExcused: boolean; reason?: string }) => Promise<void>;
 }
 
-export function TopStatusBar({
+type PrayerEntry = { key: string; label: string; min: number };
+
+function computeNextPrayer(
+  prayers: ReadonlyArray<PrayerEntry>,
+  nowMs: number
+): { key: string; label: string; remainingSec: number } | null {
+  if (prayers.length === 0) return null;
+  const nowSecOfDay = getCairoSecondsOfDay(new Date(nowMs));
+  const upcoming = prayers.find((p) => p.min * 60 > nowSecOfDay);
+  if (upcoming) {
+    return {
+      key: upcoming.key,
+      label: upcoming.label,
+      remainingSec: upcoming.min * 60 - nowSecOfDay,
+    };
+  }
+  const fajr = prayers[0];
+  return {
+    key: fajr.key,
+    label: fajr.label,
+    remainingSec: 86400 - nowSecOfDay + fajr.min * 60,
+  };
+}
+
+/** Isolated 1-second timer leaf so Header prayer ticks never re-render CalendarCanvas. */
+function NextPrayerCountdown({
+  prayers,
+  initialNowMs,
+}: {
+  prayers: ReadonlyArray<PrayerEntry>;
+  initialNowMs: number;
+}) {
+  const [tickMs, setTickMs] = useState<number>(initialNowMs);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setTickMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const nextPrayer = computeNextPrayer(prayers, tickMs);
+  if (!nextPrayer) return null;
+
+  return (
+    <span
+      data-testid="next-prayer-countdown"
+      className="font-semibold tabular-nums text-[var(--tone-blue-strong)]"
+    >
+      • القادمة ({nextPrayer.label}): {formatSecondsToHHMMSS(nextPrayer.remainingSec)}
+    </span>
+  );
+}
+
+export const TopStatusBar = memo(function TopStatusBar({
   todayDateKey,
   cityName,
   prayerDay,
@@ -68,38 +122,24 @@ export function TopStatusBar({
   const [excuseError, setExcuseError] = useState<string | null>(null);
   const [excuseBusy, setExcuseBusy] = useState(false);
 
-  const gregorianLabel = formatArabicGregorianDate(todayDateKey);
-  const hijriLabel = formatArabicHijriDate(todayDateKey);
+  const gregorianLabel = useMemo(() => formatArabicGregorianDate(todayDateKey), [todayDateKey]);
+  const hijriLabel = useMemo(() => formatArabicHijriDate(todayDateKey), [todayDateKey]);
 
-  const nowSecOfDay = getCairoSecondsOfDay(new Date(nowMs));
-  const prayers = prayerDay
-    ? [
-        { key: 'fajr', label: 'الفجر', min: prayerDay.prayers.fajr },
-        { key: 'dhuhr', label: 'الظهر', min: prayerDay.prayers.dhuhr },
-        { key: 'asr', label: 'العصر', min: prayerDay.prayers.asr },
-        { key: 'maghrib', label: 'المغرب', min: prayerDay.prayers.maghrib },
-        { key: 'isha', label: 'العشاء', min: prayerDay.prayers.isha },
-      ]
-    : [];
+  const prayers = useMemo<PrayerEntry[]>(
+    () =>
+      prayerDay
+        ? [
+            { key: 'fajr', label: 'الفجر', min: prayerDay.prayers.fajr },
+            { key: 'dhuhr', label: 'الظهر', min: prayerDay.prayers.dhuhr },
+            { key: 'asr', label: 'العصر', min: prayerDay.prayers.asr },
+            { key: 'maghrib', label: 'المغرب', min: prayerDay.prayers.maghrib },
+            { key: 'isha', label: 'العشاء', min: prayerDay.prayers.isha },
+          ]
+        : [],
+    [prayerDay]
+  );
 
-  let nextPrayer: { key: string; label: string; remainingSec: number } | null = null;
-  if (prayers.length > 0) {
-    const upcoming = prayers.find((p) => p.min * 60 > nowSecOfDay);
-    if (upcoming) {
-      nextPrayer = {
-        key: upcoming.key,
-        label: upcoming.label,
-        remainingSec: upcoming.min * 60 - nowSecOfDay,
-      };
-    } else {
-      const fajr = prayers[0];
-      nextPrayer = {
-        key: fajr.key,
-        label: fajr.label,
-        remainingSec: 86400 - nowSecOfDay + fajr.min * 60,
-      };
-    }
-  }
+  const nextPrayer = computeNextPrayer(prayers, nowMs);
 
   const targetSeconds = Math.max(60, dailyXpTargetMin * 60);
   const xpPercent = Math.min(100, Math.round((liveXpSeconds / targetSeconds) * 100));
@@ -303,14 +343,7 @@ export function TopStatusBar({
                 );
               })}
 
-              {nextPrayer && (
-                <span
-                  data-testid="next-prayer-countdown"
-                  className="font-semibold tabular-nums text-[var(--tone-blue-strong)]"
-                >
-                  • القادمة ({nextPrayer.label}): {formatSecondsToHHMMSS(nextPrayer.remainingSec)}
-                </span>
-              )}
+              <NextPrayerCountdown prayers={prayers} initialNowMs={nowMs} />
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
@@ -467,4 +500,4 @@ export function TopStatusBar({
       )}
     </>
   );
-}
+});

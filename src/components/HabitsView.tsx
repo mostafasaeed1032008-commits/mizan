@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Archive,
   BookOpen,
@@ -56,6 +56,21 @@ export function HabitsView({
   const [tasksSavedMsg, setTasksSavedMsg] = useState<string | null>(null);
   const [tasksError, setTasksError] = useState<string | null>(null);
 
+  const [quranDraft, setQuranDraft] = useState<{
+    habitId: string;
+    syncedValue: number;
+    valueStr: string;
+  } | null>(null);
+  const quranDebounceRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (quranDebounceRef.current !== null) {
+        window.clearTimeout(quranDebounceRef.current);
+      }
+    };
+  }, []);
+
   if (loading && !habitsData) {
     return (
       <section className="rounded-2xl mizan-card p-8 text-center text-sm text-[var(--text-muted)]">
@@ -87,6 +102,11 @@ export function HabitsView({
   );
 
   async function handleQuranCountChange(habit: DailyHabitItem, nextCount: number) {
+    if (quranDebounceRef.current !== null) {
+      window.clearTimeout(quranDebounceRef.current);
+      quranDebounceRef.current = null;
+    }
+    setQuranDraft(null);
     const safeCount = Math.max(0, Math.floor(nextCount));
     await onToggleHabit({
       dateKey,
@@ -94,6 +114,23 @@ export function HabitsView({
       completed: safeCount >= 1,
       countValue: safeCount,
     });
+  }
+
+  function handleQuranTypedInput(habit: DailyHabitItem, rawStr: string) {
+    setQuranDraft({ habitId: habit.id, syncedValue: habit.countValue, valueStr: rawStr });
+    if (quranDebounceRef.current !== null) {
+      window.clearTimeout(quranDebounceRef.current);
+    }
+    const parsed = Math.max(0, Math.floor(Number(rawStr) || 0));
+    quranDebounceRef.current = window.setTimeout(() => {
+      quranDebounceRef.current = null;
+      void onToggleHabit({
+        dateKey,
+        habitId: habit.id,
+        completed: parsed >= 1,
+        countValue: parsed,
+      });
+    }, 350);
   }
 
   async function handleCreateCustomSubmit(event: FormEvent<HTMLFormElement>) {
@@ -295,10 +332,19 @@ export function HabitsView({
                     min={0}
                     aria-label="عدد صفحات القرآن"
                     data-testid="quran-pages-input"
-                    value={quranHabit.countValue}
-                    onChange={(e) =>
-                      void handleQuranCountChange(quranHabit, Number(e.target.value) || 0)
+                    value={
+                      quranDraft &&
+                      quranDraft.habitId === quranHabit.id &&
+                      quranDraft.syncedValue === quranHabit.countValue
+                        ? quranDraft.valueStr
+                        : quranHabit.countValue
                     }
+                    onChange={(e) => handleQuranTypedInput(quranHabit, e.target.value)}
+                    onBlur={(e) => {
+                      if (quranDebounceRef.current !== null) {
+                        void handleQuranCountChange(quranHabit, Number(e.target.value) || 0);
+                      }
+                    }}
                     className="w-16 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] px-2 py-1 text-center text-sm font-extrabold tabular-nums"
                   />
                   <button

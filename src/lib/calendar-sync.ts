@@ -6,6 +6,7 @@ import type {
   DailyBlock,
   StopwatchSessionItem,
 } from './ui-types';
+import { getWeekdayIndex } from './ui-types';
 
 export interface LiveCalendarSession extends CalendarStudySessionItem {
   startMinExact: number;
@@ -472,4 +473,48 @@ export function computeLiveStopwatchState(
     liveLapSeconds,
     effectiveNowMs,
   };
+}
+
+/** Converts StopwatchSessionItem[] into CalendarStudySessionItem[] for zero-roundtrip local calendar updates. */
+export function stopwatchSessionsToCalendarSessions(
+  sessions: ReadonlyArray<StopwatchSessionItem>,
+  nowMs: number
+): CalendarStudySessionItem[] {
+  return sessions.map((s) => {
+    const { startMinExact, endMinExact, durationSeconds } = getExactBoundsForDay(
+      s.date,
+      s.startedAt,
+      s.endedAt,
+      nowMs
+    );
+    return {
+      id: s.id,
+      date: s.date,
+      subjectId: s.subjectId,
+      calendarBlockId: s.calendarBlockId ?? null,
+      blockCode: s.blockCode,
+      startedAt: s.startedAt,
+      endedAt: s.endedAt,
+      source: s.source,
+      manualReason: s.manualReason,
+      notes: s.notes,
+      startMin: Math.floor(startMinExact),
+      endMin: Math.ceil(endMinExact),
+      durationMin: Math.round(durationSeconds / 60),
+      isActive: s.isActive,
+    };
+  });
+}
+
+/** Client-safe check whether a one-off or recurring CalendarBlock applies to a Cairo dateKey. */
+export function doesCalendarBlockMatchDate(
+  block: Pick<CalendarBlockRow, 'date' | 'recurrenceDays'>,
+  dateKey: string
+): boolean {
+  if (block.date === dateKey) return true;
+  if (block.date === null && Array.isArray(block.recurrenceDays)) {
+    const dow = getWeekdayIndex(dateKey);
+    return block.recurrenceDays.includes(dow);
+  }
+  return false;
 }

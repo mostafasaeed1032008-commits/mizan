@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Trash2, X } from 'lucide-react';
 import { formatMinutesToHHMM, parseHHMM } from '@/lib/time';
 import {
@@ -55,15 +55,46 @@ export function BlockModal({
   const [recurrenceDays, setRecurrenceDays] = useState<number[]>(
     editing?.recurrenceDays ?? []
   );
+  const initialEndMin = editing?.endMin ?? draft.defaultEndMin;
   const [startHHMM, setStartHHMM] = useState<string>(
     formatMinutesToHHMM(editing?.startMin ?? draft.defaultStartMin)
   );
+  const [endAtMidnight, setEndAtMidnight] = useState<boolean>(initialEndMin === 1440);
   const [endHHMM, setEndHHMM] = useState<string>(
-    formatMinutesToHHMM(Math.min(1439, editing?.endMin ?? draft.defaultEndMin))
+    formatMinutesToHHMM(Math.min(1439, initialEndMin))
   );
   const [notes, setNotes] = useState<string>(editing?.notes ?? '');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') onClose();
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  function applyQuickDuration(durationMin: number | 'midnight') {
+    if (durationMin === 'midnight') {
+      setEndAtMidnight(true);
+      setEndHHMM('23:59');
+      return;
+    }
+    try {
+      const startM = parseHHMM(startHHMM);
+      const nextEnd = startM + durationMin;
+      if (nextEnd >= 1440) {
+        setEndAtMidnight(true);
+        setEndHHMM('23:59');
+      } else {
+        setEndAtMidnight(false);
+        setEndHHMM(formatMinutesToHHMM(nextEnd));
+      }
+    } catch {
+      // ignore if user hasn't typed valid start time yet
+    }
+  }
 
   function toggleWeekday(dayIdx: number) {
     setRecurrenceDays((prev) =>
@@ -85,7 +116,7 @@ export function BlockModal({
     let endMin: number;
     try {
       startMin = parseHHMM(startHHMM);
-      endMin = endHHMM === '24:00' ? 1440 : parseHHMM(endHHMM);
+      endMin = endAtMidnight || endHHMM === '24:00' ? 1440 : parseHHMM(endHHMM);
     } catch {
       setErrorMsg('يرجى إدخال وقت بداية ونهاية بصيغة HH:MM صحيحة');
       return;
@@ -141,9 +172,13 @@ export function BlockModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="block-modal-title"
+      onClick={onClose}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
     >
-      <div className="w-full max-w-lg rounded-2xl mizan-card p-6 space-y-4 max-h-[90vh] overflow-y-auto mizan-scroll">
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-lg rounded-2xl mizan-card p-6 space-y-4 max-h-[90vh] overflow-y-auto mizan-scroll"
+      >
         <div className="flex items-center justify-between">
           <h2 id="block-modal-title" className="text-lg font-bold">
             {editing ? 'تعديل بلوك / درس' : 'إضافة بلوك مذاكرة أو درس'}
@@ -284,31 +319,70 @@ export function BlockModal({
             )}
           </div>
 
-          {/* Start / End Time */}
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <label htmlFor="block-start" className="block text-xs font-semibold text-[var(--text-secondary)]">
-                من الساعة
-              </label>
-              <input
-                id="block-start"
-                type="time"
-                value={startHHMM}
-                onChange={(e) => setStartHHMM(e.target.value)}
-                className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm tabular-nums"
-              />
+          {/* Start / End Time + Quick Duration Presets */}
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label htmlFor="block-start" className="block text-xs font-semibold text-[var(--text-secondary)]">
+                  من الساعة
+                </label>
+                <input
+                  id="block-start"
+                  type="time"
+                  value={startHHMM}
+                  onChange={(e) => setStartHHMM(e.target.value)}
+                  className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm tabular-nums"
+                />
+              </div>
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <label htmlFor="block-end" className="block text-xs font-semibold text-[var(--text-secondary)]">
+                    إلى الساعة
+                  </label>
+                  {endAtMidnight && (
+                    <span className="text-[10px] font-bold text-[var(--tone-emerald-strong)]">
+                      24:00 (منتصف الليل)
+                    </span>
+                  )}
+                </div>
+                <input
+                  id="block-end"
+                  type="time"
+                  value={endHHMM}
+                  onChange={(e) => {
+                    setEndAtMidnight(false);
+                    setEndHHMM(e.target.value);
+                  }}
+                  className={`w-full rounded-xl border bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm tabular-nums ${
+                    endAtMidnight ? 'border-emerald-500/60 opacity-75' : 'border-[var(--border-strong)]'
+                  }`}
+                />
+              </div>
             </div>
-            <div className="space-y-1">
-              <label htmlFor="block-end" className="block text-xs font-semibold text-[var(--text-secondary)]">
-                إلى الساعة
-              </label>
-              <input
-                id="block-end"
-                type="time"
-                value={endHHMM}
-                onChange={(e) => setEndHHMM(e.target.value)}
-                className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm tabular-nums"
-              />
+
+            <div className="flex flex-wrap items-center gap-1.5" aria-label="اختيار سريع للمدة">
+              <span className="text-[11px] text-[var(--text-muted)]">المدة:</span>
+              {[30, 45, 60, 90, 120].map((dur) => (
+                <button
+                  key={dur}
+                  type="button"
+                  onClick={() => applyQuickDuration(dur)}
+                  className="px-2 py-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] text-[11px] font-semibold tabular-nums cursor-pointer transition"
+                >
+                  {dur}د
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => applyQuickDuration('midnight')}
+                className={`px-2 py-0.5 rounded-lg border text-[11px] font-semibold tabular-nums cursor-pointer transition ${
+                  endAtMidnight
+                    ? 'tone-emerald'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)]'
+                }`}
+              >
+                24:00
+              </button>
             </div>
           </div>
 

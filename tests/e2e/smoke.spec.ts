@@ -744,6 +744,8 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     await expect(page.getByTestId('dynamic-block-block_1')).toBeVisible();
     await expect(page.getByTestId('dynamic-block-block_4')).toContainText('محمي للراحة والأسرة');
     await expect(page.getByTestId('calendar-now-line')).toBeVisible();
+    // Complete 24-hour calendar timeline includes midnight hour 00:00
+    await expect(page.locator('section[aria-label="التقويم التفاعلي"]').getByText('00:00', { exact: true }).first()).toBeAttached();
 
     // Switch Day -> Week -> Day
     await page.getByRole('button', { name: 'أسبوع', exact: true }).click();
@@ -751,13 +753,18 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     await page.getByRole('button', { name: 'يوم', exact: true }).click();
     await expect(page.locator('[data-testid^="calendar-day-lane-"]')).toHaveCount(1);
 
-    // 4. Live Stopwatch synced directly with planned block -> Lap -> Pause + Focus Overlay
+    // 4. Live Stopwatch synced directly with planned block -> stays synced across date browsing -> Lap -> Pause + Focus Overlay
     const timerDisplay = page.getByTestId('stopwatch-display');
     await expect(timerDisplay).toHaveText('00:00:00');
     await page.getByTestId('calendar-block-play-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa').click();
     await expect(page.getByTestId('stopwatch-pause-btn')).toBeVisible();
     await expect(page.getByTestId('stopwatch-block-sync-card')).toContainText('مراجعة الكيمياء العضوية');
     await expect(page.getByTestId('calendar-block-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')).toContainText('متزامن');
+
+    // Navigating calendar to tomorrow preserves today's live synced block card in sidebar
+    await page.getByRole('button', { name: 'الفترة التالية' }).click();
+    await expect(page.getByTestId('stopwatch-block-sync-card')).toContainText('مراجعة الكيمياء العضوية');
+    await page.getByRole('button', { name: 'اليوم', exact: true }).click();
 
     // Wait briefly so timer advances and increments XP
     await page.waitForTimeout(1300);
@@ -994,19 +1001,27 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     await expect(page.getByTestId('summer-nap-banner')).toBeVisible();
     await expect(page.getByTestId('block4-gentle-warning')).toBeVisible();
 
-    // Create new calendar block via BlockModal
+    // Create new calendar block via BlockModal using Notion-style quick duration button
     await page.getByRole('button', { name: '+ إضافة بلوك / درس' }).click();
     await page.locator('#block-title').fill('حل نماذج أحياء');
+    await page.getByRole('button', { name: '90د', exact: true }).click();
+    await expect(page.locator('#block-end')).toHaveValue('10:30');
     await page.getByRole('button', { name: 'حفظ' }).click();
     await expect(page.getByText('حل نماذج أحياء')).toBeVisible();
 
-    // Manual XP adjustment modal validation & save
+    // Manual XP adjustment modal validation & save + Session Inspector popover
     await page.getByTestId('manual-adjust-btn').click();
     await page.getByRole('button', { name: 'حفظ التعديل اليدوي' }).click();
     await expect(page.getByRole('dialog').getByRole('alert')).toContainText('سبب التعديل اليدوي إلزامي');
     await page.locator('#manual-reason').fill('مذاكرة ورقية بدون إنترنت');
     await page.getByRole('button', { name: 'حفظ التعديل اليدوي' }).click();
     await expect(page.getByTestId('stopwatch-display')).toHaveText('00:30:00');
+
+    // Click actual session bar on 1:1 lane -> inspects manual reason cleanly
+    await page.locator('[data-testid^="actual-session-"]').first().click();
+    await expect(page.getByTestId('session-inspector-modal')).toContainText('مذاكرة ورقية بدون إنترنت');
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('session-inspector-modal')).toBeHidden();
 
     // Mobile viewport (< 768px): compact sticky stopwatch bar + 4 bottom tabs
     await page.setViewportSize({ width: 390, height: 844 });

@@ -627,6 +627,10 @@ export async function addManualAdjustment(
   const startedAt = cairoDateTimeToUtc(dateKey, normalized.startMin);
   const endedAt = cairoDateTimeToUtc(dateKey, normalized.endMin);
 
+  if (endedAt.getTime() > now.getTime()) {
+    throw new ValidationError('Cannot log manual study time in the future');
+  }
+
   const prayerDay = await ensurePrayerDay(dateKey, {
     db,
     fetchImpl: options.fetchImpl,

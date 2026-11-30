@@ -389,3 +389,35 @@ export const BLOCK_ARABIC_NAMES: Record<BlockCode, string> = {
   block_4: 'البلوك 4 — محمي للراحة والأسرة',
   block_5: 'البلوك 5 — النوم والاستشفاء',
 };
+
+/**
+ * Keeps active subjects plus the running stopwatch session's subject if archived
+ * mid-session so the selector never drops an active running subject.
+ */
+export function getSelectableStopwatchSubjects(
+  subjects: ReadonlyArray<SubjectItem>,
+  activeSession: StopwatchSessionItem | null | undefined
+): SubjectItem[] {
+  const activeSubjects = subjects.filter((s) => !s.isArchived);
+  const activeSubjectId = activeSession?.subjectId ?? null;
+  if (!activeSubjectId || activeSubjects.some((s) => s.id === activeSubjectId)) {
+    return activeSubjects;
+  }
+
+  const archivedSubject = subjects.find((s) => s.id === activeSubjectId);
+  if (archivedSubject) {
+    return [...activeSubjects, archivedSubject];
+  }
+
+  return [
+    ...activeSubjects,
+    {
+      id: activeSubjectId,
+      key: null,
+      name: activeSession?.subjectName ?? 'مادة مؤرشفة',
+      color: activeSession?.subjectColor ?? '#10b981',
+      sortOrder: 9999,
+      isArchived: true,
+    },
+  ];
+}

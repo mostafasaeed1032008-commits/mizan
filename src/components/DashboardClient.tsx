@@ -68,6 +68,24 @@ export function DashboardClient() {
   const [focusOverlayOpen, setFocusOverlayOpen] = useState(false);
 
   const hasInitialSubjectChoiceRef = useRef(false);
+  const prevActiveSessionIdRef = useRef<string | null | undefined>(undefined);
+  const selectedSubjectIdRef = useRef<string>('');
+  const subjectsRef = useRef<SubjectItem[]>([]);
+
+  const updateSelectedSubjectId = useCallback((nextId: string, markInitial: boolean = true) => {
+    selectedSubjectIdRef.current = nextId;
+    setSelectedSubjectId(nextId);
+    if (markInitial) {
+      hasInitialSubjectChoiceRef.current = true;
+    }
+  }, []);
+
+  const handleSelectSubject = useCallback(
+    (subjectId: string) => {
+      updateSelectedSubjectId(subjectId, true);
+    },
+    [updateSelectedSubjectId]
+  );
 
   const handleApiError = useCallback(
     (error: unknown, fallbackMessage: string) => {
@@ -80,14 +98,35 @@ export function DashboardClient() {
     [router]
   );
 
-  const applyStopwatchSnapshot = useCallback((nextSnapshot: StopwatchSnapshot) => {
-    setStopwatch(nextSnapshot);
-    setSnapshotSyncedAtMs(Date.now());
-    if (nextSnapshot.activeSession?.subjectId) {
-      setSelectedSubjectId(nextSnapshot.activeSession.subjectId);
-      hasInitialSubjectChoiceRef.current = true;
-    }
-  }, []);
+  const applyStopwatchSnapshot = useCallback(
+    (nextSnapshot: StopwatchSnapshot) => {
+      setStopwatch(nextSnapshot);
+      setSnapshotSyncedAtMs(Date.now());
+
+      const nextActiveSessionId = nextSnapshot.activeSession?.id ?? null;
+      const activeSessionChanged = prevActiveSessionIdRef.current !== nextActiveSessionId;
+      prevActiveSessionIdRef.current = nextActiveSessionId;
+
+      if (
+        nextSnapshot.activeSession &&
+        (!hasInitialSubjectChoiceRef.current || activeSessionChanged)
+      ) {
+        updateSelectedSubjectId(nextSnapshot.activeSession.subjectId ?? '', true);
+        return;
+      }
+
+      if (!nextSnapshot.activeSession && selectedSubjectIdRef.current) {
+        const currentSubj = subjectsRef.current.find(
+          (s) => s.id === selectedSubjectIdRef.current
+        );
+        if (currentSubj?.isArchived) {
+          const firstActive = subjectsRef.current.find((s) => !s.isArchived);
+          updateSelectedSubjectId(firstActive?.id ?? '', true);
+        }
+      }
+    },
+    [updateSelectedSubjectId]
+  );
 
   const fetchCalendarRange = useCallback(
     async (dateKey: string, mode: CalendarMode, todayKey: string) => {
@@ -100,12 +139,17 @@ export function DashboardClient() {
           `/api/calendar?start=${encodeURIComponent(range.start)}&end=${encodeURIComponent(range.end)}`
         );
         setCalendarData(payload);
+        subjectsRef.current = payload.subjects;
         setSubjects(payload.subjects);
-        if (!hasInitialSubjectChoiceRef.current && payload.subjects.length > 0) {
-          const firstActive = payload.subjects.find((s) => !s.isArchived);
-          if (firstActive) {
-            setSelectedSubjectId(firstActive.id);
-            hasInitialSubjectChoiceRef.current = true;
+        const firstActive = payload.subjects.find((s) => !s.isArchived);
+        if (!hasInitialSubjectChoiceRef.current && firstActive) {
+          updateSelectedSubjectId(firstActive.id, true);
+        } else if (!prevActiveSessionIdRef.current && selectedSubjectIdRef.current) {
+          const currentSubj = payload.subjects.find(
+            (s) => s.id === selectedSubjectIdRef.current
+          );
+          if (currentSubj?.isArchived) {
+            updateSelectedSubjectId(firstActive?.id ?? '', true);
           }
         }
         const matchedToday = payload.days.find((d) => d.date === todayKey);
@@ -123,7 +167,7 @@ export function DashboardClient() {
         setCalendarLoading(false);
       }
     },
-    [handleApiError]
+    [handleApiError, updateSelectedSubjectId]
   );
 
   const fetchStopwatch = useCallback(
@@ -219,17 +263,22 @@ export function DashboardClient() {
     return () => window.clearInterval(id);
   }, [todayDateKey]);
 
-  // 30-second background sync + visibilitychange resync (with heartbeat while running)
+  // 30-second background sync + visibilitychange resync (heartbeat only when visible & running)
   const isStopwatchRunning = Boolean(stopwatch?.activeSession);
   useEffect(() => {
+    const shouldSendHeartbeat = () =>
+      isStopwatchRunning &&
+      typeof document !== 'undefined' &&
+      document.visibilityState === 'visible';
+
     const syncNow = () => {
-      void fetchStopwatch(isStopwatchRunning);
+      void fetchStopwatch(shouldSendHeartbeat());
     };
 
     const intervalId = window.setInterval(syncNow, 30_000);
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        void fetchStopwatch(false);
+        void fetchStopwatch(shouldSendHeartbeat());
       }
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
@@ -353,7 +402,7 @@ export function DashboardClient() {
   async function handleStartStopwatch(overrideSubjectId?: string | null) {
     const subj = overrideSubjectId !== undefined ? overrideSubjectId : selectedSubjectId || null;
     if (overrideSubjectId !== undefined) {
-      setSelectedSubjectId(overrideSubjectId ?? '');
+      updateSelectedSubjectId(overrideSubjectId ?? '', true);
     }
     await runStopwatchAction('/api/stopwatch/start', { subjectId: subj });
   }
@@ -630,7 +679,7 @@ export function DashboardClient() {
           selectedSubjectId={selectedSubjectId}
           busy={stopwatchBusy}
           errorMsg={stopwatchError}
-          onSelectSubject={setSelectedSubjectId}
+          onSelectSubject={handleSelectSubject}
           onStart={() => handleStartStopwatch()}
           onPause={handlePauseStopwatch}
           onLap={handleLapStopwatch}
@@ -720,7 +769,7 @@ export function DashboardClient() {
                   selectedSubjectId={selectedSubjectId}
                   busy={stopwatchBusy}
                   errorMsg={stopwatchError}
-                  onSelectSubject={setSelectedSubjectId}
+                  onSelectSubject={handleSelectSubject}
                   onStart={() => handleStartStopwatch()}
                   onPause={handlePauseStopwatch}
                   onLap={handleLapStopwatch}
@@ -751,7 +800,7 @@ export function DashboardClient() {
                   selectedSubjectId={selectedSubjectId}
                   busy={stopwatchBusy}
                   errorMsg={stopwatchError}
-                  onSelectSubject={setSelectedSubjectId}
+                  onSelectSubject={handleSelectSubject}
                   onStart={() => handleStartStopwatch()}
                   onPause={handlePauseStopwatch}
                   onLap={handleLapStopwatch}
@@ -871,8 +920,9 @@ export function DashboardClient() {
         isBlock4Protected={Boolean(stopwatch?.isBlock4Protected)}
         busy={stopwatchBusy}
         subjects={subjects}
+        activeSession={stopwatch?.activeSession ?? null}
         selectedSubjectId={selectedSubjectId}
-        onSelectSubject={setSelectedSubjectId}
+        onSelectSubject={handleSelectSubject}
         onStart={() => void handleStartStopwatch()}
         onPause={() => void handlePauseStopwatch()}
         onLap={() => void handleLapStopwatch()}

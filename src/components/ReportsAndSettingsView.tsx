@@ -618,7 +618,7 @@ export function ReportsAndSettingsView({
                 className="px-3 py-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
               >
                 {copiedKey === 'report' ? (
-                  <Check className="h-3.5 w-3.5 text-emerald-400" />
+                  <Check className="h-3.5 w-3.5 text-[var(--tone-emerald-strong)]" />
                 ) : (
                   <Copy className="h-3.5 w-3.5" />
                 )}

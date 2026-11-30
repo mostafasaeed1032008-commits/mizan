@@ -637,4 +637,72 @@ describe('monitoring state machine & endpoint guards', () => {
     expect(state.isExcused).toBe(true);
     expect(state.awaitingExcuseReason).toBe(false);
   });
+
+  it('does not reset excusePromptSentAt on repeated excuse_prompt clicks within 10m and still escalates at 15m', async () => {
+    const tPing = new Date('2026-11-29T04:00:00Z');
+    const tPrompt = new Date('2026-11-29T04:02:00Z');
+    const { deps, spies, state } = createTestMonitoringDeps({
+      userChatId: '1001',
+      strictWindow: { blockCode: 'block_1', startMin: 335, endMin: 695 },
+      pingSentAt: tPing,
+      pingBlockCode: 'block_1',
+    });
+
+    // First excuse_prompt tap opens the 10-minute deadline
+    await handleTelegramUpdate(
+      {
+        update_id: 50,
+        callback_query: {
+          id: 'cb-exc-1',
+          from: { id: 1001 },
+          message: { message_id: 50, chat: { id: 1001 } },
+          data: 'excuse_prompt',
+        },
+      },
+      deps,
+      tPrompt
+    );
+    expect(spies.startExcusePrompt).toHaveBeenCalledTimes(1);
+    expect(state.awaitingExcuseReason).toBe(true);
+    expect(state.excusePromptSentAt).toEqual(tPrompt);
+
+    // Repeated excuse_prompt tap 8m later must NOT overwrite excusePromptSentAt
+    const tRepeat = new Date('2026-11-29T04:10:00Z');
+    await handleTelegramUpdate(
+      {
+        update_id: 51,
+        callback_query: {
+          id: 'cb-exc-2',
+          from: { id: 1001 },
+          message: { message_id: 50, chat: { id: 1001 } },
+          data: 'excuse_prompt',
+        },
+      },
+      deps,
+      tRepeat
+    );
+    expect(spies.startExcusePrompt).toHaveBeenCalledTimes(1);
+    expect(state.excusePromptSentAt).toEqual(tPrompt);
+    expect(spies.answerCallback).toHaveBeenLastCalledWith(
+      'cb-exc-2',
+      expect.stringContaining('2')
+    );
+    expect(spies.sendUser).toHaveBeenLastCalledWith(
+      expect.stringContaining('2 دقيقة')
+    );
+
+    // At tPrompt + 10m (04:12Z): still < 15m from ping (04:00Z), prompt expires -> ping_waiting
+    const tExpire = new Date('2026-11-29T04:12:00Z');
+    const waitRes = await evaluateMonitoringTick(tExpire, deps);
+    expect(spies.clearExpiredExcusePrompt).toHaveBeenCalledTimes(1);
+    expect(state.awaitingExcuseReason).toBe(false);
+    expect(waitRes.action).toBe('ping_waiting');
+
+    // At tPing + 15m (04:15Z): escalates normally instead of being blocked indefinitely
+    const tEscalate = new Date('2026-11-29T04:15:00Z');
+    const escRes = await evaluateMonitoringTick(tEscalate, deps);
+    expect(escRes.action).toBe('escalated');
+    expect(spies.insertNeglect).toHaveBeenCalledTimes(1);
+    expect(spies.sendFriend).toHaveBeenCalledTimes(1);
+  });
 });

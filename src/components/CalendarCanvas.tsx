@@ -366,7 +366,7 @@ export function CalendarCanvas({
   return (
     <section
       aria-label="التقويم التفاعلي"
-      className="rounded-2xl mizan-card overflow-hidden flex flex-col"
+      className="relative z-0 isolate rounded-2xl mizan-card overflow-hidden flex flex-col"
     >
       {/* Calendar Header Controls */}
       <div className="p-3.5 sm:p-4 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3">

@@ -140,14 +140,15 @@ export function resolveNightlyReportMinutes(
   reportFixedTime: string,
   sleepMin: number
 ): number {
+  const beforeSleepMinutes = Math.min(1435, Math.max(0, sleepMin - 15));
   if (reportMode === 'fixed') {
     try {
       return parseHHMM(reportFixedTime);
     } catch {
-      return Math.max(0, sleepMin - 15);
+      return beforeSleepMinutes;
     }
   }
-  return Math.max(0, sleepMin - 15);
+  return beforeSleepMinutes;
 }
 
 /**

@@ -25,6 +25,7 @@ import {
   startStopwatch,
   validateManualAdjustment,
 } from '../stopwatch-service';
+import { getSelectableStopwatchSubjects } from '../ui-types';
 
 type PrayerDayRow = typeof prayerDays.$inferSelect;
 type SubjectRow = typeof subjects.$inferSelect;
@@ -840,5 +841,85 @@ describe('stopwatch cloud session lifecycle', () => {
     const secondClose = await lockAndCloseAtReportTime('2026-11-29', tReport, { db, fetchImpl });
     expect(secondClose.autoPaused).toBe(false);
     expect(secondClose.snapshot.todayXpSeconds).toBe(4 * 3600);
+  });
+
+  it('rejects future-hour manual adjustments on today with ValidationError while allowing adjustments up to now', async () => {
+    const db = createInMemoryStopwatchDb();
+    const fetchImpl = createAladhanFetchMock();
+    // 08:30 Cairo on 2026-11-29 (Cairo is UTC+2 -> 06:30Z)
+    const now = new Date('2026-11-29T06:30:00Z');
+
+    // Future window later today (20:00..21:00 Cairo = 1200..1260) must be rejected
+    await expect(
+      addManualAdjustment(
+        {
+          dateKey: '2026-11-29',
+          subjectId: SUBJECT_CHEM_ID,
+          startMin: 1200,
+          endMin: 1260,
+          reason: 'جلسة مستقبلية غير مسموحة',
+        },
+        { db, fetchImpl, now }
+      )
+    ).rejects.toThrow(ValidationError);
+
+    // Even ending 1 minute after `now` (08:00..08:31 Cairo = 480..511) must be rejected
+    await expect(
+      addManualAdjustment(
+        {
+          dateKey: '2026-11-29',
+          startMin: 480,
+          endMin: 511,
+          reason: 'دقيقة في المستقبل',
+        },
+        { db, fetchImpl, now }
+      )
+    ).rejects.toThrow('Cannot log manual study time in the future');
+
+    expect(db.sessionRows()).toHaveLength(0);
+
+    // Window ending exactly at `now` (07:30..08:30 Cairo = 450..510) succeeds
+    const validSnap = await addManualAdjustment(
+      {
+        dateKey: '2026-11-29',
+        subjectId: SUBJECT_CHEM_ID,
+        startMin: 450,
+        endMin: 510,
+        reason: 'مذاكرة صباحية سابقة',
+      },
+      { db, fetchImpl, now }
+    );
+    expect(validSnap.todayXpSeconds).toBe(3600);
+    expect(db.sessionRows()).toHaveLength(1);
+  });
+
+  it('retains archived subject in selectable stopwatch subjects while its session is active', () => {
+    const allSubjects = [
+      { id: SUBJECT_CHEM_ID, key: 'chemistry', name: 'كيمياء', color: '#10b981', sortOrder: 1, isArchived: false },
+      { id: SUBJECT_PHYS_ID, key: 'physics', name: 'فيزياء', color: '#3b82f6', sortOrder: 2, isArchived: true },
+    ];
+
+    expect(getSelectableStopwatchSubjects(allSubjects, null).map((s) => s.id)).toEqual([
+      SUBJECT_CHEM_ID,
+    ]);
+
+    const retained = getSelectableStopwatchSubjects(allSubjects, {
+      id: 'sess-active',
+      date: '2026-11-29',
+      subjectId: SUBJECT_PHYS_ID,
+      subjectName: 'فيزياء',
+      subjectColor: '#3b82f6',
+      blockCode: 'block_1',
+      startedAt: '2026-11-29T06:00:00.000Z',
+      endedAt: null,
+      durationSeconds: 120,
+      source: 'stopwatch',
+      manualReason: null,
+      notes: null,
+      lastHeartbeatAt: '2026-11-29T06:00:00.000Z',
+      isActive: true,
+    });
+    expect(retained.map((s) => s.id)).toEqual([SUBJECT_CHEM_ID, SUBJECT_PHYS_ID]);
+    expect(retained.find((s) => s.id === SUBJECT_PHYS_ID)?.isArchived).toBe(true);
   });
 });

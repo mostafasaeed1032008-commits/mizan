@@ -6,6 +6,8 @@ import {
   formatMinLabel,
   formatSecondsToHHMM,
   formatSecondsToHHMMSS,
+  getSelectableStopwatchSubjects,
+  type StopwatchSessionItem,
   type SubjectItem,
 } from '@/lib/ui-types';
 
@@ -19,6 +21,7 @@ export interface FocusOverlayProps {
   isBlock4Protected: boolean;
   busy: boolean;
   subjects: SubjectItem[];
+  activeSession?: StopwatchSessionItem | null;
   selectedSubjectId: string;
   onSelectSubject: (subjectId: string) => void;
   onStart: () => void;
@@ -37,6 +40,7 @@ export function FocusOverlay({
   isBlock4Protected,
   busy,
   subjects,
+  activeSession = null,
   selectedSubjectId,
   onSelectSubject,
   onStart,
@@ -80,8 +84,11 @@ export function FocusOverlay({
 
   if (!open) return null;
 
-  const activeSubjects = subjects.filter((s) => !s.isArchived);
-  const currentSubject = activeSubjects.find((s) => s.id === selectedSubjectId) ?? null;
+  const selectableSubjects = getSelectableStopwatchSubjects(subjects, activeSession);
+  const effectiveSubjectId = activeSession ? activeSession.subjectId : selectedSubjectId || null;
+  const currentSubject =
+    (effectiveSubjectId ? selectableSubjects.find((s) => s.id === effectiveSubjectId) : null) ??
+    null;
   const targetSeconds = Math.max(60, dailyXpTargetMin * 60);
   const progressPct = Math.min(100, Math.round((liveXpSeconds / targetSeconds) * 100));
 
@@ -179,9 +186,9 @@ export function FocusOverlay({
             className="rounded-xl border border-slate-700 bg-slate-900 px-4 py-3 text-sm text-slate-100"
           >
             <option value="">بدون مادة محددة</option>
-            {activeSubjects.map((subj) => (
+            {selectableSubjects.map((subj) => (
               <option key={subj.id} value={subj.id}>
-                {subj.name}
+                {subj.isArchived ? `${subj.name} (مؤرشفة)` : subj.name}
               </option>
             ))}
           </select>

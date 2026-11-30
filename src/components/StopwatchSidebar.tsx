@@ -19,6 +19,7 @@ import { parseHHMM } from '@/lib/time';
 import {
   BLOCK_ARABIC_NAMES,
   formatSecondsToHHMMSS,
+  getSelectableStopwatchSubjects,
   type DailyHabitsAndTasksPayload,
   type StopwatchSnapshot,
   type SubjectItem,
@@ -99,8 +100,12 @@ export function StopwatchSidebar({
   const isLocked = Boolean(snapshot?.isLocked);
   const isBlock4Protected = Boolean(snapshot?.isBlock4Protected);
   const activeSubjects = subjects.filter((s) => !s.isArchived);
+  const selectableSubjects = getSelectableStopwatchSubjects(subjects, snapshot?.activeSession);
+  const effectiveSubjectId = snapshot?.activeSession
+    ? snapshot.activeSession.subjectId
+    : selectedSubjectId || null;
   const currentSubject =
-    activeSubjects.find((s) => s.id === (snapshot?.activeSession?.subjectId ?? selectedSubjectId)) ??
+    (effectiveSubjectId ? selectableSubjects.find((s) => s.id === effectiveSubjectId) : null) ??
     null;
 
   const pipWindowRef = useRef<Window | null>(null);
@@ -210,7 +215,10 @@ export function StopwatchSidebar({
   }
 
   function openManualModal() {
-    setManualSubjectId(selectedSubjectId);
+    const manualInitialSubjectId = activeSubjects.some((s) => s.id === selectedSubjectId)
+      ? selectedSubjectId
+      : '';
+    setManualSubjectId(manualInitialSubjectId);
     setManualReason('');
     setManualNotes('');
     setManualError(null);
@@ -405,9 +413,9 @@ export function StopwatchSidebar({
             className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2.5 text-sm disabled:opacity-50"
           >
             <option value="">بدون مادة محددة</option>
-            {activeSubjects.map((subject) => (
+            {selectableSubjects.map((subject) => (
               <option key={subject.id} value={subject.id}>
-                {subject.name}
+                {subject.isArchived ? `${subject.name} (مؤرشفة)` : subject.name}
               </option>
             ))}
           </select>

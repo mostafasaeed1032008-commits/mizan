@@ -11,7 +11,12 @@ import {
   studySessions,
   type Database,
 } from '@/db';
-import { assembleNightlyReportData, buildNightlyReportText, getNightlyReportPreview } from '../report-builder';
+import {
+  assembleNightlyReportData,
+  buildNightlyReportText,
+  getNightlyReportPreview,
+  resolveNightlyReportMinutes,
+} from '../report-builder';
 
 function createInMemoryReportDbWithHandles() {
   const settingsRow = {
@@ -299,5 +304,12 @@ describe('nightly friend report builder', () => {
     expect(preview.weeklyDays).toHaveLength(7);
     expect(preview.previewText).toContain('06:00');
     expect(preview.previewText).not.toMatch(/الفجر|الظهر|العصر|المغرب|العشاء|أذكار|قرآن|الوتر|قيام|المسجد|دعاء/);
+  });
+
+  it('clamps before_sleep nightly report trigger minutes to [0, 1435]', () => {
+    expect(resolveNightlyReportMinutes('before_sleep', '21:00', 1275)).toBe(1260);
+    expect(resolveNightlyReportMinutes('before_sleep', '21:00', 1480)).toBe(1435);
+    expect(resolveNightlyReportMinutes('before_sleep', '21:00', 10)).toBe(0);
+    expect(resolveNightlyReportMinutes('fixed', 'invalid', 1500)).toBe(1435);
   });
 });

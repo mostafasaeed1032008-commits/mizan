@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { and, eq, isNull, or } from 'drizzle-orm';
+import { and, eq, isNull, lte, or } from 'drizzle-orm';
 import {
   appSettings,
   calendarBlocks,
@@ -526,6 +526,24 @@ export async function handleTelegramUpdate(
         return;
       }
       case 'excuse_prompt': {
+        if (
+          ctx.awaitingExcuseReason &&
+          ctx.excusePromptSentAt &&
+          now.getTime() - ctx.excusePromptSentAt.getTime() < EXCUSE_PROMPT_TIMEOUT_MS
+        ) {
+          const remainingMs =
+            EXCUSE_PROMPT_TIMEOUT_MS - (now.getTime() - ctx.excusePromptSentAt.getTime());
+          const remainingMinutes = Math.max(1, Math.ceil(remainingMs / 60_000));
+          await deps.answerCallback(
+            query.id,
+            `المهلة ما زالت سارية (${remainingMinutes} دقيقة متبقية)`
+          );
+          await deps.sendUser(
+            `⏳ طلب العذر مفتوح بالفعل — تبقّى ${remainingMinutes} دقيقة من المهلة الحالية. اكتب سبب العذر / التعب في رسالة نصية الآن ليتم اعتماده:`
+          );
+          return;
+        }
+
         await deps.startExcusePrompt(now);
         await deps.answerCallback(query.id, 'اكتب سبب العذر خلال 10 دقائق');
         await deps.sendUser(
@@ -790,10 +808,11 @@ export function createProductionMonitoringDeps(
         strictWindows.find((w) => nowMinutes >= w.startMin && nowMinutes < w.endMin) ?? null;
 
       let lastActivityMs: number | null = null;
+      const nowMs = now.getTime();
       for (const s of daySessions) {
         if (s.endedAt) {
           const endMs = s.endedAt.getTime();
-          if (lastActivityMs === null || endMs > lastActivityMs) {
+          if (endMs <= nowMs && (lastActivityMs === null || endMs > lastActivityMs)) {
             lastActivityMs = endMs;
           }
         }
@@ -1049,13 +1068,23 @@ export function createProductionMonitoringDeps(
     },
 
     async startExcusePrompt(now) {
+      const expireBefore = new Date(now.getTime() - EXCUSE_PROMPT_TIMEOUT_MS);
       await db
         .update(monitoringState)
         .set({
           awaitingExcuseReason: true,
           excusePromptSentAt: now,
         })
-        .where(eq(monitoringState.date, getCairoDateKey(now)));
+        .where(
+          and(
+            eq(monitoringState.date, getCairoDateKey(now)),
+            or(
+              eq(monitoringState.awaitingExcuseReason, false),
+              isNull(monitoringState.excusePromptSentAt),
+              lte(monitoringState.excusePromptSentAt, expireBefore)
+            )
+          )
+        );
     },
 
     async confirmExcuseFromBot({ dateKey, reason, now }) {

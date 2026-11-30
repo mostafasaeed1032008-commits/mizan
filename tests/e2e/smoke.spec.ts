@@ -32,6 +32,7 @@ interface MockStateOptions {
   isLocked?: boolean;
   needsNapWarning?: boolean;
   isBlock4Protected?: boolean;
+  archivedActiveSubject?: boolean;
 }
 
 async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) {
@@ -43,6 +44,16 @@ async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) 
     { id: '22222222-2222-4222-8222-222222222222', key: 'physics', name: 'فيزياء', color: '#3b82f6', sortOrder: 2, isArchived: false },
     { id: '33333333-3333-4333-8333-333333333333', key: 'biology', name: 'أحياء', color: '#8b5cf6', sortOrder: 3, isArchived: false },
   ];
+  if (opts.archivedActiveSubject) {
+    subjects.push({
+      id: '44444444-4444-4444-8444-444444444444',
+      key: 'french',
+      name: 'فرنساوي قديم',
+      color: '#f59e0b',
+      sortOrder: 4,
+      isArchived: true,
+    });
+  }
 
   let settings = {
     id: 1,
@@ -146,10 +157,31 @@ async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) 
           isActive: false,
         },
       ]
-    : [];
+    : opts.archivedActiveSubject
+      ? [
+          {
+            id: 'cccccccc-cccc-4ccc-8ccc-dddddddddddd',
+            date: todayKey,
+            subjectId: subjects[3].id,
+            subjectName: subjects[3].name,
+            subjectColor: subjects[3].color,
+            blockCode: 'block_1',
+            startedAt: new Date(Date.now() - 120_000).toISOString(),
+            endedAt: null,
+            durationSeconds: 120,
+            source: 'stopwatch',
+            manualReason: null,
+            notes: null,
+            lastHeartbeatAt: new Date(Date.now() - 120_000).toISOString(),
+            isActive: true,
+          },
+        ]
+      : [];
 
   let sessionSeq = 1;
   let excuseRequestCount = 0;
+  let stopwatchGetCount = 0;
+  let heartbeatCount = 0;
   let nextHabitLogFailureStatus: number | null = null;
 
   const habits = [
@@ -398,6 +430,7 @@ async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) 
       }
 
       if (pathname === '/api/stopwatch') {
+        stopwatchGetCount++;
         return route.fulfill({ json: buildStopwatchSnapshot() });
       }
 
@@ -477,6 +510,7 @@ async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) 
       }
 
       if (pathname === '/api/stopwatch/heartbeat') {
+        heartbeatCount++;
         return route.fulfill({ json: buildStopwatchSnapshot() });
       }
 
@@ -647,6 +681,8 @@ async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) 
 
   return {
     getExcuseRequestCount: () => excuseRequestCount,
+    getStopwatchGetCount: () => stopwatchGetCount,
+    getHeartbeatCount: () => heartbeatCount,
     setNextHabitLogFailure: (status: number | null) => {
       nextHabitLogFailureStatus = status;
     },
@@ -909,7 +945,38 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
 
     // Mobile viewport (< 768px): compact sticky stopwatch bar + 4 bottom tabs
     await page.setViewportSize({ width: 390, height: 844 });
-    await expect(page.getByTestId('mobile-stopwatch-bar')).toBeVisible();
+    const mobileBar = page.getByTestId('mobile-stopwatch-bar');
+    await expect(mobileBar).toBeVisible();
+
+    // Scroll down on mobile and assert sticky mobile stopwatch bar stays visible & unobstructed over CalendarCanvas
+    await page.evaluate(() => {
+      window.scrollTo(0, document.documentElement.scrollHeight);
+    });
+    await expect(mobileBar).toBeVisible();
+    const mobileBarCheck = await mobileBar.evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const hit = document.elementFromPoint(cx, cy);
+      const calendarSection = document.querySelector('section[aria-label="التقويم التفاعلي"]');
+      const calRect = calendarSection ? calendarSection.getBoundingClientRect() : null;
+      const calStyle = calendarSection ? getComputedStyle(calendarSection) : null;
+      return {
+        scrollY: window.scrollY,
+        hitInsideMobileBar: Boolean(hit && (el === hit || el.contains(hit))),
+        rectTop: rect.top,
+        rectBottom: rect.bottom,
+        calendarSectionTop: calRect ? calRect.top : Infinity,
+        calendarIsolation: calStyle?.isolation ?? '',
+        calendarZIndex: calStyle?.zIndex ?? '',
+      };
+    });
+    expect(mobileBarCheck.scrollY).toBeGreaterThan(0);
+    expect(mobileBarCheck.calendarSectionTop).toBeLessThanOrEqual(mobileBarCheck.rectBottom);
+    expect(mobileBarCheck.calendarIsolation).toBe('isolate');
+    expect(mobileBarCheck.calendarZIndex).toBe('0');
+    expect(mobileBarCheck.hitInsideMobileBar).toBe(true);
+
     const mobileNav = page.getByRole('navigation', { name: 'التنقل السفلي للهاتف' });
     await expect(mobileNav).toContainText('📅 الكالندر');
     await expect(mobileNav).toContainText('⏱️ التركيز');
@@ -918,5 +985,110 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
 
     await mobileNav.getByRole('button', { name: /التركيز/ }).click();
     await expect(page.getByTestId('mobile-stopwatch-card')).toBeVisible();
+  });
+
+  test('preserves pending lap subject selection, retains archived running subject, and gates hidden-tab heartbeat', async ({
+    page,
+  }) => {
+    const mockHandle = await installStatefulApiMocks(page, { archivedActiveSubject: true });
+    await page.addInitScript(() => {
+      const origSetInterval = window.setInterval.bind(window);
+      const origClearInterval = window.clearInterval.bind(window);
+      const intervalMap = new Map<number, () => void>();
+      const w = window as unknown as {
+        __mizanRunIntervals?: () => void;
+        __mizanVisibilityState?: DocumentVisibilityState;
+      };
+      w.__mizanVisibilityState = 'visible';
+      w.__mizanRunIntervals = () => {
+        for (const fn of intervalMap.values()) {
+          fn();
+        }
+      };
+
+      Object.defineProperty(document, 'visibilityState', {
+        configurable: true,
+        get: () => w.__mizanVisibilityState ?? 'visible',
+      });
+
+      window.setInterval = ((fn: TimerHandler, ms?: number, ...args: unknown[]) => {
+        const id = origSetInterval(fn, ms, ...args);
+        if (typeof fn === 'function' && ms === 30_000) {
+          intervalMap.set(id, () => fn(...args));
+        }
+        return id;
+      }) as typeof window.setInterval;
+
+      window.clearInterval = ((id?: number) => {
+        if (typeof id === 'number') {
+          intervalMap.delete(id);
+        }
+        return origClearInterval(id);
+      }) as typeof window.clearInterval;
+    });
+
+    await loginWithPasscode(page, '1234');
+    await expect(page).toHaveURL(/\/$/);
+
+    // Archived running subject stays visible in select with (مؤرشفة)
+    const subjectSelect = page.locator('#stopwatch-subject-select-sidebar');
+    await expect(subjectSelect).toHaveValue('44444444-4444-4444-8444-444444444444');
+    await expect(subjectSelect.locator('option:checked')).toContainText('فرنساوي قديم (مؤرشفة)');
+
+    // Choose a pending subject for the next Lap
+    await subjectSelect.selectOption('22222222-2222-4222-8222-222222222222');
+    await expect(subjectSelect).toHaveValue('22222222-2222-4222-8222-222222222222');
+
+    // Visible 30s sync sends heartbeat AND preserves pending Lap selection
+    const hbBeforeVisibleSync = mockHandle.getHeartbeatCount();
+    const visibleHeartbeatDone = page.waitForResponse(
+      (res) => res.url().includes('/api/stopwatch/heartbeat') && res.status() === 200
+    );
+    await page.evaluate(() => {
+      (window as unknown as { __mizanRunIntervals?: () => void }).__mizanRunIntervals?.();
+    });
+    await visibleHeartbeatDone;
+    expect(mockHandle.getHeartbeatCount()).toBe(hbBeforeVisibleSync + 1);
+    await expect(subjectSelect).toHaveValue('22222222-2222-4222-8222-222222222222');
+
+    // Hidden 30s sync fetches GET /api/stopwatch WITHOUT bumping heartbeat, and preserves selection
+    const getBeforeHidden = mockHandle.getStopwatchGetCount();
+    const hbBeforeHidden = mockHandle.getHeartbeatCount();
+    const hiddenGetDone = page.waitForResponse(
+      (res) => new URL(res.url()).pathname === '/api/stopwatch' && res.status() === 200
+    );
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        __mizanRunIntervals?: () => void;
+        __mizanVisibilityState?: DocumentVisibilityState;
+      };
+      w.__mizanVisibilityState = 'hidden';
+      w.__mizanRunIntervals?.();
+    });
+    await hiddenGetDone;
+    expect(mockHandle.getStopwatchGetCount()).toBeGreaterThan(getBeforeHidden);
+    expect(mockHandle.getHeartbeatCount()).toBe(hbBeforeHidden);
+    await expect(subjectSelect).toHaveValue('22222222-2222-4222-8222-222222222222');
+
+    // Returning to visible triggers heartbeat and STILL preserves pending Lap selection
+    const resumeHeartbeatDone = page.waitForResponse(
+      (res) => res.url().includes('/api/stopwatch/heartbeat') && res.status() === 200
+    );
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        __mizanVisibilityState?: DocumentVisibilityState;
+      };
+      w.__mizanVisibilityState = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await resumeHeartbeatDone;
+    expect(mockHandle.getHeartbeatCount()).toBe(hbBeforeHidden + 1);
+    await expect(subjectSelect).toHaveValue('22222222-2222-4222-8222-222222222222');
+
+    // Reset simulated visibility to hidden before Playwright tears down route mocks
+    await page.evaluate(() => {
+      (window as unknown as { __mizanVisibilityState?: DocumentVisibilityState }).__mizanVisibilityState =
+        'hidden';
+    });
   });
 });

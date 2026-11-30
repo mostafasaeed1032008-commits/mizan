@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from 'react';
 import { Flag, Lock, Minimize2, Pause, Play, ShieldAlert } from 'lucide-react';
+import type { BlockSyncSummary } from '@/lib/calendar-sync';
 import {
   formatMinLabel,
   formatSecondsToHHMM,
@@ -22,6 +23,7 @@ export interface FocusOverlayProps {
   busy: boolean;
   subjects: SubjectItem[];
   activeSession?: StopwatchSessionItem | null;
+  activeSyncedBlock?: BlockSyncSummary | null;
   selectedSubjectId: string;
   onSelectSubject: (subjectId: string) => void;
   onStart: () => void;
@@ -41,6 +43,7 @@ export function FocusOverlay({
   busy,
   subjects,
   activeSession = null,
+  activeSyncedBlock = null,
   selectedSubjectId,
   onSelectSubject,
   onStart,
@@ -174,6 +177,17 @@ export function FocusOverlay({
               style={{ width: `${progressPct}%` }}
             />
           </div>
+          {activeSyncedBlock && (
+            <div className="pt-2 flex items-center justify-between text-xs text-emerald-300 tabular-nums">
+              <span className="truncate">
+                البلوك المتزامن: {activeSyncedBlock.block.title}
+              </span>
+              <span>
+                {formatSecondsToHHMMSS(activeSyncedBlock.studiedSeconds)} /{' '}
+                {formatSecondsToHHMM(activeSyncedBlock.plannedSeconds)} ({activeSyncedBlock.progressPct}%)
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Subject Selector & Giant Controls */}

@@ -8,11 +8,14 @@ import {
   BarChart3,
   Clock,
   LogOut,
+  MessageCircle,
   Moon,
   ShieldAlert,
   Sun,
   X,
 } from 'lucide-react';
+import { getCairoSecondsOfDay } from '@/lib/time';
+import { buildWhatsAppShareUrl } from '@/lib/whatsapp';
 import {
   formatArabicGregorianDate,
   formatArabicHijriDate,
@@ -34,29 +37,11 @@ export interface TopStatusBarProps {
   isLocked: boolean;
   theme: 'dark' | 'light';
   activeTab: ActiveTab;
+  reportPreviewText?: string | null;
   onChangeTab: (tab: ActiveTab) => void;
   onToggleTheme: () => void;
   onLogout: () => void;
   onSubmitExcuse: (payload: { isExcused: boolean; reason?: string }) => Promise<void>;
-}
-
-const CAIRO_CLOCK_FMT = new Intl.DateTimeFormat('en-GB', {
-  timeZone: 'Africa/Cairo',
-  hour: '2-digit',
-  minute: '2-digit',
-  second: '2-digit',
-  hourCycle: 'h23',
-});
-
-function getCairoSecondOfDay(nowMs: number): number {
-  const parts = CAIRO_CLOCK_FMT.formatToParts(new Date(nowMs));
-  const map: Record<string, string> = {};
-  for (const part of parts) {
-    if (part.type !== 'literal') {
-      map[part.type] = part.value;
-    }
-  }
-  return Number(map.hour ?? 0) * 3600 + Number(map.minute ?? 0) * 60 + Number(map.second ?? 0);
 }
 
 export function TopStatusBar({
@@ -69,6 +54,7 @@ export function TopStatusBar({
   isLocked,
   theme,
   activeTab,
+  reportPreviewText = null,
   onChangeTab,
   onToggleTheme,
   onLogout,
@@ -82,7 +68,7 @@ export function TopStatusBar({
   const gregorianLabel = formatArabicGregorianDate(todayDateKey);
   const hijriLabel = formatArabicHijriDate(todayDateKey);
 
-  const nowSecOfDay = getCairoSecondOfDay(nowMs);
+  const nowSecOfDay = getCairoSecondsOfDay(new Date(nowMs));
   const prayers = prayerDay
     ? [
         { key: 'fajr', label: 'الفجر', min: prayerDay.prayers.fajr },
@@ -227,7 +213,21 @@ export function TopStatusBar({
             </nav>
 
             {/* Utility Actions */}
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              {reportPreviewText && (
+                <a
+                  href={buildWhatsAppShareUrl(reportPreviewText)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="topbar-whatsapp-report-btn"
+                  title="إرسال التقرير اليومي على واتساب لصحابك بضغطة واحدة"
+                  className="px-3 py-1.5 rounded-xl text-xs sm:text-sm font-bold border tone-emerald hover:brightness-105 transition flex items-center gap-1.5"
+                >
+                  <MessageCircle className="h-4 w-4" />
+                  <span>واتساب التقرير</span>
+                </a>
+              )}
+
               <button
                 type="button"
                 onClick={openExcuseModal}

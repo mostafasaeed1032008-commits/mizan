@@ -57,6 +57,7 @@ export default defineConfig({
     reuseExistingServer: false,
     timeout: 60_000,
     env: {
+      APP_PASSCODE_HASH: '',
       APP_PASSCODE: '1234',
       AUTH_SECRET: 'playwright-test-secret-32-chars-minimum!',
       NODE_ENV: 'production',

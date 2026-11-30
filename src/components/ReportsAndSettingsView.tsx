@@ -10,12 +10,15 @@ import {
   Copy,
   KeyRound,
   Lock,
+  MessageCircle,
   Palette,
   Plus,
   Send,
   Settings2,
   ShieldCheck,
+  Trash2,
 } from 'lucide-react';
+import { buildWhatsAppShareUrl, normalizeWhatsAppPhone } from '@/lib/whatsapp';
 import {
   BLOCK_ARABIC_NAMES,
   formatSecondsToHHMM,
@@ -27,6 +30,7 @@ import {
   type PrayerOffsetsMap,
   type PushStatusPayload,
   type SubjectItem,
+  type WhatsAppFriendContact,
 } from '@/lib/ui-types';
 
 export interface ReportsAndSettingsViewProps {
@@ -423,6 +427,72 @@ export function ReportsAndSettingsView({
   const [subjectBusy, setSubjectBusy] = useState(false);
   const [subjectErr, setSubjectErr] = useState<string | null>(null);
 
+  // WhatsApp friends quick-send state
+  const [waName, setWaName] = useState('');
+  const [waPhone, setWaPhone] = useState('');
+  const [waBusy, setWaBusy] = useState(false);
+  const [waErr, setWaErr] = useState<string | null>(null);
+
+  const whatsappFriends = settings?.whatsappFriendsJson ?? [];
+
+  async function handleAddWhatsAppFriend(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setWaErr(null);
+
+    const trimmedName = waName.trim();
+    if (!trimmedName) {
+      setWaErr('اكتب اسم الصديق أولاً');
+      return;
+    }
+
+    let normalizedPhone: string;
+    try {
+      normalizedPhone = normalizeWhatsAppPhone(waPhone);
+    } catch (error) {
+      setWaErr(error instanceof Error ? error.message : 'رقم الواتساب غير صالح');
+      return;
+    }
+
+    if (whatsappFriends.some((f) => f.phone === normalizedPhone)) {
+      setWaErr('هذا الرقم مضاف بالفعل');
+      return;
+    }
+
+    const nextContact: WhatsAppFriendContact = {
+      id:
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `wa-${Date.now()}`,
+      name: trimmedName,
+      phone: normalizedPhone,
+    };
+
+    setWaBusy(true);
+    try {
+      await onSaveSettings({ whatsappFriendsJson: [...whatsappFriends, nextContact] });
+      setWaName('');
+      setWaPhone('');
+    } catch (error) {
+      setWaErr(error instanceof Error ? error.message : 'تعذر حفظ رقم الصديق');
+    } finally {
+      setWaBusy(false);
+    }
+  }
+
+  async function handleRemoveWhatsAppFriend(id: string) {
+    setWaErr(null);
+    setWaBusy(true);
+    try {
+      await onSaveSettings({
+        whatsappFriendsJson: whatsappFriends.filter((f) => f.id !== id),
+      });
+    } catch (error) {
+      setWaErr(error instanceof Error ? error.message : 'تعذر حذف جهة الاتصال');
+    } finally {
+      setWaBusy(false);
+    }
+  }
+
   async function copyText(key: string, text: string) {
     try {
       await navigator.clipboard.writeText(text);
@@ -608,22 +678,58 @@ export function ReportsAndSettingsView({
           </pre>
 
           {reportPreview && (
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs text-[var(--text-muted)] tabular-nums">
-                {reportPreview.isLocked ? 'حالة اليوم: مقفول' : 'حالة اليوم: مفتوح حتى موعد التقرير'}
-              </span>
-              <button
-                type="button"
-                onClick={() => void copyText('report', reportPreview.previewText)}
-                className="px-3 py-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-              >
-                {copiedKey === 'report' ? (
-                  <Check className="h-3.5 w-3.5 text-[var(--tone-emerald-strong)]" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" />
-                )}
-                <span>{copiedKey === 'report' ? 'تم النسخ' : 'نسخ نص التقرير'}</span>
-              </button>
+            <div className="space-y-2.5 pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs text-[var(--text-muted)] tabular-nums">
+                  {reportPreview.isLocked ? 'حالة اليوم: مقفول' : 'حالة اليوم: مفتوح حتى موعد التقرير'}
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void copyText('report', reportPreview.previewText)}
+                    className="px-3 py-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {copiedKey === 'report' ? (
+                      <Check className="h-3.5 w-3.5 text-[var(--tone-emerald-strong)]" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    <span>{copiedKey === 'report' ? 'تم النسخ' : 'نسخ نص التقرير'}</span>
+                  </button>
+
+                  <a
+                    href={buildWhatsAppShareUrl(reportPreview.previewText)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid="whatsapp-share-picker-btn"
+                    className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 transition shadow-xs"
+                  >
+                    <MessageCircle className="h-3.5 w-3.5" />
+                    <span>إرسال واتساب (اختر صحابك)</span>
+                  </a>
+                </div>
+              </div>
+
+              {whatsappFriends.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[var(--border-subtle)]/70">
+                  <span className="text-[11px] font-semibold text-[var(--text-muted)]">
+                    إرسال مباشر بضغطة:
+                  </span>
+                  {whatsappFriends.map((friend) => (
+                    <a
+                      key={friend.id}
+                      href={buildWhatsAppShareUrl(reportPreview.previewText, friend.phone)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-testid={`whatsapp-friend-send-${friend.id}`}
+                      className="px-2.5 py-1 rounded-lg border tone-emerald hover:brightness-105 text-xs font-bold flex items-center gap-1 transition"
+                    >
+                      <MessageCircle className="h-3 w-3" />
+                      <span>واتساب: {friend.name}</span>
+                    </a>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </section>
@@ -791,6 +897,73 @@ export function ReportsAndSettingsView({
                 )}
               </div>
               {pairErr && <p className="text-xs text-[var(--tone-red-text)]">{pairErr}</p>}
+            </div>
+
+            {/* Saved WhatsApp Friends (Optional 1-Click Direct Send) */}
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-sm flex items-center gap-1.5">
+                  <MessageCircle className="h-4 w-4 text-[var(--tone-emerald-strong)]" />
+                  <span>أصدقاء واتساب السريعون (اختياري)</span>
+                </span>
+                <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                  {whatsappFriends.length} أصدقاء
+                </span>
+              </div>
+
+              {whatsappFriends.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {whatsappFriends.map((friend) => (
+                    <div
+                      key={friend.id}
+                      className="inline-flex items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs"
+                    >
+                      <span className="font-bold">{friend.name}</span>
+                      <span className="text-[11px] text-[var(--text-muted)] tabular-nums" dir="ltr">
+                        +{friend.phone}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={waBusy}
+                        onClick={() => void handleRemoveWhatsAppFriend(friend.id)}
+                        aria-label={`حذف ${friend.name}`}
+                        className="text-[var(--tone-red-strong)] hover:opacity-80 cursor-pointer disabled:opacity-45"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <form onSubmit={handleAddWhatsAppFriend} className="flex flex-wrap items-center gap-2">
+                <input
+                  id="wa-friend-name"
+                  type="text"
+                  value={waName}
+                  onChange={(e) => setWaName(e.target.value)}
+                  placeholder="اسم الصديق (مثل أحمد)"
+                  className="flex-1 min-w-[120px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs"
+                />
+                <input
+                  id="wa-friend-phone"
+                  type="text"
+                  dir="ltr"
+                  value={waPhone}
+                  onChange={(e) => setWaPhone(e.target.value)}
+                  placeholder="01012345678"
+                  className="flex-1 min-w-[130px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs tabular-nums"
+                />
+                <button
+                  type="submit"
+                  disabled={waBusy}
+                  data-testid="whatsapp-add-friend-btn"
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                >
+                  {waBusy ? 'جارٍ الحفظ...' : 'إضافة رقم واتساب'}
+                </button>
+              </form>
+              {waErr && <p className="text-xs text-[var(--tone-red-text)]">{waErr}</p>}
             </div>
           </div>
         </section>

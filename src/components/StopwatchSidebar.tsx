@@ -16,8 +16,10 @@ import {
   X,
 } from 'lucide-react';
 import { parseHHMM } from '@/lib/time';
+import type { BlockSyncSummary, FiveBlockSyncSummary } from '@/lib/calendar-sync';
 import {
   BLOCK_ARABIC_NAMES,
+  formatSecondsToHHMM,
   formatSecondsToHHMMSS,
   getSelectableStopwatchSubjects,
   type DailyHabitsAndTasksPayload,
@@ -44,6 +46,8 @@ export interface StopwatchSidebarProps {
   liveXpSeconds: number;
   liveLapSeconds: number;
   selectedSubjectId: string;
+  activeSyncedBlock?: BlockSyncSummary | null;
+  currentFiveBlock?: FiveBlockSyncSummary | null;
   busy: boolean;
   errorMsg: string | null;
   onSelectSubject: (subjectId: string) => void;
@@ -71,6 +75,8 @@ export function StopwatchSidebar({
   liveXpSeconds,
   liveLapSeconds,
   selectedSubjectId,
+  activeSyncedBlock = null,
+  currentFiveBlock = null,
   busy,
   errorMsg,
   onSelectSubject,
@@ -396,6 +402,59 @@ export function StopwatchSidebar({
             </span>
           </div>
         </div>
+
+        {/* Synchronized Calendar Block Progress Card */}
+        {(activeSyncedBlock || currentFiveBlock) && (
+          <div
+            data-testid="stopwatch-block-sync-card"
+            className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/80 px-3 py-2.5 space-y-1.5 text-xs"
+          >
+            {activeSyncedBlock && (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold truncate text-[var(--text-primary)]">
+                    {activeSyncedBlock.isLiveSynced ? '● متزامن: ' : 'البلوك المخطط: '}
+                    {activeSyncedBlock.block.title}
+                  </span>
+                  <span className="shrink-0 font-extrabold tabular-nums text-[var(--tone-emerald-strong)]">
+                    {activeSyncedBlock.progressPct}%
+                  </span>
+                </div>
+                <div className="h-1.5 w-full rounded-full bg-black/15 dark:bg-white/10 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-emerald-500 transition-all duration-500"
+                    style={{ width: `${activeSyncedBlock.progressPct}%` }}
+                  />
+                </div>
+                <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)] tabular-nums">
+                  <span>
+                    {formatSecondsToHHMMSS(activeSyncedBlock.studiedSeconds)} /{' '}
+                    {formatSecondsToHHMM(activeSyncedBlock.plannedSeconds)}
+                  </span>
+                  <span>
+                    {activeSyncedBlock.isCompleted
+                      ? `✨ تجاوز +${formatSecondsToHHMMSS(activeSyncedBlock.overtimeSeconds)}`
+                      : `متبقي ${formatSecondsToHHMMSS(activeSyncedBlock.remainingSeconds)}`}
+                  </span>
+                </div>
+              </>
+            )}
+
+            {currentFiveBlock && (
+              <div
+                className={`flex items-center justify-between text-[11px] text-[var(--text-muted)] tabular-nums ${
+                  activeSyncedBlock ? 'pt-1 border-t border-[var(--border-subtle)]/60' : ''
+                }`}
+              >
+                <span className="truncate">{BLOCK_ARABIC_NAMES[currentFiveBlock.block.code]}</span>
+                <span>
+                  تم {formatSecondsToHHMM(currentFiveBlock.studiedSeconds)} • متبقي بالبلوك{' '}
+                  {formatSecondsToHHMM(currentFiveBlock.remainingWindowSeconds)}
+                </span>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Subject Selector */}
         <div className="space-y-1.5">

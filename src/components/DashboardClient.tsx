@@ -3,7 +3,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { BarChart3, CalendarDays, CheckSquare, Timer } from 'lucide-react';
-import { addDaysToDateKey, getCairoDateKey } from '@/lib/time';
+import {
+  computeBlockSyncSummaries,
+  computeFiveBlockSummaries,
+  findPreferredActiveBlockSummary,
+  mergeLiveStopwatchIntoDaySessions,
+} from '@/lib/calendar-sync';
+import { addDaysToDateKey, getCairoDateKey, getCairoSecondsOfDay } from '@/lib/time';
 import {
   ApiClientError,
   apiJson,
@@ -399,12 +405,26 @@ export function DashboardClient() {
     }
   }
 
-  async function handleStartStopwatch(overrideSubjectId?: string | null) {
-    const subj = overrideSubjectId !== undefined ? overrideSubjectId : selectedSubjectId || null;
-    if (overrideSubjectId !== undefined) {
-      updateSelectedSubjectId(overrideSubjectId ?? '', true);
+  async function handleStartStopwatch(override?: {
+    subjectId?: string | null;
+    calendarBlockId?: string | null;
+  }) {
+    const subj = override?.subjectId !== undefined ? override.subjectId : selectedSubjectId || null;
+    if (override?.subjectId !== undefined) {
+      updateSelectedSubjectId(override.subjectId ?? '', true);
     }
-    await runStopwatchAction('/api/stopwatch/start', { subjectId: subj });
+
+    const payload: Record<string, unknown> = { subjectId: subj };
+    if (override?.calendarBlockId !== undefined) {
+      payload.calendarBlockId = override.calendarBlockId;
+    }
+
+    if (stopwatch?.activeSession && override?.calendarBlockId !== undefined) {
+      await runStopwatchAction('/api/stopwatch/lap', payload);
+      return;
+    }
+
+    await runStopwatchAction('/api/stopwatch/start', payload);
   }
 
   async function handlePauseStopwatch() {
@@ -649,6 +669,37 @@ export function DashboardClient() {
 
   const isLocked = Boolean(stopwatch?.isLocked || reportPreview?.isLocked);
 
+  const todayCalDay = calendarData?.days.find((d) => d.date === todayDateKey) ?? null;
+  const nowMinExact = getCairoSecondsOfDay(new Date(nowMs)) / 60;
+  const liveTodaySessions = todayCalDay
+    ? mergeLiveStopwatchIntoDaySessions(
+        todayDateKey,
+        todayCalDay.sessions,
+        stopwatch?.activeSession ?? null,
+        nowMs
+      )
+    : [];
+  const todayBlockSummaries = todayCalDay
+    ? computeBlockSyncSummaries(todayCalDay.blocks, liveTodaySessions)
+    : new Map();
+  const activeSyncedBlock = todayCalDay
+    ? findPreferredActiveBlockSummary(
+        todayCalDay.blocks,
+        todayBlockSummaries,
+        stopwatch?.activeSession ?? null,
+        selectedSubjectId,
+        nowMinExact
+      )
+    : null;
+  const currentFiveBlock = todayCalDay
+    ? computeFiveBlockSummaries(
+        todayCalDay.prayerDay.blocks,
+        liveTodaySessions,
+        nowMinExact,
+        true
+      ).find((f) => f.isCurrent) ?? null
+    : null;
+
   return (
     <div className="min-h-screen flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <TopStatusBar
@@ -661,6 +712,7 @@ export function DashboardClient() {
         isLocked={isLocked}
         theme={activeTheme}
         activeTab={activeTab}
+        reportPreviewText={reportPreview?.previewText ?? null}
         onChangeTab={setActiveTab}
         onToggleTheme={() => void handleToggleTheme()}
         onLogout={() => void handleLogout()}
@@ -733,6 +785,8 @@ export function DashboardClient() {
                 calendarData={calendarData}
                 loading={calendarLoading}
                 isStopwatchLocked={isLocked}
+                nowMs={nowMs}
+                activeSession={stopwatch?.activeSession ?? null}
                 onChangeMode={setCalendarMode}
                 onNavigateDate={(delta) =>
                   setSelectedDateKey((prev) => addDaysToDateKey(prev, delta))
@@ -755,7 +809,13 @@ export function DashboardClient() {
                     defaultEndMin: block.endMin,
                   })
                 }
-                onQuickStartSubject={(subjId) => void handleStartStopwatch(subjId)}
+                onQuickStartBlock={(block) =>
+                  void handleStartStopwatch({
+                    subjectId: block.subjectId,
+                    calendarBlockId: block.id,
+                  })
+                }
+                onPauseStopwatch={() => void handlePauseStopwatch()}
               />
 
               <div className="hidden md:block md:sticky md:top-28">
@@ -767,6 +827,8 @@ export function DashboardClient() {
                   liveXpSeconds={liveXpSeconds}
                   liveLapSeconds={liveLapSeconds}
                   selectedSubjectId={selectedSubjectId}
+                  activeSyncedBlock={activeSyncedBlock}
+                  currentFiveBlock={currentFiveBlock}
                   busy={stopwatchBusy}
                   errorMsg={stopwatchError}
                   onSelectSubject={handleSelectSubject}
@@ -798,6 +860,8 @@ export function DashboardClient() {
                   liveXpSeconds={liveXpSeconds}
                   liveLapSeconds={liveLapSeconds}
                   selectedSubjectId={selectedSubjectId}
+                  activeSyncedBlock={activeSyncedBlock}
+                  currentFiveBlock={currentFiveBlock}
                   busy={stopwatchBusy}
                   errorMsg={stopwatchError}
                   onSelectSubject={handleSelectSubject}
@@ -921,6 +985,7 @@ export function DashboardClient() {
         busy={stopwatchBusy}
         subjects={subjects}
         activeSession={stopwatch?.activeSession ?? null}
+        activeSyncedBlock={activeSyncedBlock}
         selectedSubjectId={selectedSubjectId}
         onSelectSubject={handleSelectSubject}
         onStart={() => void handleStartStopwatch()}

@@ -74,6 +74,7 @@ async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) 
     friendTelegramChatId: null as string | null,
     pairTokenUser: 'usr-token-123',
     pairTokenFriend: 'frd-token-456',
+    whatsappFriendsJson: [] as Array<{ id: string; name: string; phone: string }>,
   };
 
   let isExcused = false;
@@ -125,6 +126,7 @@ async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) 
     id: string;
     date: string;
     subjectId: string | null;
+    calendarBlockId: string | null;
     subjectName: string | null;
     subjectColor: string | null;
     blockCode: 'block_1' | 'block_2' | 'block_3' | 'block_4' | 'block_5';
@@ -144,6 +146,7 @@ async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) 
           id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
           date: todayKey,
           subjectId: subjects[0].id,
+          calendarBlockId: null,
           subjectName: subjects[0].name,
           subjectColor: subjects[0].color,
           blockCode: 'block_1',
@@ -163,6 +166,7 @@ async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) 
             id: 'cccccccc-cccc-4ccc-8ccc-dddddddddddd',
             date: todayKey,
             subjectId: subjects[3].id,
+            calendarBlockId: null,
             subjectName: subjects[3].name,
             subjectColor: subjects[3].color,
             blockCode: 'block_1',
@@ -379,6 +383,7 @@ async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) 
                     id: s.id,
                     date: s.date,
                     subjectId: s.subjectId,
+                    calendarBlockId: s.calendarBlockId,
                     blockCode: s.blockCode,
                     startedAt: s.startedAt,
                     endedAt: s.endedAt,
@@ -438,7 +443,10 @@ async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) 
         if (isLocked) {
           return route.fulfill({ status: 403, json: { error: 'Day is locked' } });
         }
-        const body = (req.postDataJSON() ?? {}) as { subjectId?: string | null };
+        const body = (req.postDataJSON() ?? {}) as {
+          subjectId?: string | null;
+          calendarBlockId?: string | null;
+        };
         const existingOpen = sessions.find((s) => s.isActive);
         if (!existingOpen) {
           const subj = subjects.find((s) => s.id === body.subjectId) ?? null;
@@ -447,6 +455,7 @@ async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) 
             id: `eeeeeeee-eeee-4eee-8eee-${String(sessionSeq++).padStart(12, '0')}`,
             date: todayKey,
             subjectId: subj?.id ?? null,
+            calendarBlockId: body.calendarBlockId ?? null,
             subjectName: subj?.name ?? null,
             subjectColor: subj?.color ?? null,
             blockCode: 'block_1',
@@ -467,7 +476,10 @@ async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) 
         if (isLocked) {
           return route.fulfill({ status: 403, json: { error: 'Day is locked' } });
         }
-        const body = (req.postDataJSON() ?? {}) as { subjectId?: string | null };
+        const body = (req.postDataJSON() ?? {}) as {
+          subjectId?: string | null;
+          calendarBlockId?: string | null;
+        };
         const open = sessions.find((s) => s.isActive);
         if (open) {
           const nowIso = new Date().toISOString();
@@ -479,6 +491,8 @@ async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) 
             id: `eeeeeeee-eeee-4eee-8eee-${String(sessionSeq++).padStart(12, '0')}`,
             date: todayKey,
             subjectId: subj?.id ?? null,
+            calendarBlockId:
+              body.calendarBlockId !== undefined ? body.calendarBlockId : open.calendarBlockId,
             subjectName: subj?.name ?? null,
             subjectColor: subj?.color ?? null,
             blockCode: 'block_1',
@@ -534,6 +548,7 @@ async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) 
           id: `eeeeeeee-eeee-4eee-8eee-${String(sessionSeq++).padStart(12, '0')}`,
           date: todayKey,
           subjectId: subj?.id ?? null,
+          calendarBlockId: null,
           subjectName: subj?.name ?? null,
           subjectColor: subj?.color ?? null,
           blockCode: 'block_1',
@@ -728,6 +743,7 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
 
     await expect(page.getByTestId('dynamic-block-block_1')).toBeVisible();
     await expect(page.getByTestId('dynamic-block-block_4')).toContainText('محمي للراحة والأسرة');
+    await expect(page.getByTestId('calendar-now-line')).toBeVisible();
 
     // Switch Day -> Week -> Day
     await page.getByRole('button', { name: 'أسبوع', exact: true }).click();
@@ -735,11 +751,13 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     await page.getByRole('button', { name: 'يوم', exact: true }).click();
     await expect(page.locator('[data-testid^="calendar-day-lane-"]')).toHaveCount(1);
 
-    // 4. Live Stopwatch Start -> Lap -> Pause + Focus Overlay
+    // 4. Live Stopwatch synced directly with planned block -> Lap -> Pause + Focus Overlay
     const timerDisplay = page.getByTestId('stopwatch-display');
     await expect(timerDisplay).toHaveText('00:00:00');
-    await page.getByTestId('stopwatch-start-btn').click();
+    await page.getByTestId('calendar-block-play-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa').click();
     await expect(page.getByTestId('stopwatch-pause-btn')).toBeVisible();
+    await expect(page.getByTestId('stopwatch-block-sync-card')).toContainText('مراجعة الكيمياء العضوية');
+    await expect(page.getByTestId('calendar-block-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')).toContainText('متزامن');
 
     // Wait briefly so timer advances and increments XP
     await page.waitForTimeout(1300);
@@ -820,6 +838,25 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     for (const forbidden of ['الفجر', 'أذكار', 'القرآن', 'قيام الليل', 'اللهم بارك', 'في المسجد']) {
       expect(reportText).not.toContain(forbidden);
     }
+
+    // One-click WhatsApp Share (picker + TopStatusBar + saved friend quick-send) without private worship terms
+    const pickerHref = await page.getByTestId('whatsapp-share-picker-btn').getAttribute('href');
+    expect(pickerHref?.startsWith('https://wa.me/?text=')).toBe(true);
+    const decodedWaText = decodeURIComponent((pickerHref ?? '').split('text=')[1] ?? '');
+    expect(decodedWaText).toContain('تقرير الميزان الليلي');
+    for (const forbidden of ['الفجر', 'أذكار', 'القرآن', 'قيام الليل', 'اللهم بارك', 'في المسجد']) {
+      expect(decodedWaText).not.toContain(forbidden);
+    }
+    const topWaHref = await page.getByTestId('topbar-whatsapp-report-btn').getAttribute('href');
+    expect(topWaHref?.startsWith('https://wa.me/?text=')).toBe(true);
+
+    await page.locator('#wa-friend-name').fill('أحمد');
+    await page.locator('#wa-friend-phone').fill('01012345678');
+    await page.getByTestId('whatsapp-add-friend-btn').click();
+    const directWaBtn = page.locator('[data-testid^="whatsapp-friend-send-"]').first();
+    await expect(directWaBtn).toContainText('واتساب: أحمد');
+    const directHref = await directWaBtn.getAttribute('href');
+    expect(directHref?.startsWith('https://wa.me/201012345678?text=')).toBe(true);
 
     await page.getByTestId('theme-toggle-button').click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
@@ -913,6 +950,7 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     await expect(page.getByTestId('stopwatch-locked-badge')).toBeVisible();
     await expect(page.getByTestId('stopwatch-start-btn')).toBeDisabled();
     await expect(page.getByTestId('manual-adjust-btn')).toBeDisabled();
+    await expect(page.getByTestId('calendar-block-play-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')).toHaveCount(0);
   });
 
   test('supports calendar block creation, manual XP adjustment, summer nap + Block 4 warnings, and mobile Layout C', async ({

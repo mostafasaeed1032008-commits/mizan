@@ -5,6 +5,12 @@ export type PrayerName = 'Fajr' | 'Sunrise' | 'Dhuhr' | 'Asr' | 'Maghrib' | 'Ish
 export type PrayerOffsetsMap = Record<PrayerName, number>;
 export type CalendarBlockKind = 'study_plan' | 'lesson' | 'other';
 
+export interface WhatsAppFriendContact {
+  id: string;
+  name: string;
+  phone: string;
+}
+
 export interface AppSettingsData {
   id: number;
   cityName: string;
@@ -24,6 +30,7 @@ export interface AppSettingsData {
   friendTelegramChatId: string | null;
   pairTokenUser: string | null;
   pairTokenFriend: string | null;
+  whatsappFriendsJson?: WhatsAppFriendContact[];
 }
 
 export interface SubjectItem {
@@ -91,6 +98,7 @@ export interface CalendarStudySessionItem {
   id: string;
   date: string;
   subjectId: string | null;
+  calendarBlockId?: string | null;
   blockCode: BlockCode;
   startedAt: string;
   endedAt: string | null;
@@ -122,6 +130,7 @@ export interface StopwatchSessionItem {
   id: string;
   date: string;
   subjectId: string | null;
+  calendarBlockId?: string | null;
   subjectName: string | null;
   subjectColor: string | null;
   blockCode: BlockCode;

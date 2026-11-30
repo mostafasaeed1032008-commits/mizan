@@ -461,6 +461,7 @@ describe('getCalendarRangePayload day/week merging', () => {
           id: 's1',
           date: '2026-11-29',
           subjectId: '11111111-1111-4111-8111-111111111111',
+          calendarBlockId: null,
           blockCode: 'block_2',
           // 08:00 Cairo (+02:00) = 06:00Z -> 480 min; 09:30 Cairo = 07:30Z -> 570 min
           startedAt: new Date('2026-11-29T06:00:00Z'),
@@ -523,6 +524,7 @@ describe('getCalendarRangePayload day/week merging', () => {
           id: 's-open',
           date: '2026-11-29',
           subjectId: null,
+          calendarBlockId: null,
           blockCode: 'block_5',
           // 22:30 Cairo (+02:00) = 20:30Z -> 1350 min
           startedAt: new Date('2026-11-29T20:30:00Z'),

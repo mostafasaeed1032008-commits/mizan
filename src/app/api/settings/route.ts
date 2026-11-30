@@ -11,6 +11,7 @@ import {
 import { ensureSeeded } from '@/db/seed';
 import { isAuthenticatedRequest } from '@/lib/auth';
 import { formatMinutesToHHMM, parseHHMM } from '@/lib/time';
+import { parseWhatsAppFriendsList, WhatsAppPhoneValidationError } from '@/lib/whatsapp';
 
 const PRAYER_NAMES: readonly PrayerName[] = [
   'Fajr',
@@ -163,6 +164,16 @@ function parseSettingsPatch(
     }
     if (raw.regeneratePairToken === 'friend' || raw.regeneratePairToken === 'both') {
       patch.pairTokenFriend = randomBytes(12).toString('hex');
+    }
+  }
+
+  if (raw.whatsappFriendsJson !== undefined) {
+    try {
+      patch.whatsappFriendsJson = parseWhatsAppFriendsList(raw.whatsappFriendsJson);
+    } catch (err) {
+      throw new SettingsValidationError(
+        err instanceof WhatsAppPhoneValidationError ? err.message : 'قائمة أصدقاء واتساب غير صالحة'
+      );
     }
   }
 

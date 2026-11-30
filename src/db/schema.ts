@@ -35,6 +35,12 @@ export type PrayerName = 'Fajr' | 'Sunrise' | 'Dhuhr' | 'Asr' | 'Maghrib' | 'Ish
 export type PrayerOffsetsMap = Record<PrayerName, number>;
 export type BlockCode = 'block_1' | 'block_2' | 'block_3' | 'block_4' | 'block_5';
 
+export interface WhatsAppFriendContact {
+  id: string;
+  name: string;
+  phone: string;
+}
+
 export const DEFAULT_PRAYER_OFFSETS: PrayerOffsetsMap = {
   Fajr: 0,
   Sunrise: 0,
@@ -67,6 +73,10 @@ export const appSettings = pgTable('app_settings', {
   friendTelegramChatId: text('friend_telegram_chat_id'),
   pairTokenUser: text('pair_token_user'),
   pairTokenFriend: text('pair_token_friend'),
+  whatsappFriendsJson: jsonb('whatsapp_friends_json')
+    .$type<WhatsAppFriendContact[]>()
+    .notNull()
+    .default([]),
 });
 
 /** Cached daily prayer times, computed 5-block schedule, and excuse-day state. */
@@ -123,6 +133,9 @@ export const studySessions = pgTable(
     id: uuid('id').defaultRandom().primaryKey(),
     date: text('date').notNull(),
     subjectId: uuid('subject_id').references(() => subjects.id, { onDelete: 'set null' }),
+    calendarBlockId: uuid('calendar_block_id').references(() => calendarBlocks.id, {
+      onDelete: 'set null',
+    }),
     blockCode: text('block_code').$type<BlockCode>().notNull(),
     startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
     endedAt: timestamp('ended_at', { withTimezone: true }),
@@ -233,17 +246,22 @@ export const subjectsRelations = relations(subjects, ({ many }) => ({
   studySessions: many(studySessions),
 }));
 
-export const calendarBlocksRelations = relations(calendarBlocks, ({ one }) => ({
+export const calendarBlocksRelations = relations(calendarBlocks, ({ one, many }) => ({
   subject: one(subjects, {
     fields: [calendarBlocks.subjectId],
     references: [subjects.id],
   }),
+  studySessions: many(studySessions),
 }));
 
 export const studySessionsRelations = relations(studySessions, ({ one }) => ({
   subject: one(subjects, {
     fields: [studySessions.subjectId],
     references: [subjects.id],
+  }),
+  calendarBlock: one(calendarBlocks, {
+    fields: [studySessions.calendarBlockId],
+    references: [calendarBlocks.id],
   }),
 }));
 

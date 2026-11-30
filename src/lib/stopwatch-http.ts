@@ -65,7 +65,10 @@ export function handleStopwatchError(error: unknown, fallbackMessage: string): N
     return NextResponse.json({ error: error.message }, { status: 400 });
   }
   if (getPgErrorCode(error) === '23503') {
-    return NextResponse.json({ error: 'Referenced subjectId does not exist' }, { status: 400 });
+    return NextResponse.json(
+      { error: 'Referenced subjectId or calendarBlockId does not exist' },
+      { status: 400 }
+    );
   }
   console.error(`${fallbackMessage}:`, error);
   return NextResponse.json({ error: fallbackMessage }, { status: 500 });

@@ -60,6 +60,7 @@ export interface CalendarStudySessionItem {
   id: string;
   date: string;
   subjectId: string | null;
+  calendarBlockId: string | null;
   blockCode: BlockCode;
   startedAt: string;
   endedAt: string | null;
@@ -265,6 +266,7 @@ function mapStudySessionToCalendar(
     id: row.id,
     date: row.date,
     subjectId: row.subjectId,
+    calendarBlockId: row.calendarBlockId ?? null,
     blockCode: row.blockCode,
     startedAt: row.startedAt.toISOString(),
     endedAt: row.endedAt ? row.endedAt.toISOString() : null,

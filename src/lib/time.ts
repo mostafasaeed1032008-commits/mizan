@@ -75,6 +75,12 @@ export function getCairoMinutes(date: Date = new Date()): number {
   return hour * 60 + minute;
 }
 
+/** Returns exact seconds elapsed since 00:00 in Africa/Cairo (0..86399). */
+export function getCairoSecondsOfDay(date: Date = new Date()): number {
+  const { hour, minute, second } = getCairoParts(date);
+  return hour * 3600 + minute * 60 + second;
+}
+
 /** Adds deltaDays calendar days to a YYYY-MM-DD dateKey. */
 export function addDaysToDateKey(dateKey: string, deltaDays: number): string {
   if (!Number.isInteger(deltaDays)) {

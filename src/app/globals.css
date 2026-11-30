@@ -60,6 +60,14 @@ html[data-theme="dark"] {
 
   --dua-card-bg: linear-gradient(135deg, rgba(6, 78, 59, 0.55) 0%, #111827 52%, rgba(120, 53, 15, 0.32) 100%);
   --dua-card-border: rgba(245, 158, 11, 0.45);
+
+  --cal-surface: #0e1420;
+  --cal-gutter: rgba(15, 23, 42, 0.68);
+  --cal-grid-hour: rgba(148, 163, 184, 0.14);
+  --cal-grid-half: rgba(148, 163, 184, 0.06);
+  --cal-card-glass: rgba(20, 29, 46, 0.86);
+  --cal-now-color: #fb7185;
+  --cal-now-glow: rgba(251, 113, 133, 0.38);
 }
 
 html[data-theme="light"],
@@ -122,6 +130,14 @@ html.light {
 
   --dua-card-bg: linear-gradient(135deg, #ecfdf5 0%, #ffffff 55%, #fffbeb 100%);
   --dua-card-border: rgba(217, 119, 6, 0.45);
+
+  --cal-surface: #ffffff;
+  --cal-gutter: #f8fafc;
+  --cal-grid-hour: rgba(100, 116, 139, 0.18);
+  --cal-grid-half: rgba(100, 116, 139, 0.08);
+  --cal-card-glass: rgba(255, 255, 255, 0.94);
+  --cal-now-color: #e11d48;
+  --cal-now-glow: rgba(225, 29, 72, 0.25);
 }
 
 @theme inline {

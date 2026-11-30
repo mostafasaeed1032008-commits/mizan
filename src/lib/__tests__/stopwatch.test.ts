@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_PRAYER_OFFSETS,
   appSettings,
+  calendarBlocks,
   dailyReports,
   prayerDays,
   studySessions,
@@ -29,6 +30,7 @@ import { getSelectableStopwatchSubjects } from '../ui-types';
 
 type PrayerDayRow = typeof prayerDays.$inferSelect;
 type SubjectRow = typeof subjects.$inferSelect;
+type CalendarBlockDbRow = typeof calendarBlocks.$inferSelect;
 type StudySessionRow = typeof studySessions.$inferSelect;
 type DailyReportRow = typeof dailyReports.$inferSelect;
 
@@ -58,6 +60,7 @@ function createInMemoryStopwatchDb(seed?: {
   reports?: DailyReportRow[];
   subjectRows?: SubjectRow[];
   prayerRows?: PrayerDayRow[];
+  calendarBlockRows?: CalendarBlockDbRow[];
   dailyXpTargetMin?: number;
   simulateUniqueOpenViolationOnInsert?: boolean;
   failOnExecuteError?: unknown;
@@ -66,6 +69,7 @@ function createInMemoryStopwatchDb(seed?: {
   const pgDialect = new PgDialect();
   let sessionRows: StudySessionRow[] = (seed?.sessions ?? []).map((s) => ({ ...s }));
   const reportRows: DailyReportRow[] = (seed?.reports ?? []).map((r) => ({ ...r }));
+  const blockRows: CalendarBlockDbRow[] = (seed?.calendarBlockRows ?? []).map((b) => ({ ...b }));
   const subjectRows: SubjectRow[] = (
     seed?.subjectRows ?? [
       {
@@ -195,6 +199,16 @@ function createInMemoryStopwatchDb(seed?: {
       }
       if (table === studySessions) {
         return clause ? filterStudySessions(clause) : [...sessionRows];
+      }
+      if (table === calendarBlocks) {
+        const vals = extractStringParams(clause);
+        const uuidVal = vals.find((v) =>
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)
+        );
+        if (uuidVal) {
+          return blockRows.filter((b) => b.id === uuidVal);
+        }
+        return [...blockRows];
       }
       return [];
     };
@@ -396,6 +410,7 @@ function createInMemoryStopwatchDb(seed?: {
         targetId,
         dateKey,
         subjectId,
+        calendarBlockId,
         blockCode,
         startedAtIso,
         notes,
@@ -405,6 +420,7 @@ function createInMemoryStopwatchDb(seed?: {
         string,
         string,
         string,
+        string | null,
         string | null,
         BlockCode,
         string,
@@ -437,7 +453,7 @@ function createInMemoryStopwatchDb(seed?: {
           id: `00000000-0000-4000-8000-${String(idSeq++).padStart(12, '0')}`,
           date: dateKey,
           subjectId,
-          calendarBlockId: null,
+          calendarBlockId: calendarBlockId ?? null,
           blockCode,
           startedAt: new Date(startedAtIso),
           endedAt: null,
@@ -926,5 +942,88 @@ describe('stopwatch cloud session lifecycle', () => {
     });
     expect(retained.map((s) => s.id)).toEqual([SUBJECT_CHEM_ID, SUBJECT_PHYS_ID]);
     expect(retained.find((s) => s.id === SUBJECT_PHYS_ID)?.isArchived).toBe(true);
+  });
+
+  it('links sessions to explicit or matching study_plan blocks, rejects bad calendarBlockId, and preserves/switches on lap', async () => {
+    const chemBlockId = '33333333-3333-4333-8333-333333333333';
+    const lessonBlockId = '44444444-4444-4444-8444-444444444444';
+    const physBlockId = '55555555-5555-4555-8555-555555555555';
+
+    const db = createInMemoryStopwatchDb({
+      calendarBlockRows: [
+        {
+          id: chemBlockId,
+          date: '2026-11-29',
+          recurrenceDays: null,
+          title: 'كيمياء صباحاً',
+          kind: 'study_plan',
+          subjectId: SUBJECT_CHEM_ID,
+          startMin: 540, // 09:00
+          endMin: 660,   // 11:00
+          suppressesMonitoring: false,
+          notes: null,
+          createdAt: new Date('2026-11-29T00:00:00Z'),
+        },
+        {
+          id: physBlockId,
+          date: '2026-11-29',
+          recurrenceDays: null,
+          title: 'فيزياء مسائية',
+          kind: 'study_plan',
+          subjectId: SUBJECT_PHYS_ID,
+          startMin: 600, // 10:00
+          endMin: 720,   // 12:00
+          suppressesMonitoring: false,
+          notes: null,
+          createdAt: new Date('2026-11-29T00:00:00Z'),
+        },
+        {
+          id: lessonBlockId,
+          date: '2026-11-29',
+          recurrenceDays: null,
+          title: 'درس خاص',
+          kind: 'lesson',
+          subjectId: SUBJECT_PHYS_ID,
+          startMin: 540,
+          endMin: 600,
+          suppressesMonitoring: true,
+          notes: null,
+          createdAt: new Date('2026-11-29T00:00:00Z'),
+        },
+      ],
+    });
+    const fetchImpl = createAladhanFetchMock();
+    const t0 = new Date('2026-11-29T07:30:00Z'); // 09:30 Cairo (570 min)
+
+    // Invalid UUID or nonexistent ID or lesson block rejected cleanly with ValidationError (400)
+    await expect(
+      startStopwatch({ calendarBlockId: 'not-a-uuid' }, t0, { db, fetchImpl })
+    ).rejects.toThrow(ValidationError);
+
+    await expect(
+      startStopwatch(
+        { calendarBlockId: '99999999-9999-4999-8999-999999999999' },
+        t0,
+        { db, fetchImpl }
+      )
+    ).rejects.toThrow('Referenced calendarBlockId does not exist');
+
+    await expect(
+      startStopwatch({ calendarBlockId: lessonBlockId }, t0, { db, fetchImpl })
+    ).rejects.toThrow(ValidationError);
+
+    // Auto-match enclosing chemBlockId at 09:30 Cairo when subject matches Chemistry
+    const started = await startStopwatch({ subjectId: SUBJECT_CHEM_ID }, t0, { db, fetchImpl });
+    expect(started.activeSession?.calendarBlockId).toBe(chemBlockId);
+
+    // Lap without switching subject keeps chemBlockId
+    const tLap1 = new Date('2026-11-29T08:15:00Z'); // 10:15 Cairo (615 min)
+    const lapSame = await lapStopwatch({ notes: 'استكمال' }, tLap1, { db, fetchImpl });
+    expect(lapSame.activeSession?.calendarBlockId).toBe(chemBlockId);
+
+    // Lap switching subject to Physics re-resolves to physBlockId automatically!
+    const tLap2 = new Date('2026-11-29T08:30:00Z'); // 10:30 Cairo (630 min)
+    const lapSwitch = await lapStopwatch({ subjectId: SUBJECT_PHYS_ID }, tLap2, { db, fetchImpl });
+    expect(lapSwitch.activeSession?.calendarBlockId).toBe(physBlockId);
   });
 });

@@ -1,6 +1,7 @@
-import { and, asc, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, isNull, or, sql } from 'drizzle-orm';
 import {
   appSettings,
+  calendarBlocks,
   dailyReports,
   getDb,
   studySessions,
@@ -9,6 +10,8 @@ import {
   type Database,
 } from '@/db';
 import { ensureSeeded } from '@/db/seed';
+import { expandRecurringBlocksForDate } from './calendar-service';
+import { selectMatchingStudyPlanBlockId } from './calendar-sync';
 import { ensurePrayerDay, type PrayerDayResult } from './prayer-day-service';
 import {
   addDaysToDateKey,
@@ -57,12 +60,14 @@ export interface StopwatchServiceOptions {
 
 export interface StopwatchSessionInput {
   subjectId?: string | null;
+  calendarBlockId?: string | null;
   notes?: string | null;
 }
 
 export interface ManualAdjustmentInput {
   dateKey: string;
   subjectId?: string | null;
+  calendarBlockId?: string | null;
   startMin: number;
   endMin: number;
   reason: string;
@@ -78,6 +83,7 @@ export interface StopwatchSessionItem {
   id: string;
   date: string;
   subjectId: string | null;
+  calendarBlockId: string | null;
   subjectName: string | null;
   subjectColor: string | null;
   blockCode: BlockCode;
@@ -235,6 +241,54 @@ function normalizeSubjectId(subjectId: unknown): string | null {
   return subjectId;
 }
 
+function normalizeOptionalCalendarBlockId(calendarBlockId: unknown): string | null | undefined {
+  if (calendarBlockId === undefined) {
+    return undefined;
+  }
+  if (calendarBlockId === null || calendarBlockId === '') {
+    return null;
+  }
+  if (typeof calendarBlockId !== 'string' || !UUID_RE.test(calendarBlockId)) {
+    throw new ValidationError('calendarBlockId must be a valid UUID or null');
+  }
+  return calendarBlockId;
+}
+
+async function resolveCalendarBlockIdForSession(
+  db: Database,
+  dateKey: string,
+  minuteOfDay: number,
+  subjectId: string | null,
+  explicitCalendarBlockId: string | null | undefined
+): Promise<string | null> {
+  if (explicitCalendarBlockId === null) {
+    return null;
+  }
+
+  if (explicitCalendarBlockId !== undefined) {
+    const [row] = await db
+      .select()
+      .from(calendarBlocks)
+      .where(eq(calendarBlocks.id, explicitCalendarBlockId))
+      .limit(1);
+
+    if (!row) {
+      throw new ValidationError('Referenced calendarBlockId does not exist');
+    }
+    if (row.kind !== 'study_plan') {
+      throw new ValidationError('Stopwatch can only link to a study_plan calendar block');
+    }
+    return row.id;
+  }
+
+  const candidateRows = await db
+    .select()
+    .from(calendarBlocks)
+    .where(or(eq(calendarBlocks.date, dateKey), isNull(calendarBlocks.date)));
+  const expanded = expandRecurringBlocksForDate(candidateRows, dateKey);
+  return selectMatchingStudyPlanBlockId(expanded, minuteOfDay, subjectId);
+}
+
 function normalizeNotes(notes: unknown): string | null {
   if (notes === undefined || notes === null) {
     return null;
@@ -334,6 +388,7 @@ function mapSessionRow(
     id: row.id,
     date: row.date,
     subjectId: row.subjectId,
+    calendarBlockId: row.calendarBlockId ?? null,
     subjectName: subject ? subject.name : null,
     subjectColor: subject ? subject.color : null,
     blockCode: row.blockCode,
@@ -422,6 +477,7 @@ export async function startStopwatch(
   await ensureSeeded(db);
 
   const subjectId = normalizeSubjectId(input.subjectId);
+  const explicitCalendarBlockId = normalizeOptionalCalendarBlockId(input.calendarBlockId);
   const notes = normalizeNotes(input.notes);
 
   const hasTodayReport = await hasDailyReportForDate(db, todayDateKey);
@@ -435,10 +491,19 @@ export async function startStopwatch(
     await closeOrphanOpenSession(db, existingOpen, now);
   }
 
-  const prayerDay = await ensurePrayerDay(todayDateKey, {
-    db,
-    fetchImpl: options.fetchImpl,
-  });
+  const [prayerDay, calendarBlockId] = await Promise.all([
+    ensurePrayerDay(todayDateKey, {
+      db,
+      fetchImpl: options.fetchImpl,
+    }),
+    resolveCalendarBlockIdForSession(
+      db,
+      todayDateKey,
+      getCairoMinutes(now),
+      subjectId,
+      explicitCalendarBlockId
+    ),
+  ]);
   const blockCode = resolveBlockCodeForMinute(prayerDay, getCairoMinutes(now));
 
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -446,6 +511,7 @@ export async function startStopwatch(
       await db.insert(studySessions).values({
         date: todayDateKey,
         subjectId,
+        calendarBlockId,
         blockCode,
         startedAt: now,
         endedAt: null,
@@ -531,15 +597,33 @@ export async function lapStopwatch(
     input.subjectId === undefined
       ? openRow.subjectId
       : normalizeSubjectId(input.subjectId);
+  const explicitCalendarBlockId = normalizeOptionalCalendarBlockId(input.calendarBlockId);
   const notes = input.notes === undefined ? null : normalizeNotes(input.notes);
 
   const effectiveNow =
     now.getTime() < openRow.startedAt.getTime() ? openRow.startedAt : now;
 
-  const prayerDay = await ensurePrayerDay(openRow.date, {
-    db,
-    fetchImpl: options.fetchImpl,
-  });
+  const sameSubjectAsOpen = subjectId === openRow.subjectId;
+  const targetBlockArg =
+    explicitCalendarBlockId !== undefined
+      ? explicitCalendarBlockId
+      : sameSubjectAsOpen && openRow.calendarBlockId
+        ? openRow.calendarBlockId
+        : undefined;
+
+  const [prayerDay, calendarBlockId] = await Promise.all([
+    ensurePrayerDay(openRow.date, {
+      db,
+      fetchImpl: options.fetchImpl,
+    }),
+    resolveCalendarBlockIdForSession(
+      db,
+      openRow.date,
+      getCairoMinutes(effectiveNow),
+      subjectId,
+      targetBlockArg
+    ),
+  ]);
   const blockCode = resolveBlockCodeForMinute(prayerDay, getCairoMinutes(effectiveNow));
 
   const effectiveNowIso = effectiveNow.toISOString();
@@ -554,6 +638,7 @@ export async function lapStopwatch(
     INSERT INTO study_sessions (
       date,
       subject_id,
+      calendar_block_id,
       block_code,
       started_at,
       ended_at,
@@ -565,6 +650,7 @@ export async function lapStopwatch(
     SELECT
       ${openRow.date}::text,
       ${subjectId}::uuid,
+      ${calendarBlockId}::uuid,
       ${blockCode}::text,
       ${effectiveNowIso}::timestamptz,
       NULL,
@@ -622,6 +708,7 @@ export async function addManualAdjustment(
     reason: input.reason,
   });
   const subjectId = normalizeSubjectId(input.subjectId);
+  const explicitCalendarBlockId = normalizeOptionalCalendarBlockId(input.calendarBlockId);
   const notes = normalizeNotes(input.notes);
 
   const startedAt = cairoDateTimeToUtc(dateKey, normalized.startMin);
@@ -631,15 +718,25 @@ export async function addManualAdjustment(
     throw new ValidationError('Cannot log manual study time in the future');
   }
 
-  const prayerDay = await ensurePrayerDay(dateKey, {
-    db,
-    fetchImpl: options.fetchImpl,
-  });
+  const [prayerDay, calendarBlockId] = await Promise.all([
+    ensurePrayerDay(dateKey, {
+      db,
+      fetchImpl: options.fetchImpl,
+    }),
+    resolveCalendarBlockIdForSession(
+      db,
+      dateKey,
+      normalized.startMin,
+      subjectId,
+      explicitCalendarBlockId
+    ),
+  ]);
   const blockCode = resolveBlockCodeForMinute(prayerDay, normalized.startMin);
 
   await db.insert(studySessions).values({
     date: dateKey,
     subjectId,
+    calendarBlockId,
     blockCode,
     startedAt,
     endedAt,

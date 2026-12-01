@@ -6,6 +6,7 @@ const PUBLIC_EXACT_PATHS = new Set([
   '/login',
   '/api/telegram/webhook',
   '/api/cron/monitor',
+  '/api/cron/catchup',
   '/sw.js',
   '/favicon.ico',
 ]);

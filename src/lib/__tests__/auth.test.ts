@@ -91,6 +91,7 @@ describe('proxy route protection and exemptions', () => {
       '/api/auth/logout',
       '/api/telegram/webhook',
       '/api/cron/monitor',
+      '/api/cron/catchup',
       '/sw.js',
       '/_next/static/chunks/main.js',
       '/favicon.ico',

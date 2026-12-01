@@ -7,6 +7,7 @@ import {
   Download,
   Lock,
   Moon,
+  Send,
   Share2,
   Sun,
 } from 'lucide-react';
@@ -25,15 +26,17 @@ export interface ReportShareCardProps {
   reportPreview: NightlyReportPreviewPayload;
   subjectBreakdown?: ReportSubjectBreakdownItem[];
   defaultTheme?: 'dark' | 'light';
+  onSentToTelegram?: () => Promise<void> | void;
 }
 
 export function ReportShareCard({
   reportPreview,
   subjectBreakdown = [],
   defaultTheme = 'dark',
+  onSentToTelegram,
 }: ReportShareCardProps) {
   const [cardTheme, setCardTheme] = useState<'dark' | 'light'>(defaultTheme);
-  const [busyAction, setBusyAction] = useState<'share' | 'copy' | 'download' | null>(null);
+  const [busyAction, setBusyAction] = useState<'share' | 'telegram' | 'copy' | 'download' | null>(null);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   const metrics = computeReportCardMetrics(reportPreview, subjectBreakdown);
@@ -113,6 +116,60 @@ export function ReportShareCard({
       setFeedback({
         kind: 'err',
         text: err instanceof Error ? err.message : 'تعذر تحميل صورة التقرير',
+      });
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleSendTelegram() {
+    setFeedback(null);
+    setBusyAction('telegram');
+    try {
+      const blob = await renderReportCardToBlob(metrics, cardTheme);
+      const form = new FormData();
+      form.append('dateKey', metrics.dateKey);
+      form.append('target', 'both');
+      form.append('photo', blob, formatReportImageFilename(metrics.dateKey));
+
+      const res = await fetch('/api/reports/send-telegram', {
+        method: 'POST',
+        body: form,
+        credentials: 'same-origin',
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        sentToUser?: boolean;
+        sentToFriend?: boolean;
+        friendPaired?: boolean;
+      };
+      if (!res.ok) {
+        throw new Error(data.error ?? `HTTP ${res.status}`);
+      }
+
+      if (data.sentToUser && data.sentToFriend) {
+        setFeedback({
+          kind: 'ok',
+          text: `تم إرسال اسكرين وتقرير ${metrics.dateKey} إلى تيليجرام (حسابك + الصديق) ✓`,
+        });
+      } else if (data.sentToUser) {
+        setFeedback({
+          kind: 'ok',
+          text: data.friendPaired
+            ? `تم إرسال اسكرين ${metrics.dateKey} لحسابك على تيليجرام ✓`
+            : `تم إرسال اسكرين وتقرير ${metrics.dateKey} لحسابك على تيليجرام ✓ (حساب الصديق غير مربوط بعد)`,
+        });
+      } else if (data.sentToFriend) {
+        setFeedback({
+          kind: 'ok',
+          text: `تم إرسال اسكرين وتقرير ${metrics.dateKey} لحساب الصديق على تيليجرام ✓`,
+        });
+      }
+      await onSentToTelegram?.();
+    } catch (err) {
+      setFeedback({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'تعذر إرسال التقرير إلى تيليجرام',
       });
     } finally {
       setBusyAction(null);
@@ -454,10 +511,21 @@ export function ReportShareCard({
           disabled={busyAction !== null}
           onClick={() => void handleShareImage()}
           data-testid="report-share-image-btn"
-          className="flex-1 min-w-[150px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition cursor-pointer shadow-xs"
+          className="flex-1 min-w-[140px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition cursor-pointer shadow-xs"
         >
           <Share2 className="h-4 w-4" />
           <span>{busyAction === 'share' ? 'جارٍ التجهيز...' : 'مشاركة كاسكرين (واتساب)'}</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={busyAction !== null}
+          onClick={() => void handleSendTelegram()}
+          data-testid="report-send-telegram-btn"
+          className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer shadow-xs"
+        >
+          <Send className="h-3.5 w-3.5" />
+          <span>{busyAction === 'telegram' ? 'جارٍ الإرسال...' : 'إرسال لتيليجرام'}</span>
         </button>
 
         <button

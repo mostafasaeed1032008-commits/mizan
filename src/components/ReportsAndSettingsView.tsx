@@ -3,22 +3,29 @@
 import { useState, type FormEvent } from 'react';
 import {
   AlertOctagon,
+  Archive,
   BarChart3,
   Bell,
   BellOff,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Copy,
+  Download,
+  Image as ImageIcon,
   KeyRound,
   Lock,
   MessageCircle,
   Palette,
   Plus,
+  RotateCcw,
   Send,
   Settings2,
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import type { ReportSubjectBreakdownItem } from '@/lib/report-image';
+import { addDaysToDateKey, formatMinutesToHHMM } from '@/lib/time';
 import { buildWhatsAppShareUrl, normalizeWhatsAppPhone } from '@/lib/whatsapp';
 import {
   BLOCK_ARABIC_NAMES,
@@ -30,6 +37,7 @@ import {
   type PrayerName,
   type PrayerOffsetsMap,
   type PushStatusPayload,
+  type ReportArchiveItem,
   type SubjectItem,
   type WhatsAppFriendContact,
 } from '@/lib/ui-types';
@@ -38,11 +46,19 @@ import { ReportShareCard } from './ReportShareCard';
 export interface ReportsAndSettingsViewProps {
   reportPreview: NightlyReportPreviewPayload | null;
   subjectBreakdown?: ReportSubjectBreakdownItem[];
+  todayDateKey?: string;
+  reportDateKey?: string;
+  reportArchive?: ReportArchiveItem[];
+  archiveLoading?: boolean;
   settings: AppSettingsData | null;
   subjects: SubjectItem[];
   allHabits: DailyHabitItem[];
   pushStatus: PushStatusPayload | null;
   loading: boolean;
+  onChangeReportDate?: (dateKey: string) => void;
+  onRefreshArchive?: () => Promise<void> | void;
+  onSentToTelegram?: () => Promise<void> | void;
+  onOpenReportScreenshotForDate?: (dateKey: string) => void;
   onSaveSettings: (patch: Record<string, unknown>) => Promise<AppSettingsData>;
   onCreateSubject: (input: { name: string; color: string }) => Promise<void>;
   onUpdateSubject: (patch: {
@@ -404,11 +420,19 @@ function SettingsEditorForm({
 export function ReportsAndSettingsView({
   reportPreview,
   subjectBreakdown = [],
+  todayDateKey,
+  reportDateKey,
+  reportArchive = [],
+  archiveLoading = false,
   settings,
   subjects,
   allHabits,
   pushStatus,
   loading,
+  onChangeReportDate,
+  onRefreshArchive,
+  onSentToTelegram,
+  onOpenReportScreenshotForDate,
   onSaveSettings,
   onCreateSubject,
   onUpdateSubject,
@@ -571,6 +595,10 @@ export function ReportsAndSettingsView({
     );
   }
 
+  const effectiveTodayKey = todayDateKey || reportPreview?.dateKey || '';
+  const activeReportDate = reportDateKey || reportPreview?.dateKey || effectiveTodayKey;
+  const isViewingHistory = Boolean(effectiveTodayKey && activeReportDate !== effectiveTodayKey);
+  const yesterdayKey = effectiveTodayKey ? addDaysToDateKey(effectiveTodayKey, -1) : '';
   const weeklyDays = reportPreview?.weeklyDays ?? [];
   const maxWeeklySeconds = Math.max(
     3600,
@@ -579,17 +607,67 @@ export function ReportsAndSettingsView({
 
   return (
     <div className="space-y-6">
-      {/* 1. Weekly Solo XP Analytics */}
+      {/* 1. Weekly Solo XP Analytics + Day Navigator */}
       <section className="rounded-2xl mizan-card p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-extrabold flex items-center gap-2">
-            <BarChart3 className="h-5 w-5 text-[var(--tone-emerald-strong)]" />
-            <span>ملخص المذاكرة الفردية الأسبوعي (7 أيام)</span>
-          </h2>
-          {reportPreview && (
-            <span className="text-xs text-[var(--text-muted)] tabular-nums">
-              نسبة إنجاز اليوم: {reportPreview.percentage}%
-            </span>
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-base font-extrabold flex items-center gap-2">
+              <BarChart3 className="h-5 w-5 text-[var(--tone-emerald-strong)]" />
+              <span>ملخص المذاكرة الفردية الأسبوعي (7 أيام)</span>
+            </h2>
+            {reportPreview && (
+              <span className="text-xs text-[var(--text-muted)] tabular-nums">
+                نسبة إنجاز {isViewingHistory ? `${getWeekdayNameArabic(activeReportDate)} ${activeReportDate}` : 'اليوم'}: {reportPreview.percentage}%
+              </span>
+            )}
+          </div>
+
+          {onChangeReportDate && activeReportDate && (
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <button
+                type="button"
+                onClick={() => onChangeReportDate(addDaysToDateKey(activeReportDate, -1))}
+                aria-label="تقرير اليوم السابق"
+                className="px-2 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] flex items-center gap-1 cursor-pointer"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+                <span>السابق</span>
+              </button>
+
+              {yesterdayKey && activeReportDate !== yesterdayKey && (
+                <button
+                  type="button"
+                  data-testid="report-jump-yesterday-btn"
+                  onClick={() => onChangeReportDate(yesterdayKey)}
+                  className="px-2.5 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] font-semibold cursor-pointer"
+                >
+                  أمس ({getWeekdayNameArabic(yesterdayKey)})
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={!isViewingHistory}
+                onClick={() => onChangeReportDate(addDaysToDateKey(activeReportDate, 1))}
+                aria-label="تقرير اليوم التالي"
+                className="px-2 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-40 flex items-center gap-1 cursor-pointer"
+              >
+                <span>التالي</span>
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+
+              {isViewingHistory && effectiveTodayKey && (
+                <button
+                  type="button"
+                  data-testid="report-back-today-btn"
+                  onClick={() => onChangeReportDate(effectiveTodayKey)}
+                  className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>تقرير اليوم</span>
+                </button>
+              )}
+            </div>
           )}
         </div>
 
@@ -603,11 +681,20 @@ export function ReportsAndSettingsView({
               100,
               Math.round(((day.targetMinutes * 60) / maxWeeklySeconds) * 100)
             );
+            const isSelectedDay = day.dateKey === activeReportDate;
 
             return (
-              <div
+              <button
+                type="button"
                 key={day.dateKey}
-                className="flex flex-col items-center justify-end h-full gap-1.5"
+                onClick={() => onChangeReportDate?.(day.dateKey)}
+                data-testid={`weekly-bar-${day.dateKey}`}
+                title={`عرض تقرير واسكرين ${getWeekdayNameArabic(day.dateKey)} (${day.dateKey})`}
+                className={`flex flex-col items-center justify-end h-full gap-1.5 rounded-xl px-1 py-1 transition cursor-pointer ${
+                  isSelectedDay
+                    ? 'bg-emerald-500/10 ring-1 ring-emerald-500/60'
+                    : 'hover:bg-[var(--bg-surface-hover)]/60'
+                }`}
               >
                 <div className="text-[11px] font-bold tabular-nums text-[var(--tone-emerald-strong)]">
                   {formatSecondsToHHMM(day.soloXpSeconds)}
@@ -641,11 +728,33 @@ export function ReportsAndSettingsView({
                     عذر
                   </span>
                 )}
-              </div>
+              </button>
             );
           })}
         </div>
       </section>
+
+      {/* Historical Context Banner when viewing archived day */}
+      {isViewingHistory && (
+        <div
+          data-testid="historical-report-banner"
+          className="rounded-2xl border tone-blue px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-semibold"
+        >
+          <span>
+            📅 تستعرض الآن الأرشيف المحفوظ ليوم{' '}
+            <strong>{getWeekdayNameArabic(activeReportDate)}</strong> ({activeReportDate}) — يمكنك تحميل الاسكرين أو إرساله لتليجرام أو العودة لتقرير اليوم بضغطة.
+          </span>
+          {onChangeReportDate && effectiveTodayKey && (
+            <button
+              type="button"
+              onClick={() => onChangeReportDate(effectiveTodayKey)}
+              className="px-3 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+            >
+              العودة لتقرير اليوم ({effectiveTodayKey})
+            </button>
+          )}
+        </div>
+      )}
 
       {/* 2. Live Nightly Report Preview + Immutable Neglect Logs */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
@@ -654,7 +763,11 @@ export function ReportsAndSettingsView({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-base font-extrabold flex items-center gap-2">
               <Send className="h-5 w-5 text-[var(--tone-blue-strong)]" />
-              <span>معاينة التقرير الليلي للصديق</span>
+              <span>
+                {isViewingHistory
+                  ? `تقرير ${getWeekdayNameArabic(activeReportDate)} (${activeReportDate})`
+                  : 'معاينة التقرير الليلي للصديق'}
+              </span>
             </h2>
             {reportPreview && (
               <span
@@ -664,7 +777,9 @@ export function ReportsAndSettingsView({
               >
                 {reportPreview.reportSent
                   ? '🔒 تم الإرسال والقفل'
-                  : `مجدول الساعة ${reportPreview.resolvedReportTime}`}
+                  : isViewingHistory
+                    ? '📁 مؤرشف (جاهز للإرسال)'
+                    : `مجدول الساعة ${reportPreview.resolvedReportTime}`}
               </span>
             )}
           </div>
@@ -679,6 +794,7 @@ export function ReportsAndSettingsView({
               reportPreview={reportPreview}
               subjectBreakdown={subjectBreakdown}
               defaultTheme={settings?.theme ?? 'dark'}
+              onSentToTelegram={onSentToTelegram}
             />
           )}
 
@@ -804,6 +920,118 @@ export function ReportsAndSettingsView({
         </section>
       </div>
 
+      {/* 2b. Reports & Screenshots Vault */}
+      <section
+        data-testid="reports-archive-vault"
+        className="rounded-2xl mizan-card p-5 space-y-3.5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-0.5">
+            <h2 className="text-base font-extrabold flex items-center gap-2">
+              <Archive className="h-5 w-5 text-[var(--tone-purple-strong)]" />
+              <span>مخزون وأرشيف التقارير والاسكرينات (آخر 60 يوم)</span>
+            </h2>
+            <p className="text-xs text-[var(--text-muted)]">
+              كل جلساتك وتقاريرك محفوظة يومياً — تقدر ترجع لأي يوم (مثل الثلاثاء) وتحمّل اسكرينه أو تبعته لتيليجرام بضغطة.
+            </p>
+          </div>
+          {onRefreshArchive && (
+            <button
+              type="button"
+              disabled={archiveLoading}
+              onClick={() => void onRefreshArchive()}
+              className="px-3 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] text-xs font-semibold cursor-pointer disabled:opacity-50"
+            >
+              {archiveLoading ? 'جارٍ التحديث...' : 'تحديث الأرشيف'}
+            </button>
+          )}
+        </div>
+
+        {reportArchive.length === 0 ? (
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-5 text-center text-xs text-[var(--text-muted)]">
+            {archiveLoading ? 'جارٍ تحميل الأرشيف...' : 'لا توجد أيام مسجلة في الأرشيف بعد.'}
+          </div>
+        ) : (
+          <div className="space-y-2 max-h-72 overflow-y-auto mizan-scroll">
+            {reportArchive.map((item) => {
+              const isSelected = item.dateKey === activeReportDate;
+              const isTodayItem = item.dateKey === effectiveTodayKey;
+              return (
+                <div
+                  key={item.dateKey}
+                  data-testid={`archive-day-${item.dateKey}`}
+                  className={`rounded-xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 transition ${
+                    isSelected
+                      ? 'border-emerald-500/60 bg-emerald-500/10'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onChangeReportDate?.(item.dateKey)}
+                    className="flex flex-wrap items-center gap-2.5 text-start cursor-pointer"
+                  >
+                    <span className="font-extrabold text-sm">
+                      {getWeekdayNameArabic(item.dateKey)}
+                    </span>
+                    <span className="text-xs text-[var(--text-muted)] tabular-nums" dir="ltr">
+                      {item.dateKey}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs font-extrabold tabular-nums text-[var(--tone-emerald-strong)]" dir="ltr">
+                      {formatSecondsToHHMM(item.soloXpSeconds)} / {formatMinutesToHHMM(item.targetMinutes)} ({item.percentage}%)
+                    </span>
+                    {isTodayItem && (
+                      <span className="px-2 py-0.5 rounded-full border tone-blue text-[10px] font-bold">
+                        اليوم الحالي
+                      </span>
+                    )}
+                    {item.isExcused && (
+                      <span className="px-2 py-0.5 rounded-full border tone-amber text-[10px] font-bold">
+                        عذر
+                      </span>
+                    )}
+                    {item.telegramDelivered ? (
+                      <span className="px-2 py-0.5 rounded-full border tone-emerald text-[10px] font-bold">
+                        تيليجرام ✓
+                      </span>
+                    ) : item.reportSent ? (
+                      <span className="px-2 py-0.5 rounded-full border tone-emerald text-[10px] font-bold">
+                        معتمد ✓
+                      </span>
+                    ) : null}
+                  </button>
+
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onChangeReportDate?.(item.dateKey);
+                        onOpenReportScreenshotForDate?.(item.dateKey);
+                      }}
+                      data-testid={`archive-open-card-${item.dateKey}`}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-1 cursor-pointer"
+                    >
+                      <ImageIcon className="h-3.5 w-3.5" />
+                      <span>عرض الاسكرين</span>
+                    </button>
+
+                    <a
+                      href={`/api/reports/image?date=${encodeURIComponent(item.dateKey)}&download=1`}
+                      download={`mizan-report-${item.dateKey}.png`}
+                      data-testid={`archive-download-png-${item.dateKey}`}
+                      className="px-2.5 py-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)] font-semibold flex items-center gap-1"
+                    >
+                      <Download className="h-3.5 w-3.5 text-[var(--tone-blue-strong)]" />
+                      <span>PNG</span>
+                    </a>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
       {/* 3. Telegram Pairing & Web Push */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* Telegram Pairing */}
@@ -827,7 +1055,7 @@ export function ReportsAndSettingsView({
             {/* User Pair Card */}
             <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3.5 space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-bold text-sm">حسابك الشخصي (للتنبيهات والأزرار)</span>
+                <span className="font-bold text-sm">حسابك الشخصي (للتنبيهات واسكرين التقرير اليومي)</span>
                 <span
                   className={`text-xs font-bold ${
                     settings?.userTelegramChatId
@@ -838,6 +1066,12 @@ export function ReportsAndSettingsView({
                   {settings?.userTelegramChatId ? 'متصل ✓' : 'غير مربوط'}
                 </span>
               </div>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                بمجرد الربط تصلك التنبيهات واسكرين التقرير تلقائياً، وتقدر تطلب أي تقرير في أي وقت بأوامر البوت:{' '}
+                <code className="font-mono" dir="ltr">/today</code> •{' '}
+                <code className="font-mono" dir="ltr">/yesterday</code> •{' '}
+                <code className="font-mono" dir="ltr">/status</code>
+              </p>
 
               <div className="flex flex-wrap items-center gap-2">
                 <button

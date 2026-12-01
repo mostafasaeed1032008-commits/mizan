@@ -9,12 +9,14 @@ import {
   neglectLogs,
   prayerDays,
   studySessions,
+  subjects,
   type Database,
 } from '@/db';
 import {
   assembleNightlyReportData,
   buildNightlyReportText,
   getNightlyReportPreview,
+  getReportsArchive,
   resolveNightlyReportMinutes,
 } from '../report-builder';
 
@@ -332,5 +334,114 @@ describe('nightly friend report builder', () => {
     expect(resolveNightlyReportMinutes('before_sleep', '21:00', 1480)).toBe(1435);
     expect(resolveNightlyReportMinutes('before_sleep', '21:00', 10)).toBe(0);
     expect(resolveNightlyReportMinutes('fixed', 'invalid', 1500)).toBe(1435);
+  });
+
+  it('caps unclosed past-day sessions at 23:59:59 Cairo, returns subjectBreakdown, and lists historical archive items newest-first', async () => {
+    const { db, reportRows } = createInMemoryReportDbWithHandles();
+    const subjectRows = [
+      { id: 'sub-phy', key: null, name: 'فيزياء', color: '#3b82f6', sortOrder: 1, isArchived: false },
+      { id: 'sub-eng', key: null, name: 'لغة إنجليزية', color: '#10b981', sortOrder: 2, isArchived: false },
+    ];
+    const tuesdaySessions = [
+      {
+        id: 't1',
+        date: '2026-12-01',
+        subjectId: 'sub-eng',
+        blockCode: 'block_2' as const,
+        startedAt: new Date('2026-12-01T12:00:00Z'), // 14:00 Cairo
+        endedAt: new Date('2026-12-01T13:00:00Z'),   // 3600s
+        source: 'stopwatch' as const,
+        manualReason: null,
+        notes: null,
+        lastHeartbeatAt: new Date('2026-12-01T13:00:00Z'),
+      },
+      {
+        id: 't2',
+        date: '2026-12-01',
+        subjectId: 'sub-phy',
+        blockCode: 'block_5' as const,
+        startedAt: new Date('2026-12-01T21:06:12Z'), // 23:06:12 Cairo
+        endedAt: null,                               // STILL OPEN past midnight!
+        source: 'stopwatch' as const,
+        manualReason: null,
+        notes: null,
+        lastHeartbeatAt: new Date('2026-12-01T21:50:00Z'),
+      },
+    ];
+    reportRows.push({
+      id: 'rep-old',
+      date: '2026-11-29',
+      sentAt: new Date('2026-11-29T19:00:00Z'),
+      telegramMessageId: 777,
+      payloadJson: {
+        dateKey: '2026-11-29',
+        soloXpSeconds: 18000,
+        targetMinutes: 360,
+        wakeLabel: '04:45',
+        sleepLabel: '21:15',
+        isExcused: false,
+        excuseReason: null,
+        autoPausedAtReport: false,
+        blockMinutes: { block_1: 180, block_2: 30, block_3: 90 },
+        neglectLogs: [],
+        manualAdjustments: [],
+      },
+    });
+
+    const originalSelect = db.select.bind(db);
+    const customDb = {
+      ...db,
+      select: (...args: unknown[]) => {
+        const baseChain = (originalSelect as (...a: unknown[]) => {
+          from: (t: unknown) => unknown;
+        })(...args);
+        return {
+          from: (table: unknown) => {
+            if (table === subjects) {
+              const sChain = {
+                where: () => sChain,
+                orderBy: () => sChain,
+                limit: (n: number) => Promise.resolve(subjectRows.slice(0, n)),
+                then: (res: (v: unknown[]) => unknown) => Promise.resolve(subjectRows).then(res),
+              };
+              return sChain;
+            }
+            if (table === studySessions) {
+              const allSess = tuesdaySessions;
+              const sessChain = {
+                where: () => sessChain,
+                orderBy: () => sessChain,
+                limit: (n: number) => Promise.resolve(allSess.slice(0, n)),
+                then: (res: (v: unknown[]) => unknown) => Promise.resolve(allSess).then(res),
+              };
+              return sessChain;
+            }
+            return baseChain.from(table);
+          },
+        };
+      },
+    } as unknown as Database;
+
+    // 2026-12-02 02:30 Cairo (= 00:30Z): past session t2 MUST cap at 23:59:59 Cairo (21:59:59Z -> 3227s)
+    const now = new Date('2026-12-02T00:30:00Z');
+    const tuesdayPreview = await getNightlyReportPreview('2026-12-01', { db: customDb, now });
+
+    expect(tuesdayPreview.data.soloXpSeconds).toBe(3600 + 3227);
+    expect(tuesdayPreview.isLocked).toBe(true);
+    expect(tuesdayPreview.reportSent).toBe(false);
+    expect(tuesdayPreview.subjectBreakdown).toEqual([
+      expect.objectContaining({ name: 'لغة إنجليزية', seconds: 3600 }),
+      expect.objectContaining({ name: 'فيزياء', seconds: 3227 }),
+    ]);
+
+    const archive = await getReportsArchive({ db: customDb, now });
+    expect(archive.map((a) => a.dateKey)).toEqual(['2026-12-02', '2026-12-01', '2026-11-29']);
+    const tuesdayArchive = archive.find((a) => a.dateKey === '2026-12-01');
+    expect(tuesdayArchive?.soloXpSeconds).toBe(6827);
+    expect(tuesdayArchive?.sessionsCount).toBe(2);
+    expect(tuesdayArchive?.reportSent).toBe(false);
+    const nov29Archive = archive.find((a) => a.dateKey === '2026-11-29');
+    expect(nov29Archive?.reportSent).toBe(true);
+    expect(nov29Archive?.telegramDelivered).toBe(true);
   });
 });

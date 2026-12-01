@@ -8,7 +8,11 @@ import {
   validatePushSubscriptionInput,
 } from '../push';
 import { resolveNightlyReportMinutes } from '../report-builder';
-import { answerTelegramCallbackQuery, sendTelegramMessage } from '../telegram';
+import {
+  answerTelegramCallbackQuery,
+  sendTelegramMessage,
+  sendTelegramPhoto,
+} from '../telegram';
 import {
   createTestMonitoringDeps,
   evaluateMonitoringTick,
@@ -704,5 +708,106 @@ describe('monitoring state machine & endpoint guards', () => {
     expect(escRes.action).toBe('escalated');
     expect(spies.insertNeglect).toHaveBeenCalledTimes(1);
     expect(spies.sendFriend).toHaveBeenCalledTimes(1);
+  });
+
+  it('uploads PNG screenshots via sendTelegramPhoto and ignores missing tokens safely', async () => {
+    const missing = await sendTelegramPhoto('1001', Buffer.from([1, 2, 3]), {
+      token: '',
+      caption: 'تقرير',
+    });
+    expect(missing).toEqual({ ok: false, messageId: null });
+
+    let capturedUrl = '';
+    let capturedBody: FormData | null = null;
+    const mockFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      capturedUrl = String(url);
+      capturedBody = init?.body as FormData;
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 404 } }), {
+        status: 200,
+      });
+    }) as unknown as typeof fetch;
+
+    const okRes = await sendTelegramPhoto('9988', Buffer.from([137, 80, 78, 71]), {
+      token: 'bot-tok-test',
+      caption: 'A'.repeat(1500),
+      filename: 'mizan-report-2026-12-01.png',
+      fetchImpl: mockFetch,
+    });
+
+    expect(okRes).toEqual({ ok: true, messageId: 404 });
+    expect(capturedUrl).toBe('https://api.telegram.org/botbot-tok-test/sendPhoto');
+    expect(capturedBody).not.toBeNull();
+    expect(capturedBody!.get('chat_id')).toBe('9988');
+    expect((capturedBody!.get('caption') as string).length).toBe(1024);
+    expect(capturedBody!.get('photo')).toBeTruthy();
+  });
+
+  it('uses sendNightlyReportMedia when available and handles /start, /yesterday, /report, /status commands', async () => {
+    const mediaSpy = vi.fn(async () => ({
+      primaryMessageId: 555,
+      sentToUser: true,
+      sentToFriend: true,
+    }));
+    const replyPhotoSpy = vi.fn(async () => {});
+    const replyStatusSpy = vi.fn(async () => {});
+
+    const { deps, spies } = createTestMonitoringDeps({
+      userChatId: '1001',
+      friendChatId: '2002',
+      resolvedReportMin: 1260,
+    });
+    deps.sendNightlyReportMedia = mediaSpy;
+    deps.replyWithReportPhoto = replyPhotoSpy;
+    deps.replyWithStatusSummary = replyStatusSpy;
+
+    const tickRes = await evaluateMonitoringTick(new Date('2026-11-29T19:00:00Z'), deps);
+    expect(tickRes.action).toBe('nightly_report_sent');
+    expect(mediaSpy).toHaveBeenCalledTimes(1);
+    expect(spies.sendFriend).not.toHaveBeenCalled();
+    expect(spies.saveReportTelegramMessageId).toHaveBeenCalledWith({
+      dateKey: '2026-11-29',
+      messageId: 555,
+    });
+
+    // /start without token gives paired guidance instead of silent return
+    await handleTelegramUpdate(
+      { update_id: 90, message: { message_id: 90, chat: { id: 1001 }, text: '/start' } },
+      deps,
+      new Date('2026-12-02T00:10:00+02:00')
+    );
+    expect(spies.sendDirectMessage).toHaveBeenCalledWith(
+      '1001',
+      expect.stringContaining('/yesterday')
+    );
+
+    // /yesterday sends yesterday report card to requesting paired chat (including friend!)
+    await handleTelegramUpdate(
+      { update_id: 91, message: { message_id: 91, chat: { id: 2002 }, text: '/yesterday' } },
+      deps,
+      new Date('2026-12-02T00:10:00+02:00')
+    );
+    expect(replyPhotoSpy).toHaveBeenCalledWith({
+      chatId: '2002',
+      dateKey: '2026-12-01',
+    });
+
+    // /report from user sends today report card
+    await handleTelegramUpdate(
+      { update_id: 92, message: { message_id: 92, chat: { id: 1001 }, text: '/report' } },
+      deps,
+      new Date('2026-12-02T00:10:00+02:00')
+    );
+    expect(replyPhotoSpy).toHaveBeenCalledWith({
+      chatId: '1001',
+      dateKey: '2026-12-02',
+    });
+
+    // /status from user triggers live status reply
+    await handleTelegramUpdate(
+      { update_id: 93, message: { message_id: 93, chat: { id: 1001 }, text: '/status' } },
+      deps,
+      new Date('2026-12-02T00:10:00+02:00')
+    );
+    expect(replyStatusSpy).toHaveBeenCalledTimes(1);
   });
 });

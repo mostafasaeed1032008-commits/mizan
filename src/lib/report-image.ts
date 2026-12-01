@@ -10,23 +10,17 @@ import {
   getWeekdayNameArabic,
   type BlockCode,
   type NightlyReportPreviewPayload,
+  type ReportSubjectBreakdownItem,
   type SubjectItem,
 } from './ui-types';
+
+export type { ReportSubjectBreakdownItem };
 
 export interface LiveReportPreviewOptions {
   liveDateKey?: string;
   targetMinutes?: number;
   isExcused?: boolean;
   excuseReason?: string | null;
-}
-
-export interface ReportSubjectBreakdownItem {
-  subjectId: string | null;
-  name: string;
-  color: string;
-  seconds: number;
-  timeLabel: string;
-  sharePct: number;
 }
 
 export interface ReportBlockBreakdownItem {
@@ -165,7 +159,7 @@ export function deriveLiveReportPreview(
  */
 export function buildSubjectStudyBreakdown(
   sessions: ReadonlyArray<{ subjectId: string | null; durationSeconds: number }>,
-  subjects: ReadonlyArray<SubjectItem>
+  subjects: ReadonlyArray<Pick<SubjectItem, 'id' | 'name' | 'color'>>
 ): ReportSubjectBreakdownItem[] {
   const subjectMap = new Map(subjects.map((s) => [s.id, s]));
   const totals = new Map<string, { subjectId: string | null; name: string; color: string; seconds: number }>();

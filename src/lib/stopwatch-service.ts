@@ -16,6 +16,8 @@ import { ensurePrayerDay, type PrayerDayResult } from './prayer-day-service';
 import {
   addDaysToDateKey,
   cairoDateTimeToUtc,
+  computeBoundedSessionEnd,
+  computeBoundedSessionSeconds,
   getCairoDateKey,
   getCairoMinutes,
 } from './time';
@@ -309,14 +311,15 @@ function computeOrphanCloseDate(
   now: Date,
   reportSentAt?: Date | null
 ): Date {
-  // 23:59:59 in Africa/Cairo on orphanDateKey, capped at report.sentAt if that date was already reported
-  const endOfDayMs = cairoDateTimeToUtc(orphanDateKey, 1439).getTime() + 59_000;
-  let maxCloseMs = Math.min(endOfDayMs, now.getTime());
-  if (reportSentAt) {
-    maxCloseMs = Math.min(maxCloseMs, reportSentAt.getTime());
-  }
-  const clampedMs = Math.max(startedAt.getTime(), maxCloseMs);
-  return new Date(clampedMs);
+  // Always bound as a past date relative to `orphanDateKey + 1` so 23:59:59 Cairo cap applies.
+  return computeBoundedSessionEnd(
+    orphanDateKey,
+    startedAt,
+    null,
+    now,
+    addDaysToDateKey(orphanDateKey, 1),
+    reportSentAt
+  );
 }
 
 async function closeOrphanOpenSession(
@@ -358,13 +361,20 @@ function extractExecutedRows(result: unknown): unknown[] {
   return [];
 }
 
-async function hasDailyReportForDate(db: Database, dateKey: string): Promise<boolean> {
+async function findDailyReportForDate(
+  db: Database,
+  dateKey: string
+): Promise<{ id: string; sentAt: Date | null } | null> {
   const [row] = await db
-    .select({ id: dailyReports.id })
+    .select({ id: dailyReports.id, sentAt: dailyReports.sentAt })
     .from(dailyReports)
     .where(eq(dailyReports.date, dateKey))
     .limit(1);
-  return Boolean(row);
+  return row ? { id: row.id, sentAt: row.sentAt ?? null } : null;
+}
+
+async function hasDailyReportForDate(db: Database, dateKey: string): Promise<boolean> {
+  return Boolean(await findDailyReportForDate(db, dateKey));
 }
 
 async function findOpenStudySession(
@@ -381,11 +391,19 @@ async function findOpenStudySession(
 function mapSessionRow(
   row: typeof studySessions.$inferSelect,
   subjectMap: Map<string, typeof subjects.$inferSelect>,
-  now: Date
+  now: Date,
+  todayDateKey: string,
+  reportSentAt: Date | null
 ): StopwatchSessionItem {
   const subject = row.subjectId ? subjectMap.get(row.subjectId) ?? null : null;
-  const endMs = (row.endedAt ?? now).getTime();
-  const durationSeconds = Math.max(0, Math.floor((endMs - row.startedAt.getTime()) / 1000));
+  const durationSeconds = computeBoundedSessionSeconds(
+    row.date,
+    row.startedAt,
+    row.endedAt,
+    now,
+    todayDateKey,
+    reportSentAt
+  );
 
   return {
     id: row.id,
@@ -422,7 +440,7 @@ export async function getStopwatchSnapshot(
   await ensureSeeded(db);
 
   const isTargetToday = targetDateKey === todayDateKey;
-  const [settingsRows, subjectRows, rawSessions, hasReport, prayerDay] = await Promise.all([
+  const [settingsRows, subjectRows, rawSessions, reportRow, prayerDay] = await Promise.all([
     db.select().from(appSettings).where(eq(appSettings.id, 1)).limit(1),
     db.select().from(subjects).orderBy(asc(subjects.sortOrder), asc(subjects.name)),
     db
@@ -430,7 +448,7 @@ export async function getStopwatchSnapshot(
       .from(studySessions)
       .where(eq(studySessions.date, targetDateKey))
       .orderBy(asc(studySessions.startedAt)),
-    hasDailyReportForDate(db, targetDateKey),
+    findDailyReportForDate(db, targetDateKey),
     isTargetToday
       ? ensurePrayerDay(targetDateKey, { db, fetchImpl: options.fetchImpl })
       : Promise.resolve(null),
@@ -439,19 +457,22 @@ export async function getStopwatchSnapshot(
   const settingsRow = settingsRows[0];
   const dailyXpTargetMin = settingsRow?.dailyXpTargetMin ?? 360;
   const subjectMap = new Map(subjectRows.map((s) => [s.id, s]));
+  const reportSentAt = reportRow?.sentAt ?? null;
 
   const sortedRaw = [...rawSessions].sort(
     (a, b) => a.startedAt.getTime() - b.startedAt.getTime()
   );
-  const sessions = sortedRaw.map((row) => mapSessionRow(row, subjectMap, now));
-  const activeSession = sessions.find((s) => s.isActive) ?? null;
-  const todayXpSeconds = computeTodayXpSeconds(sortedRaw, now);
+  const sessions = sortedRaw.map((row) =>
+    mapSessionRow(row, subjectMap, now, todayDateKey, reportSentAt)
+  );
+  const activeSession = isTargetToday ? (sessions.find((s) => s.isActive) ?? null) : null;
+  const todayXpSeconds = sessions.reduce((acc, s) => acc + s.durationSeconds, 0);
 
   const currentBlockCode = prayerDay
     ? resolveBlockCodeForMinute(prayerDay, getCairoMinutes(now))
     : null;
   const isBlock4Protected = isTargetToday && currentBlockCode === 'block_4';
-  const isLocked = targetDateKey < todayDateKey || hasReport;
+  const isLocked = targetDateKey < todayDateKey || Boolean(reportRow);
 
   return {
     dateKey: targetDateKey,
@@ -807,8 +828,16 @@ export async function lockAndCloseAtReportTime(
 
   let autoPaused = false;
   if (openForDay) {
+    const todayDateKey = getCairoDateKey(now);
+    const boundedEnd = computeBoundedSessionEnd(
+      validDateKey,
+      openForDay.startedAt,
+      null,
+      now,
+      todayDateKey
+    );
     const effectiveEnd =
-      now.getTime() < openForDay.startedAt.getTime() ? openForDay.startedAt : now;
+      boundedEnd.getTime() < openForDay.startedAt.getTime() ? openForDay.startedAt : boundedEnd;
     const updated = await db
       .update(studySessions)
       .set({ endedAt: effectiveEnd, lastHeartbeatAt: effectiveEnd })

@@ -637,7 +637,136 @@ async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) 
         return route.fulfill({ json: { forDate: body.forDate, tasks: tomorrowTasks } });
       }
 
+      if (pathname === '/api/reports/archive') {
+        const yesterdayKey = addDays(todayKey, -1);
+        const xpSecs = computeXpSeconds();
+        return route.fulfill({
+          json: {
+            items: [
+              {
+                dateKey: todayKey,
+                soloXpSeconds: xpSecs,
+                targetMinutes: settings.dailyXpTargetMin,
+                percentage: Math.round((xpSecs / (settings.dailyXpTargetMin * 60)) * 100),
+                sessionsCount: sessions.length,
+                neglectCount: 0,
+                isExcused,
+                reportSent: isLocked,
+                sentAt: isLocked ? new Date().toISOString() : null,
+                telegramDelivered: false,
+              },
+              {
+                dateKey: yesterdayKey,
+                soloXpSeconds: 28280,
+                targetMinutes: settings.dailyXpTargetMin,
+                percentage: Math.round((28280 / (settings.dailyXpTargetMin * 60)) * 100),
+                sessionsCount: 6,
+                neglectCount: 0,
+                isExcused: false,
+                reportSent: true,
+                sentAt: new Date().toISOString(),
+                telegramDelivered: true,
+              },
+            ],
+          },
+        });
+      }
+
+      if (pathname === '/api/reports/send-telegram') {
+        if ((req.headers()['content-type'] ?? '').includes('application/json')) {
+          const json = (req.postDataJSON() ?? {}) as { mode?: string; dateKey?: string };
+          if (json.mode === 'auto_check') {
+            return route.fulfill({
+              json: { ok: true, mode: 'auto_check', caughtUpYesterday: false, sentToday: false },
+            });
+          }
+        }
+        return route.fulfill({
+          json: {
+            ok: true,
+            dateKey: todayKey,
+            sentToUser: true,
+            sentToFriend: false,
+            photoSent: true,
+            userPaired: true,
+            friendPaired: false,
+          },
+        });
+      }
+
+      if (pathname === '/api/reports/image') {
+        const tinyPng = Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+          'base64'
+        );
+        return route.fulfill({ status: 200, contentType: 'image/png', body: tinyPng });
+      }
+
       if (pathname === '/api/reports/preview') {
+        const reqDate = url.searchParams.get('date') ?? todayKey;
+        const yesterdayKey = addDays(todayKey, -1);
+        if (reqDate === yesterdayKey) {
+          const yText = [
+            `📊 تقرير الميزان الليلي — ${yesterdayKey}`,
+            `⏱️ صافي المذاكرة الفردية (Solo XP): 07:51 / 06:00 (131%)`,
+            `🗓️ مواعيد اليوم: الاستيقاظ 04:46 | النوم 21:16`,
+            '✅ حالة اليوم: يوم التزام عادي',
+            '',
+            '📚 توزيع البلوكات:',
+            '• البلوك 1 (الصباحي): 0 دقيقة',
+            '• البلوك 2 (منتصف اليوم): 122 دقيقة',
+            '• البلوك 3 (المسائي): 171 دقيقة',
+            '• وقت إضافي (خارج البلوكات 1–3): 177 دقيقة',
+            '',
+            '✅ صفر حالات إهمال',
+            '',
+            '📝 التعديلات اليدوية: لا يوجد',
+          ].join('\n');
+          return route.fulfill({
+            json: {
+              dateKey: yesterdayKey,
+              data: {
+                dateKey: yesterdayKey,
+                soloXpSeconds: 28280,
+                targetMinutes: settings.dailyXpTargetMin,
+                wakeLabel: '04:46',
+                sleepLabel: '21:16',
+                isExcused: false,
+                excuseReason: null,
+                autoPausedAtReport: false,
+                blockMinutes: { block_1: 0, block_2: 122, block_3: 171 },
+                extraMinutes: 177,
+                neglectLogs: [],
+                manualAdjustments: [],
+              },
+              percentage: Math.round((28280 / (settings.dailyXpTargetMin * 60)) * 100),
+              previewText: yText,
+              isLocked: true,
+              reportSent: true,
+              sentAt: new Date().toISOString(),
+              resolvedReportTime: '21:01',
+              neglectLogs: [],
+              subjectBreakdown: [
+                {
+                  subjectId: subjects[0].id,
+                  name: subjects[0].name,
+                  color: subjects[0].color,
+                  seconds: 28280,
+                  timeLabel: '07:51',
+                  sharePct: 100,
+                },
+              ],
+              weeklyDays: Array.from({ length: 7 }, (_, i) => ({
+                dateKey: addDays(yesterdayKey, i - 6),
+                soloXpSeconds: i === 6 ? 28280 : 0,
+                targetMinutes: settings.dailyXpTargetMin,
+                isExcused: false,
+                neglectCount: 0,
+              })),
+            },
+          });
+        }
+
         const xpSecs = computeXpSeconds();
         const xpLabel = formatSecondsHHMM(xpSecs);
         const previewText = [
@@ -867,6 +996,21 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     ]);
     expect(pngDownload.suggestedFilename()).toBe(`mizan-report-${getCairoDateKey()}.png`);
     await expect(page.getByTestId('report-image-feedback')).toContainText('تم تحميل صورة التقرير PNG');
+
+    // One-click Telegram screenshot send + Archive Vault browsing back & forth to yesterday
+    await page.getByTestId('report-send-telegram-btn').click();
+    await expect(page.getByTestId('report-image-feedback')).toContainText('لحسابك على تيليجرام');
+
+    await expect(page.getByTestId('reports-archive-vault')).toContainText('07:51');
+    await page.getByTestId('report-jump-yesterday-btn').click();
+    await expect(page.getByTestId('historical-report-banner')).toBeVisible();
+    await expect(visualCard).toContainText('07:51');
+    await expect(reportPreview).toContainText('07:51');
+    // TopStatusBar WhatsApp remains anchored to TODAY's live report even while browsing yesterday!
+    const topWaHrefDuringHistory = await page.getByTestId('topbar-whatsapp-report-btn').getAttribute('href');
+    expect(decodeURIComponent(topWaHrefDuringHistory ?? '')).toContain(getCairoDateKey());
+    await page.getByTestId('report-back-today-btn').click();
+    await expect(page.getByTestId('historical-report-banner')).toBeHidden();
 
     await page.getByTestId('topbar-screenshot-report-btn').click();
     await expect(page.getByTestId('report-screenshot-modal')).toBeVisible();

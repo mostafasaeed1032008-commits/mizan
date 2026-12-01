@@ -13,7 +13,7 @@ import {
   stopwatchSessionsToCalendarSessions,
 } from '@/lib/calendar-sync';
 import { buildSubjectStudyBreakdown, deriveLiveReportPreview } from '@/lib/report-image';
-import { addDaysToDateKey, getCairoDateKey, getCairoSecondsOfDay } from '@/lib/time';
+import { addDaysToDateKey, getCairoDateKey, getCairoSecondsOfDay, parseHHMM } from '@/lib/time';
 import {
   ApiClientError,
   apiJson,
@@ -28,6 +28,7 @@ import {
   type NightlyReportPreviewPayload,
   type PrayerDayResult,
   type PushStatusPayload,
+  type ReportArchiveItem,
   type StopwatchSessionItem,
   type StopwatchSnapshot,
   type SubjectItem,
@@ -70,6 +71,12 @@ export function DashboardClient() {
   const [serverClockOffsetMs, setServerClockOffsetMs] = useState<number>(0);
   const [habitsData, setHabitsData] = useState<DailyHabitsAndTasksPayload | null>(null);
   const [reportPreview, setReportPreview] = useState<NightlyReportPreviewPayload | null>(null);
+  const [reportDateKey, setReportDateKey] = useState<string>(() => getCairoDateKey());
+  const [historicalReportPreview, setHistoricalReportPreview] =
+    useState<NightlyReportPreviewPayload | null>(null);
+  const [reportArchive, setReportArchive] = useState<ReportArchiveItem[]>([]);
+  const [archiveLoading, setArchiveLoading] = useState(false);
+  const [modalDateKey, setModalDateKey] = useState<string | null>(null);
   const [pushStatus, setPushStatus] = useState<PushStatusPayload | null>(null);
 
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -86,6 +93,7 @@ export function DashboardClient() {
   const [reportModalOpen, setReportModalOpen] = useState(false);
 
   const hasInitialSubjectChoiceRef = useRef(false);
+  const autoCheckStampRef = useRef<string>('');
   const prevActiveSessionIdRef = useRef<string | null | undefined>(undefined);
   const selectedSubjectIdRef = useRef<string>('');
   const subjectsRef = useRef<SubjectItem[]>([]);
@@ -288,6 +296,32 @@ export function DashboardClient() {
     [handleApiError]
   );
 
+  const fetchHistoricalReportPreview = useCallback(
+    async (dateKey: string) => {
+      try {
+        const preview = await apiJson<NightlyReportPreviewPayload>(
+          `/api/reports/preview?date=${encodeURIComponent(dateKey)}`
+        );
+        setHistoricalReportPreview(preview);
+      } catch (error) {
+        handleApiError(error, 'تعذر تحميل تقرير اليوم المحدد');
+      }
+    },
+    [handleApiError]
+  );
+
+  const fetchReportArchive = useCallback(async () => {
+    setArchiveLoading(true);
+    try {
+      const payload = await apiJson<{ items: ReportArchiveItem[] }>('/api/reports/archive?days=60');
+      setReportArchive(payload.items ?? []);
+    } catch (error) {
+      handleApiError(error, 'تعذر تحميل أرشيف التقارير');
+    } finally {
+      setArchiveLoading(false);
+    }
+  }, [handleApiError]);
+
   const fetchSettingsAndPush = useCallback(async () => {
     try {
       const [cfg, push] = await Promise.all([
@@ -303,9 +337,13 @@ export function DashboardClient() {
 
   const fetchReportsAndSettings = useCallback(
     async (dateKey: string) => {
-      await Promise.all([fetchReportPreviewOnly(dateKey), fetchSettingsAndPush()]);
+      await Promise.all([
+        fetchReportPreviewOnly(dateKey),
+        fetchReportArchive(),
+        fetchSettingsAndPush(),
+      ]);
     },
-    [fetchReportPreviewOnly, fetchSettingsAndPush]
+    [fetchReportPreviewOnly, fetchReportArchive, fetchSettingsAndPush]
   );
 
   // Sync theme attribute on <html>
@@ -327,6 +365,44 @@ export function DashboardClient() {
     return () => window.clearTimeout(t);
   }, [todayDateKey, fetchStopwatch, fetchHabits, fetchReportsAndSettings]);
 
+  // Background check for missed-yesterday catch-up & overdue nightly Telegram report delivery
+  useEffect(() => {
+    if (!reportPreview || reportPreview.dateKey !== todayDateKey) return;
+    let isPastCutoff = false;
+    try {
+      const nowMinutes = getCairoSecondsOfDay(new Date(Date.now() + serverClockOffsetRef.current)) / 60;
+      isPastCutoff = nowMinutes >= parseHHMM(reportPreview.resolvedReportTime);
+    } catch {
+      isPastCutoff = false;
+    }
+
+    const phase = isPastCutoff && !reportPreview.reportSent ? 'due' : 'boot';
+    const stamp = `${todayDateKey}:${phase}`;
+    if (autoCheckStampRef.current === stamp) return;
+    autoCheckStampRef.current = stamp;
+
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const res = await apiJson<{
+            caughtUpYesterday?: boolean;
+            sentToday?: boolean;
+          }>('/api/reports/send-telegram', {
+            method: 'POST',
+            body: JSON.stringify({ mode: 'auto_check' }),
+          });
+          if (res?.caughtUpYesterday || res?.sentToday) {
+            await Promise.all([fetchReportPreviewOnly(todayDateKey), fetchReportArchive()]);
+          }
+        } catch {
+          // Silent background guard: ignore transient network or mock failures
+        }
+      })();
+    }, 800);
+
+    return () => window.clearTimeout(timer);
+  }, [reportPreview, todayDateKey, fetchReportPreviewOnly, fetchReportArchive]);
+
   // Load calendar range on mount and whenever selected date or day/week mode changes
   useEffect(() => {
     const t = window.setTimeout(() => {
@@ -346,6 +422,7 @@ export function DashboardClient() {
       if (currentCairoKey !== todayDateKey) {
         setTodayDateKey(currentCairoKey);
         setSelectedDateKey(currentCairoKey);
+        setReportDateKey((prev) => (prev === todayDateKey ? currentCairoKey : prev));
       }
     }, tickIntervalMs);
     return () => window.clearInterval(id);
@@ -1074,19 +1151,59 @@ export function DashboardClient() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [reportModalOpen]);
 
+  const handleChangeReportDate = useCallback(
+    (nextDate: string) => {
+      const clamped = nextDate > todayDateKey ? todayDateKey : nextDate;
+      setReportDateKey(clamped);
+      if (clamped === todayDateKey) {
+        void fetchReportPreviewOnly(todayDateKey);
+      } else {
+        void fetchHistoricalReportPreview(clamped);
+      }
+    },
+    [todayDateKey, fetchReportPreviewOnly, fetchHistoricalReportPreview]
+  );
+
   const handleChangeTab = useCallback(
     (tab: ActiveTab) => {
       setActiveTab(tab);
       if (tab === 'reports') {
         void fetchReportPreviewOnly(todayDateKey);
+        void fetchReportArchive();
+        if (reportDateKey !== todayDateKey) {
+          void fetchHistoricalReportPreview(reportDateKey);
+        }
       }
     },
-    [fetchReportPreviewOnly, todayDateKey]
+    [fetchReportPreviewOnly, fetchReportArchive, fetchHistoricalReportPreview, todayDateKey, reportDateKey]
   );
+
   const handleOpenReportScreenshot = useCallback(() => {
+    setModalDateKey(todayDateKey);
     setReportModalOpen(true);
     void fetchReportPreviewOnly(todayDateKey);
   }, [fetchReportPreviewOnly, todayDateKey]);
+
+  const handleOpenReportScreenshotForDate = useCallback(
+    (dateKey: string) => {
+      setModalDateKey(dateKey);
+      setReportModalOpen(true);
+      if (dateKey === todayDateKey) {
+        void fetchReportPreviewOnly(todayDateKey);
+      } else {
+        void fetchHistoricalReportPreview(dateKey);
+      }
+    },
+    [fetchReportPreviewOnly, fetchHistoricalReportPreview, todayDateKey]
+  );
+
+  const handleAfterTelegramSend = useCallback(async () => {
+    await Promise.all([
+      fetchReportPreviewOnly(todayDateKey),
+      fetchReportArchive(),
+      ...(reportDateKey !== todayDateKey ? [fetchHistoricalReportPreview(reportDateKey)] : []),
+    ]);
+  }, [fetchReportPreviewOnly, fetchReportArchive, fetchHistoricalReportPreview, todayDateKey, reportDateKey]);
   const handleNavigateDate = useCallback(
     (delta: number) => setSelectedDateKey((prev) => addDaysToDateKey(prev, delta)),
     []
@@ -1393,13 +1510,25 @@ export function DashboardClient() {
 
         {activeTab === 'reports' && (
           <ReportsAndSettingsView
-            reportPreview={liveReportPreview}
-            subjectBreakdown={subjectBreakdown}
+            reportPreview={reportDateKey === todayDateKey ? liveReportPreview : historicalReportPreview}
+            subjectBreakdown={
+              reportDateKey === todayDateKey
+                ? subjectBreakdown
+                : (historicalReportPreview?.subjectBreakdown ?? [])
+            }
+            todayDateKey={todayDateKey}
+            reportDateKey={reportDateKey}
+            reportArchive={reportArchive}
+            archiveLoading={archiveLoading}
             settings={settings}
             subjects={subjects}
             allHabits={habitsData?.allHabits ?? []}
             pushStatus={pushStatus}
             loading={reportsLoading}
+            onChangeReportDate={handleChangeReportDate}
+            onRefreshArchive={fetchReportArchive}
+            onSentToTelegram={handleAfterTelegramSend}
+            onOpenReportScreenshotForDate={handleOpenReportScreenshotForDate}
             onSaveSettings={handleSaveSettings}
             onCreateSubject={handleCreateSubject}
             onUpdateSubject={handleUpdateSubject}
@@ -1469,41 +1598,88 @@ export function DashboardClient() {
       )}
 
       {/* Minimal Report Screenshot Modal */}
-      {reportModalOpen && liveReportPreview && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="اسكرين التقرير اليومي"
-          data-testid="report-screenshot-modal"
-          onClick={() => setReportModalOpen(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm overflow-y-auto"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-2xl rounded-3xl mizan-card p-5 sm:p-6 space-y-4 my-auto"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-base sm:text-lg font-extrabold">
-                مشاركة التقرير اليومي كصورة (اسكرين مينيمال)
-              </h2>
-              <button
-                type="button"
-                onClick={() => setReportModalOpen(false)}
-                aria-label="إغلاق نافذة الاسكرين"
-                className="p-1.5 rounded-xl hover:bg-[var(--bg-surface-hover)] text-[var(--text-muted)] cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+      {reportModalOpen && liveReportPreview && (() => {
+        const yesterdayDateKey = addDaysToDateKey(todayDateKey, -1);
+        const activeModalDate = modalDateKey ?? todayDateKey;
+        const activeModalPreview =
+          activeModalDate === todayDateKey
+            ? liveReportPreview
+            : historicalReportPreview?.dateKey === activeModalDate
+              ? historicalReportPreview
+              : null;
+        const activeModalSubjects =
+          activeModalDate === todayDateKey
+            ? subjectBreakdown
+            : (activeModalPreview?.subjectBreakdown ?? []);
 
-            <ReportShareCard
-              reportPreview={liveReportPreview}
-              subjectBreakdown={subjectBreakdown}
-              defaultTheme={activeTheme}
-            />
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="اسكرين التقرير اليومي"
+            data-testid="report-screenshot-modal"
+            onClick={() => setReportModalOpen(false)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm overflow-y-auto"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-2xl rounded-3xl mizan-card p-5 sm:p-6 space-y-4 my-auto"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-base sm:text-lg font-extrabold">
+                  مشاركة التقرير كاسكرين مينيمال
+                </h2>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleOpenReportScreenshotForDate(todayDateKey)}
+                    className={`px-2.5 py-1 rounded-xl text-xs font-bold cursor-pointer transition ${
+                      activeModalDate === todayDateKey
+                        ? 'bg-emerald-600 text-white'
+                        : 'border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] text-[var(--text-muted)]'
+                    }`}
+                  >
+                    اليوم ({todayDateKey.slice(5)})
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="modal-jump-yesterday-btn"
+                    onClick={() => handleOpenReportScreenshotForDate(yesterdayDateKey)}
+                    className={`px-2.5 py-1 rounded-xl text-xs font-bold cursor-pointer transition ${
+                      activeModalDate === yesterdayDateKey
+                        ? 'bg-blue-600 text-white'
+                        : 'border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] text-[var(--text-muted)]'
+                    }`}
+                  >
+                    أمس ({yesterdayDateKey.slice(5)})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReportModalOpen(false)}
+                    aria-label="إغلاق نافذة الاسكرين"
+                    className="p-1.5 rounded-xl hover:bg-[var(--bg-surface-hover)] text-[var(--text-muted)] cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              {activeModalPreview ? (
+                <ReportShareCard
+                  reportPreview={activeModalPreview}
+                  subjectBreakdown={activeModalSubjects}
+                  defaultTheme={activeTheme}
+                  onSentToTelegram={handleAfterTelegramSend}
+                />
+              ) : (
+                <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-8 text-center text-sm text-[var(--text-muted)]">
+                  جارٍ تحميل اسكرين وتقرير {activeModalDate}...
+                </div>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Fullscreen Focus Overlay */}
       <FocusOverlay

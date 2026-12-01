@@ -7,6 +7,7 @@ import {
   getDb,
   monitoringState,
   neglectLogs,
+  prayerDays,
   studySessions,
   type BlockCode,
   type Database,
@@ -19,11 +20,17 @@ import { sendWebPushToAll, type PushPayload } from './push';
 import {
   assembleNightlyReportData,
   formatBlockCodeLabel,
+  formatSecondsToHHMM,
+  getNightlyReportPreview,
   resolveNightlyReportMinutes,
 } from './report-builder';
+import { computeStudyCompletionPercent } from './report-format';
+import { formatReportImageFilename } from './report-image';
+import { renderServerReportCardPng } from './report-server-image';
 import { computeActiveStrictWindows, type StrictWindow } from './schedule';
 import {
   DayLockedError,
+  getStopwatchSnapshot,
   heartbeatStopwatch,
   lockAndCloseAtReportTime,
   pauseStopwatch,
@@ -34,15 +41,18 @@ import {
   buildRunawayPingKeyboard,
   buildStrictPingKeyboard,
   sendTelegramMessage,
+  sendTelegramPhoto,
   type TelegramInlineKeyboardMarkup,
   type TelegramUpdate,
 } from './telegram';
 import {
+  addDaysToDateKey,
   cairoDateTimeToUtc,
   formatMinutesToHHMM,
   getCairoDateKey,
   getCairoMinutes,
 } from './time';
+import type { NightlyReportPreviewPayload } from './ui-types';
 
 const IDLE_PING_THRESHOLD_MS = 10 * 60_000;
 const ESCALATION_THRESHOLD_MS = 15 * 60_000;
@@ -133,6 +143,18 @@ export interface MonitoringDeps {
     now: Date;
   }): Promise<void>;
   bindTelegramChat(input: { role: 'user' | 'friend'; chatId: string }): Promise<void>;
+  sendNightlyReportMedia?: (input: {
+    dateKey: string;
+    text: string;
+    now: Date;
+    autoPausedAtReport: boolean;
+  }) => Promise<{
+    primaryMessageId: number | null;
+    sentToUser: boolean;
+    sentToFriend: boolean;
+  }>;
+  replyWithReportPhoto?: (input: { chatId: string; dateKey: string }) => Promise<void>;
+  replyWithStatusSummary?: (input: { chatId: string; now: Date }) => Promise<void>;
 }
 
 export type MonitorTickAction =
@@ -266,7 +288,18 @@ export async function evaluateMonitoringTick(
       return { action: 'day_already_reported', dateKey };
     }
 
-    const messageId = await deps.sendFriend(text);
+    let messageId: number | null = null;
+    if (deps.sendNightlyReportMedia) {
+      const delivery = await deps.sendNightlyReportMedia({
+        dateKey,
+        text,
+        now,
+        autoPausedAtReport: autoPaused,
+      });
+      messageId = delivery.primaryMessageId;
+    } else {
+      messageId = await deps.sendFriend(text);
+    }
     if (messageId !== null) {
       await deps.saveReportTelegramMessageId({ dateKey, messageId });
     }
@@ -594,11 +627,24 @@ export async function handleTelegramUpdate(
       return;
     }
 
-    // Pairing command: `/start <token>`
+    // Pairing command: `/start <token>` or bare `/start`
     const startMatch = /^\/start(?:@\S+)?(?:\s+(\S+))?/i.exec(text);
     if (startMatch) {
       const token = startMatch[1]?.trim() ?? '';
       if (!token) {
+        const alreadyUser = Boolean(ctx.userTelegramChatId && chatId === ctx.userTelegramChatId);
+        const alreadyFriend = Boolean(ctx.friendTelegramChatId && chatId === ctx.friendTelegramChatId);
+        if (alreadyUser || alreadyFriend) {
+          await deps.sendDirectMessage(
+            chatId,
+            '👋 أهلاً بك في بوت ميزان! الحساب مربوط ويعمل بنجاح.\n\nالأوامر المتاحة:\n• /today أو /report — إرسال اسكرين وتقرير اليوم\n• /yesterday — إرسال اسكرين وتقرير الأمس\n• /status — ملخص ساعات اليوم الحالي'
+          );
+        } else {
+          await deps.sendDirectMessage(
+            chatId,
+            '👋 أهلاً بك في بوت ميزان! لربط حسابك افتح التطبيق ← 📊 التقارير ← ولّد كود الربط وأرسل الأمر:\n/start <الكود>'
+          );
+        }
         return;
       }
 
@@ -606,7 +652,7 @@ export async function handleTelegramUpdate(
         await deps.bindTelegramChat({ role: 'user', chatId });
         await deps.sendDirectMessage(
           chatId,
-          '✅ تم ربط حسابك الشخصي بنجاح! ستصلك تنبيهات المذاكرة والتقارير التلقائية هنا.'
+          '✅ تم ربط حسابك الشخصي بنجاح! ستصلك تنبيهات المذاكرة واسكرينات التقارير التلقائية هنا.\n\nيمكنك أيضاً استخدام: /today ، /yesterday ، /status'
         );
         return;
       }
@@ -615,7 +661,7 @@ export async function handleTelegramUpdate(
         await deps.bindTelegramChat({ role: 'friend', chatId });
         await deps.sendDirectMessage(
           chatId,
-          '✅ تم ربط حساب الصديق المتابع بنجاح! ستصلك تنبيهات الميزان والتقرير الليلي اليومي هنا.'
+          '✅ تم ربط حساب الصديق المتابع بنجاح! ستصلك تنبيهات الميزان واسكرين التقرير الليلي هنا.\n\nيمكنك أيضاً طلب التقرير بـ /today أو /yesterday'
         );
         return;
       }
@@ -623,8 +669,45 @@ export async function handleTelegramUpdate(
       return;
     }
 
-    // All other text messages are accepted strictly from the paired user chat ID
-    if (!ctx.userTelegramChatId || chatId !== ctx.userTelegramChatId) {
+    const isPairedUser = Boolean(ctx.userTelegramChatId && chatId === ctx.userTelegramChatId);
+    const isPairedFriend = Boolean(ctx.friendTelegramChatId && chatId === ctx.friendTelegramChatId);
+    const lowerCmd = text.split(/\s+/)[0]?.toLowerCase().replace(/@\S+$/, '') ?? '';
+
+    // Both paired user & paired friend may request today's / yesterday's privacy-safe report card
+    if ((isPairedUser || isPairedFriend) && (lowerCmd === '/today' || lowerCmd === '/report')) {
+      if (deps.replyWithReportPhoto) {
+        await deps.replyWithReportPhoto({ chatId, dateKey: ctx.dateKey });
+      }
+      return;
+    }
+
+    if ((isPairedUser || isPairedFriend) && lowerCmd === '/yesterday') {
+      if (deps.replyWithReportPhoto) {
+        await deps.replyWithReportPhoto({
+          chatId,
+          dateKey: addDaysToDateKey(ctx.dateKey, -1),
+        });
+      }
+      return;
+    }
+
+    // All personal commands & excuse replies are restricted strictly to the paired user chat ID
+    if (!isPairedUser) {
+      return;
+    }
+
+    if (lowerCmd === '/status') {
+      if (deps.replyWithStatusSummary) {
+        await deps.replyWithStatusSummary({ chatId, now });
+      }
+      return;
+    }
+
+    if (lowerCmd === '/help') {
+      await deps.sendDirectMessage(
+        chatId,
+        'الأوامر المتاحة في بوت ميزان:\n• /today أو /report — إرسال اسكرين وتقرير اليوم\n• /yesterday — إرسال اسكرين وتقرير الأمس\n• /status — عرض وضع العداد وساعات اليوم'
+      );
       return;
     }
 
@@ -1113,6 +1196,372 @@ export function createProductionMonitoringDeps(
           .where(eq(appSettings.id, 1));
       }
     },
+
+    async sendNightlyReportMedia({ dateKey, now, autoPausedAtReport }) {
+      const delivery = await deliverReportToTelegramTargets({
+        dateKey,
+        target: 'both',
+        autoPausedAtReport,
+        db,
+        now,
+        botToken: options.botToken,
+        fetchImpl: options.fetchImpl,
+      });
+      return {
+        primaryMessageId: delivery.friendMessageId ?? delivery.userMessageId,
+        sentToUser: delivery.sentToUser,
+        sentToFriend: delivery.sentToFriend,
+      };
+    },
+
+    async replyWithReportPhoto({ chatId, dateKey }) {
+      const preview = await getNightlyReportPreview(dateKey, {
+        db,
+        now: options.now ?? new Date(),
+        fetchImpl: options.fetchImpl,
+      });
+      await sendReportPhotoOrTextToChat({
+        chatId,
+        preview,
+        text: preview.previewText,
+        botToken: options.botToken,
+        fetchImpl: options.fetchImpl,
+      });
+    },
+
+    async replyWithStatusSummary({ chatId, now }) {
+      const snap = await getStopwatchSnapshot(getCairoDateKey(now), {
+        db,
+        now,
+        fetchImpl: options.fetchImpl,
+      });
+      const pct = computeStudyCompletionPercent(snap.todayXpSeconds, snap.dailyXpTargetMin);
+      const studiedLabel = formatSecondsToHHMM(snap.todayXpSeconds);
+      const targetLabel = formatMinutesToHHMM(snap.dailyXpTargetMin);
+      const statusLine = snap.activeSession
+        ? `▶️ العداد يعمل الآن (${snap.activeSession.subjectName ?? 'مذاكرة عامة'})`
+        : snap.isLocked
+          ? '🔒 تم إغلاق اليوم وإصدار التقرير'
+          : '⏸ العداد متوقف حالياً';
+
+      await sendTelegramMessage(
+        chatId,
+        `📊 ملخص اليوم (${snap.dateKey})\n⏱️ المذاكرة الفردية: ${studiedLabel} / ${targetLabel} (${pct}%)\n${statusLine}`,
+        {
+          token: options.botToken,
+          fetchImpl: options.fetchImpl,
+        }
+      );
+    },
+  };
+}
+
+async function sendReportPhotoOrTextToChat(input: {
+  chatId: string;
+  preview: NightlyReportPreviewPayload;
+  text: string;
+  pngBuffer?: Buffer | null;
+  botToken?: string;
+  fetchImpl?: typeof fetch;
+}): Promise<{ messageId: number | null; photoSent: boolean }> {
+  let png = input.pngBuffer ?? null;
+  if (!png) {
+    try {
+      png = await renderServerReportCardPng(input.preview, input.preview.subjectBreakdown);
+    } catch (error) {
+      console.error('Server PNG report card render failed, falling back to text:', error);
+    }
+  }
+
+  if (png) {
+    const filename = formatReportImageFilename(input.preview.dateKey);
+    if (input.text.length <= 1024) {
+      const photoRes = await sendTelegramPhoto(input.chatId, png, {
+        caption: input.text,
+        filename,
+        token: input.botToken,
+        fetchImpl: input.fetchImpl,
+      });
+      if (photoRes.ok) {
+        return { messageId: photoRes.messageId, photoSent: true };
+      }
+    } else {
+      const shortCaption = `📊 اسكرين تقرير الميزان — ${input.preview.dateKey} (${input.preview.percentage}%)`;
+      const photoRes = await sendTelegramPhoto(input.chatId, png, {
+        caption: shortCaption,
+        filename,
+        token: input.botToken,
+        fetchImpl: input.fetchImpl,
+      });
+      const msgRes = await sendTelegramMessage(input.chatId, input.text, {
+        token: input.botToken,
+        fetchImpl: input.fetchImpl,
+      });
+      if (photoRes.ok || msgRes.ok) {
+        return {
+          messageId: photoRes.messageId ?? msgRes.messageId,
+          photoSent: photoRes.ok,
+        };
+      }
+    }
+  }
+
+  const fallback = await sendTelegramMessage(input.chatId, input.text, {
+    token: input.botToken,
+    fetchImpl: input.fetchImpl,
+  });
+  return { messageId: fallback.messageId, photoSent: false };
+}
+
+export interface DeliverTelegramReportOptions {
+  dateKey: string;
+  target?: 'both' | 'user' | 'friend';
+  pngBuffer?: Buffer | null;
+  autoPausedAtReport?: boolean;
+  captionPrefix?: string;
+  db?: Database;
+  now?: Date;
+  botToken?: string;
+  fetchImpl?: typeof fetch;
+}
+
+export interface DeliverTelegramReportResult {
+  dateKey: string;
+  userPaired: boolean;
+  friendPaired: boolean;
+  sentToUser: boolean;
+  sentToFriend: boolean;
+  userMessageId: number | null;
+  friendMessageId: number | null;
+  photoSent: boolean;
+  preview: NightlyReportPreviewPayload;
+}
+
+/**
+ * Renders (or uses a provided PNG buffer) and delivers the minimal report screenshot
+ * plus report text to the paired user and/or friend Telegram chats.
+ */
+export async function deliverReportToTelegramTargets(
+  options: DeliverTelegramReportOptions
+): Promise<DeliverTelegramReportResult> {
+  const db = options.db ?? getDb();
+  const now = options.now ?? new Date();
+  const target = options.target ?? 'both';
+
+  await ensureSeeded(db);
+
+  const [settingsRows, preview] = await Promise.all([
+    db.select().from(appSettings).where(eq(appSettings.id, 1)).limit(1),
+    getNightlyReportPreview(options.dateKey, {
+      db,
+      now,
+      autoPausedAtReport: options.autoPausedAtReport,
+      fetchImpl: options.fetchImpl,
+    }),
+  ]);
+
+  const settings = settingsRows[0];
+  const userChatId = settings?.userTelegramChatId ?? null;
+  const friendChatId = settings?.friendTelegramChatId ?? null;
+
+  let pngBuffer = options.pngBuffer ?? null;
+  if (!pngBuffer && ((target !== 'friend' && userChatId) || (target !== 'user' && friendChatId))) {
+    try {
+      pngBuffer = await renderServerReportCardPng(preview, preview.subjectBreakdown);
+    } catch (error) {
+      console.error('Server PNG card render failed before Telegram send:', error);
+    }
+  }
+
+  const fullText = options.captionPrefix
+    ? `${options.captionPrefix}\n\n${preview.previewText}`
+    : preview.previewText;
+
+  let userMessageId: number | null = null;
+  let friendMessageId: number | null = null;
+  let sentToUser = false;
+  let sentToFriend = false;
+  let photoSent = false;
+
+  if ((target === 'both' || target === 'friend') && friendChatId) {
+    const res = await sendReportPhotoOrTextToChat({
+      chatId: friendChatId,
+      preview,
+      text: fullText,
+      pngBuffer,
+      botToken: options.botToken,
+      fetchImpl: options.fetchImpl,
+    });
+    friendMessageId = res.messageId;
+    sentToFriend = res.messageId !== null;
+    if (res.photoSent) photoSent = true;
+  }
+
+  if ((target === 'both' || target === 'user') && userChatId) {
+    const res = await sendReportPhotoOrTextToChat({
+      chatId: userChatId,
+      preview,
+      text: fullText,
+      pngBuffer,
+      botToken: options.botToken,
+      fetchImpl: options.fetchImpl,
+    });
+    userMessageId = res.messageId;
+    sentToUser = res.messageId !== null;
+    if (res.photoSent) photoSent = true;
+  }
+
+  return {
+    dateKey: preview.dateKey,
+    userPaired: Boolean(userChatId),
+    friendPaired: Boolean(friendChatId),
+    sentToUser,
+    sentToFriend,
+    userMessageId,
+    friendMessageId,
+    photoSent,
+    preview,
+  };
+}
+
+/**
+ * Finalizes, archives (`daily_reports`), and dispatches yesterday's nightly report +
+ * screenshot if midnight crossed without an automated cron run — only when yesterday
+ * had actual study sessions, neglect events, or an approved excuse day.
+ */
+export async function catchUpMissedPreviousDayReport(
+  now: Date = new Date(),
+  options: ProductionMonitoringOptions = {}
+): Promise<{ caughtUp: boolean; dateKey: string }> {
+  const db = options.db ?? getDb();
+  const todayKey = getCairoDateKey(now);
+  const yesterdayKey = addDaysToDateKey(todayKey, -1);
+
+  await ensureSeeded(db);
+
+  const [existingReportRows, sessionRows, neglectRows, prayerDayRows] = await Promise.all([
+    db
+      .select({ id: dailyReports.id })
+      .from(dailyReports)
+      .where(eq(dailyReports.date, yesterdayKey))
+      .limit(1),
+    db
+      .select({ id: studySessions.id })
+      .from(studySessions)
+      .where(eq(studySessions.date, yesterdayKey))
+      .limit(1),
+    db
+      .select({ id: neglectLogs.id })
+      .from(neglectLogs)
+      .where(eq(neglectLogs.date, yesterdayKey))
+      .limit(1),
+    db
+      .select({ isExcused: prayerDays.isExcused })
+      .from(prayerDays)
+      .where(eq(prayerDays.date, yesterdayKey))
+      .limit(1),
+  ]);
+
+  if (existingReportRows.length > 0) {
+    return { caughtUp: false, dateKey: yesterdayKey };
+  }
+
+  const hadActivity =
+    sessionRows.length > 0 ||
+    neglectRows.length > 0 ||
+    Boolean(prayerDayRows[0]?.isExcused);
+  if (!hadActivity) {
+    return { caughtUp: false, dateKey: yesterdayKey };
+  }
+
+  const closed = await lockAndCloseAtReportTime(yesterdayKey, now, {
+    db,
+    fetchImpl: options.fetchImpl,
+  });
+  const assembled = await assembleNightlyReportData(yesterdayKey, {
+    db,
+    now,
+    autoPausedAtReport: closed.autoPaused,
+    fetchImpl: options.fetchImpl,
+  });
+
+  const inserted = await db
+    .insert(dailyReports)
+    .values({
+      date: yesterdayKey,
+      sentAt: now,
+      payloadJson: assembled.data as unknown as Record<string, unknown>,
+    })
+    .onConflictDoNothing({ target: dailyReports.date })
+    .returning({ id: dailyReports.id });
+
+  if (inserted.length === 0) {
+    return { caughtUp: false, dateKey: yesterdayKey };
+  }
+
+  const delivery = await deliverReportToTelegramTargets({
+    dateKey: yesterdayKey,
+    target: 'both',
+    autoPausedAtReport: closed.autoPaused,
+    captionPrefix: '📅 تقرير الأمس (تجميع وإرسال تلقائي)',
+    db,
+    now,
+    botToken: options.botToken,
+    fetchImpl: options.fetchImpl,
+  });
+
+  const primaryMsgId = delivery.friendMessageId ?? delivery.userMessageId;
+  if (primaryMsgId !== null) {
+    await db
+      .update(dailyReports)
+      .set({ telegramMessageId: primaryMsgId })
+      .where(eq(dailyReports.date, yesterdayKey));
+  }
+
+  return { caughtUp: true, dateKey: yesterdayKey };
+}
+
+/**
+ * Lightweight overdue-report check called automatically by authenticated UI sessions
+ * so missed-day catch-up or overdue nightly reports run even if external cron didn't fire.
+ */
+export async function autoCheckOverdueReportDelivery(
+  now: Date = new Date(),
+  options: ProductionMonitoringOptions = {}
+): Promise<{ caughtUpYesterday: boolean; sentToday: boolean }> {
+  const db = options.db ?? getDb();
+  const todayKey = getCairoDateKey(now);
+  const nowMinutes = getCairoMinutes(now);
+
+  const catchUpRes = await catchUpMissedPreviousDayReport(now, { ...options, db });
+
+  const [settingsRows, prayerDay, existingToday] = await Promise.all([
+    db.select().from(appSettings).where(eq(appSettings.id, 1)).limit(1),
+    ensurePrayerDay(todayKey, { db, fetchImpl: options.fetchImpl }),
+    db
+      .select({ id: dailyReports.id })
+      .from(dailyReports)
+      .where(eq(dailyReports.date, todayKey))
+      .limit(1),
+  ]);
+
+  let sentToday = false;
+  if (existingToday.length === 0) {
+    const resolvedReportMin = resolveNightlyReportMinutes(
+      settingsRows[0]?.reportMode ?? 'before_sleep',
+      settingsRows[0]?.reportFixedTime ?? '21:00',
+      prayerDay.sleepMin
+    );
+    if (nowMinutes >= resolvedReportMin) {
+      const deps = createProductionMonitoringDeps({ ...options, db, now });
+      const tickRes = await evaluateMonitoringTick(now, deps);
+      sentToday = tickRes.action === 'nightly_report_sent';
+    }
+  }
+
+  return {
+    caughtUpYesterday: catchUpRes.caughtUp,
+    sentToday,
   };
 }
 
@@ -1121,6 +1570,11 @@ export async function runProductionMonitorTick(
   now: Date = new Date(),
   options: ProductionMonitoringOptions = {}
 ): Promise<MonitorTickOutcome> {
+  try {
+    await catchUpMissedPreviousDayReport(now, options);
+  } catch (error) {
+    console.error('Previous-day report catch-up failed:', error);
+  }
   const deps = createProductionMonitoringDeps({ ...options, now });
   return evaluateMonitoringTick(now, deps);
 }

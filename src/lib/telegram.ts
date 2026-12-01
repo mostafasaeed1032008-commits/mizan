@@ -48,6 +48,12 @@ export interface SendTelegramMessageOptions extends TelegramCallOptions {
   replyMarkup?: TelegramInlineKeyboardMarkup;
 }
 
+export interface SendTelegramPhotoOptions extends TelegramCallOptions {
+  caption?: string;
+  filename?: string;
+  replyMarkup?: TelegramInlineKeyboardMarkup;
+}
+
 export interface SendTelegramMessageResult {
   ok: boolean;
   messageId: number | null;
@@ -141,6 +147,67 @@ export async function sendTelegramMessage(
   const messageId =
     res.result && typeof res.result.message_id === 'number' ? res.result.message_id : null;
   return { ok: res.ok, messageId };
+}
+
+/** Sends a PNG report screenshot via Telegram Bot API `sendPhoto` multipart upload. */
+export async function sendTelegramPhoto(
+  chatId: string | number,
+  photoBuffer: Buffer | Uint8Array,
+  options: SendTelegramPhotoOptions = {}
+): Promise<SendTelegramMessageResult> {
+  if (!chatId && chatId !== 0) {
+    return { ok: false, messageId: null };
+  }
+
+  const token = options.token ?? process.env.TELEGRAM_BOT_TOKEN;
+  if (!token) {
+    console.warn('Telegram skipped (sendPhoto): TELEGRAM_BOT_TOKEN is not configured');
+    return { ok: false, messageId: null };
+  }
+
+  const form = new FormData();
+  form.append('chat_id', String(chatId));
+  if (options.caption) {
+    // Telegram rejects photo captions exceeding 1024 characters
+    form.append('caption', options.caption.slice(0, 1024));
+  }
+  if (options.replyMarkup) {
+    form.append('reply_markup', JSON.stringify(options.replyMarkup));
+  }
+  const pngBytes = new Uint8Array(photoBuffer);
+  const blob = new Blob([pngBytes], { type: 'image/png' });
+  form.append('photo', blob, options.filename ?? 'mizan-report.png');
+
+  const fetchImpl = options.fetchImpl ?? fetch;
+  try {
+    const response = await fetchImpl(`https://api.telegram.org/bot${token}/sendPhoto`, {
+      method: 'POST',
+      body: form,
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text().catch(() => '');
+      console.error(`Telegram sendPhoto HTTP ${response.status}: ${errorText}`);
+      return { ok: false, messageId: null };
+    }
+
+    const body = (await response.json()) as {
+      ok?: boolean;
+      result?: { message_id?: number };
+      description?: string;
+    };
+    if (!body.ok) {
+      console.error(`Telegram sendPhoto API error: ${body.description ?? 'unknown error'}`);
+      return { ok: false, messageId: null };
+    }
+
+    const messageId =
+      body.result && typeof body.result.message_id === 'number' ? body.result.message_id : null;
+    return { ok: true, messageId };
+  } catch (error) {
+    console.error('Telegram sendPhoto request failed:', error);
+    return { ok: false, messageId: null };
+  }
 }
 
 /** Acknowledges an inline keyboard callback query so Telegram clears its loading indicator. */

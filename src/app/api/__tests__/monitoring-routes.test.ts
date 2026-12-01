@@ -7,6 +7,10 @@ const mockRunProductionMonitorTick = vi.fn();
 const mockHandleTelegramUpdate = vi.fn();
 const mockCreateProductionMonitoringDeps = vi.fn(() => ({ tag: 'prod-deps' }));
 const mockGetNightlyReportPreview = vi.fn();
+const mockGetReportsArchive = vi.fn();
+const mockRenderServerReportCardPng = vi.fn();
+const mockDeliverReportToTelegramTargets = vi.fn();
+const mockAutoCheckOverdueReportDelivery = vi.fn();
 const mockSavePushSubscription = vi.fn();
 const mockRemovePushSubscription = vi.fn();
 const mockGetVapidConfig = vi.fn();
@@ -25,6 +29,10 @@ vi.mock('@/lib/monitoring-engine', async () => {
     runProductionMonitorTick: (...args: unknown[]) => mockRunProductionMonitorTick(...args),
     handleTelegramUpdate: (...args: unknown[]) => mockHandleTelegramUpdate(...args),
     createProductionMonitoringDeps: () => mockCreateProductionMonitoringDeps(),
+    deliverReportToTelegramTargets: (...args: unknown[]) =>
+      mockDeliverReportToTelegramTargets(...args),
+    autoCheckOverdueReportDelivery: (...args: unknown[]) =>
+      mockAutoCheckOverdueReportDelivery(...args),
   };
 });
 
@@ -35,8 +43,13 @@ vi.mock('@/lib/report-builder', async () => {
   return {
     ...actual,
     getNightlyReportPreview: (...args: unknown[]) => mockGetNightlyReportPreview(...args),
+    getReportsArchive: (...args: unknown[]) => mockGetReportsArchive(...args),
   };
 });
+
+vi.mock('@/lib/report-server-image', () => ({
+  renderServerReportCardPng: (...args: unknown[]) => mockRenderServerReportCardPng(...args),
+}));
 
 vi.mock('@/lib/push', async () => {
   const actual = await vi.importActual<typeof import('@/lib/push')>('@/lib/push');
@@ -56,9 +69,13 @@ vi.mock('@/db', async () => {
   };
 });
 
+import { GET as getCronCatchup } from '../cron/catchup/route';
 import { GET as getCronMonitor, POST as postCronMonitor } from '../cron/monitor/route';
 import { POST as postTelegramWebhook } from '../telegram/webhook/route';
+import { GET as getReportArchive } from '../reports/archive/route';
+import { GET as getReportImage } from '../reports/image/route';
 import { GET as getReportPreview } from '../reports/preview/route';
+import { POST as postReportSendTelegram } from '../reports/send-telegram/route';
 import {
   DELETE as deletePushSubscribe,
   GET as getPushSubscribe,
@@ -272,5 +289,67 @@ describe('Task 7 API route guards & handlers', () => {
     );
     expect(okQueryDel.status).toBe(200);
     expect(mockRemovePushSubscription).toHaveBeenCalledWith('https://push.example/2');
+  });
+
+  it('guards and serves /api/cron/catchup, /api/reports/archive, /api/reports/image, and /api/reports/send-telegram', async () => {
+    const unauthCatchup = await getCronCatchup(new Request('http://localhost/api/cron/catchup'));
+    expect(unauthCatchup.status).toBe(401);
+
+    const okCatchup = await getCronCatchup(
+      new Request('http://localhost/api/cron/catchup', {
+        headers: { Authorization: 'Bearer cron-sec-xyz' },
+      })
+    );
+    expect(okCatchup.status).toBe(200);
+
+    mockGetReportsArchive.mockResolvedValueOnce([{ dateKey: '2026-12-01', soloXpSeconds: 28280 }]);
+    const archiveRes = await getReportArchive(
+      new Request('http://localhost/api/reports/archive?days=30')
+    );
+    expect(archiveRes.status).toBe(200);
+    expect(await archiveRes.json()).toEqual({
+      items: [{ dateKey: '2026-12-01', soloXpSeconds: 28280 }],
+    });
+
+    mockRenderServerReportCardPng.mockResolvedValueOnce(Buffer.from([137, 80, 78, 71]));
+    const imgRes = await getReportImage(
+      new Request('http://localhost/api/reports/image?date=2026-12-01&download=1')
+    );
+    expect(imgRes.status).toBe(200);
+    expect(imgRes.headers.get('content-type')).toBe('image/png');
+    expect(imgRes.headers.get('content-disposition')).toContain('mizan-report-2026-11-29.png');
+
+    mockAutoCheckOverdueReportDelivery.mockResolvedValueOnce({
+      caughtUpYesterday: true,
+      sentToday: false,
+    });
+    const autoRes = await postReportSendTelegram(
+      new Request('http://localhost/api/reports/send-telegram', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: 'auto_check' }),
+      })
+    );
+    expect(autoRes.status).toBe(200);
+    expect(await autoRes.json()).toMatchObject({ caughtUpYesterday: true });
+
+    mockDeliverReportToTelegramTargets.mockResolvedValueOnce({
+      dateKey: '2026-12-01',
+      userPaired: false,
+      friendPaired: false,
+      sentToUser: false,
+      sentToFriend: false,
+      userMessageId: null,
+      friendMessageId: null,
+      photoSent: false,
+    });
+    const noPairRes = await postReportSendTelegram(
+      new Request('http://localhost/api/reports/send-telegram', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dateKey: '2026-12-01' }),
+      })
+    );
+    expect(noPairRes.status).toBe(400);
   });
 });

@@ -239,6 +239,28 @@ export interface WeeklyReportDaySummary {
   neglectCount: number;
 }
 
+export interface ReportSubjectBreakdownItem {
+  subjectId: string | null;
+  name: string;
+  color: string;
+  seconds: number;
+  timeLabel: string;
+  sharePct: number;
+}
+
+export interface ReportArchiveItem {
+  dateKey: string;
+  soloXpSeconds: number;
+  targetMinutes: number;
+  percentage: number;
+  sessionsCount: number;
+  neglectCount: number;
+  isExcused: boolean;
+  reportSent: boolean;
+  sentAt: string | null;
+  telegramDelivered: boolean;
+}
+
 export interface NightlyReportPreviewPayload {
   dateKey: string;
   data: NightlyReportData;
@@ -250,6 +272,7 @@ export interface NightlyReportPreviewPayload {
   resolvedReportTime: string;
   neglectLogs: ReportPreviewNeglectRow[];
   weeklyDays: WeeklyReportDaySummary[];
+  subjectBreakdown?: ReportSubjectBreakdownItem[];
 }
 
 export interface PushStatusPayload {

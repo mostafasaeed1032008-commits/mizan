@@ -20,6 +20,7 @@ export const metadata: Metadata = {
   title: "ميزان | نظام المذاكرة الفردية والانضباط اليومي",
   description:
     "تطبيق ميزان العربي لتنظيم البلوكات الخمسة المرتبطة بمواقيت الصلاة وتتبع ساعات المذاكرة الفردية والعادات اليومية.",
+  manifest: "/manifest.webmanifest",
 };
 
 export const viewport: Viewport = {

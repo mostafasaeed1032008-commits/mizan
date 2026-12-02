@@ -1,5 +1,6 @@
 'use client';
 
+import Image from 'next/image';
 import { memo, useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
@@ -192,9 +193,14 @@ export const TopStatusBar = memo(function TopStatusBar({
           {/* Row 1: Brand + Clean Nav + Compact Actions */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="h-8 w-8 shrink-0 rounded-xl border tone-emerald flex items-center justify-center font-extrabold text-sm">
-                م
-              </div>
+              <Image
+                src="/logo.png"
+                alt="شعار ميزان"
+                width={36}
+                height={36}
+                priority
+                className="h-9 w-9 shrink-0 rounded-xl object-cover shadow-xs ring-1 ring-amber-400/25"
+              />
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <span className="font-extrabold text-base tracking-tight">ميزان</span>

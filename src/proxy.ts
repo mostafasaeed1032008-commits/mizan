@@ -9,6 +9,10 @@ const PUBLIC_EXACT_PATHS = new Set([
   '/api/cron/catchup',
   '/sw.js',
   '/favicon.ico',
+  '/logo.png',
+  '/icon.png',
+  '/apple-icon.png',
+  '/manifest.webmanifest',
 ]);
 
 function isPublicPath(pathname: string): boolean {
@@ -18,7 +22,7 @@ function isPublicPath(pathname: string): boolean {
   if (pathname === '/api/auth' || pathname.startsWith('/api/auth/')) {
     return true;
   }
-  if (pathname.startsWith('/_next/')) {
+  if (pathname.startsWith('/_next/') || pathname.startsWith('/icons/')) {
     return true;
   }
   return false;
@@ -51,5 +55,7 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/((?!_next/static|_next/image|favicon.ico|sw.js).*)'],
+  matcher: [
+    '/((?!_next/static|_next/image|favicon.ico|sw.js|logo.png|icon.png|apple-icon.png|manifest.webmanifest|icons/).*)',
+  ],
 };

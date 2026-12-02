@@ -1,5 +1,6 @@
 'use client';
 
+import Image from 'next/image';
 import { useState } from 'react';
 import {
   Check,
@@ -242,15 +243,13 @@ export function ReportShareCard({
         {/* 1. Card Header */}
         <div className="relative flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div
-              className={`h-11 w-11 rounded-2xl border flex items-center justify-center text-lg font-extrabold shrink-0 ${
-                isLight
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                  : 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
-              }`}
-            >
-              م
-            </div>
+            <Image
+              src="/logo.png"
+              alt="شعار ميزان"
+              width={44}
+              height={44}
+              className="h-11 w-11 shrink-0 rounded-2xl object-cover shadow-xs ring-1 ring-amber-400/30"
+            />
             <div>
               <div className="font-extrabold text-base sm:text-lg leading-tight">
                 ميزان • التقرير اليومي

@@ -1,8 +1,9 @@
 'use client';
 
+import Image from 'next/image';
 import { Suspense, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { Lock, ShieldCheck } from 'lucide-react';
+import { Lock } from 'lucide-react';
 
 function resolveSafeNextPath(rawNext: string | null): string {
   if (!rawNext || !rawNext.startsWith('/') || rawNext.startsWith('//')) {
@@ -58,9 +59,14 @@ function LoginForm() {
     <main className="min-h-screen flex items-center justify-center p-4 bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <section className="w-full max-w-md rounded-2xl mizan-card p-7 space-y-6">
         <div className="flex flex-col items-center text-center gap-3">
-          <div className="h-14 w-14 rounded-2xl border tone-emerald flex items-center justify-center">
-            <ShieldCheck className="h-7 w-7" />
-          </div>
+          <Image
+            src="/logo.png"
+            alt="شعار ميزان"
+            width={80}
+            height={80}
+            priority
+            className="h-20 w-20 rounded-2xl object-cover shadow-lg ring-1 ring-amber-400/30"
+          />
           <div>
             <h1 className="text-2xl font-extrabold tracking-tight">ميزان</h1>
             <p className="text-sm text-[var(--text-muted)] mt-1">

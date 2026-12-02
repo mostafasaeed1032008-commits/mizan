@@ -25,10 +25,13 @@ import {
   type CalendarRangePayload,
   type DailyHabitItem,
   type DailyHabitsAndTasksPayload,
+  type EarnedStickerItem,
+  type MilestonesStatePayload,
   type NightlyReportPreviewPayload,
   type PrayerDayResult,
   type PushStatusPayload,
   type ReportArchiveItem,
+  type SolveMilestoneRun,
   type StopwatchSessionItem,
   type StopwatchSnapshot,
   type SubjectItem,
@@ -40,6 +43,7 @@ import { FocusOverlay } from './FocusOverlay';
 import { HabitsView } from './HabitsView';
 import { ReportShareCard } from './ReportShareCard';
 import { ReportsAndSettingsView } from './ReportsAndSettingsView';
+import { StickerAlbumModal, StickerRewardToast } from './StickerAlbumModal';
 import { StopwatchSidebar } from './StopwatchSidebar';
 import { TopStatusBar, type ActiveTab } from './TopStatusBar';
 
@@ -91,6 +95,12 @@ export function DashboardClient() {
   const [blockDraft, setBlockDraft] = useState<BlockModalDraft | null>(null);
   const [focusOverlayOpen, setFocusOverlayOpen] = useState(false);
   const [reportModalOpen, setReportModalOpen] = useState(false);
+
+  const [milestonesState, setMilestonesState] = useState<MilestonesStatePayload | null>(null);
+  const [milestonesBusy, setMilestonesBusy] = useState(false);
+  const [recentStickerToast, setRecentStickerToast] = useState<EarnedStickerItem | null>(null);
+  const [stickerAlbumOpen, setStickerAlbumOpen] = useState(false);
+  const stickerToastTimerRef = useRef<number | null>(null);
 
   const hasInitialSubjectChoiceRef = useRef(false);
   const autoCheckStampRef = useRef<string>('');
@@ -335,6 +345,17 @@ export function DashboardClient() {
     }
   }, [handleApiError]);
 
+  const fetchMilestones = useCallback(async () => {
+    try {
+      const payload = await apiJson<MilestonesStatePayload>('/api/milestones');
+      setMilestonesState(payload);
+    } catch (error) {
+      if (error instanceof ApiClientError && error.status === 401) {
+        router.replace('/login');
+      }
+    }
+  }, [router]);
+
   const fetchReportsAndSettings = useCallback(
     async (dateKey: string) => {
       await Promise.all([
@@ -360,10 +381,19 @@ export function DashboardClient() {
         fetchStopwatch(false),
         fetchHabits(todayDateKey),
         fetchReportsAndSettings(todayDateKey),
+        fetchMilestones(),
       ]);
     }, 0);
     return () => window.clearTimeout(t);
-  }, [todayDateKey, fetchStopwatch, fetchHabits, fetchReportsAndSettings]);
+  }, [todayDateKey, fetchStopwatch, fetchHabits, fetchReportsAndSettings, fetchMilestones]);
+
+  useEffect(() => {
+    return () => {
+      if (stickerToastTimerRef.current !== null) {
+        window.clearTimeout(stickerToastTimerRef.current);
+      }
+    };
+  }, []);
 
   // Background check for missed-yesterday catch-up & overdue nightly Telegram report delivery
   useEffect(() => {
@@ -788,6 +818,62 @@ export function DashboardClient() {
     },
     [runStopwatchAction]
   );
+
+  const handleCompleteMilestone = useCallback(
+    async (stage: 1 | 2 | 3 | 4) => {
+      if (milestonesBusy) return;
+      const subjectId = stopwatchRef.current?.activeSession
+        ? stopwatchRef.current.activeSession.subjectId
+        : selectedSubjectIdRef.current || null;
+
+      setMilestonesBusy(true);
+      setGlobalError(null);
+      try {
+        const res = await authedApiJson<{
+          state: MilestonesStatePayload;
+          run: SolveMilestoneRun;
+          unlockedSticker: EarnedStickerItem;
+        }>('/api/milestones/complete', {
+          method: 'POST',
+          body: JSON.stringify({ subjectId, stage }),
+        });
+        setMilestonesState(res.state);
+        setRecentStickerToast(res.unlockedSticker);
+        if (stickerToastTimerRef.current !== null) {
+          window.clearTimeout(stickerToastTimerRef.current);
+        }
+        stickerToastTimerRef.current = window.setTimeout(() => {
+          setRecentStickerToast(null);
+        }, 7500);
+      } catch (error) {
+        handleApiError(error, 'تعذر تسجيل المرحلة والمكافأة');
+      } finally {
+        setMilestonesBusy(false);
+      }
+    },
+    [authedApiJson, handleApiError, milestonesBusy]
+  );
+
+  const handleResetMilestones = useCallback(async () => {
+    if (milestonesBusy) return;
+    const subjectId = stopwatchRef.current?.activeSession
+      ? stopwatchRef.current.activeSession.subjectId
+      : selectedSubjectIdRef.current || null;
+
+    setMilestonesBusy(true);
+    setGlobalError(null);
+    try {
+      const res = await authedApiJson<{ state: MilestonesStatePayload }>('/api/milestones/reset', {
+        method: 'POST',
+        body: JSON.stringify({ subjectId }),
+      });
+      setMilestonesState(res.state);
+    } catch (error) {
+      handleApiError(error, 'تعذر بدء جولة حل جديدة');
+    } finally {
+      setMilestonesBusy(false);
+    }
+  }, [authedApiJson, handleApiError, milestonesBusy]);
 
   const applySavedBlockLocally = useCallback((savedBlock: CalendarBlockRow, isEdit: boolean) => {
     const patchDayBlocks = (day: CalendarDayPayload): CalendarDayPayload => {
@@ -1407,7 +1493,7 @@ export function DashboardClient() {
             <div
               className={`${
                 activeTab === 'focus' ? 'hidden md:grid' : 'grid'
-              } grid-cols-1 md:grid-cols-[minmax(0,3fr)_minmax(300px,1fr)] gap-5 items-start`}
+              } grid-cols-1 md:grid-cols-[minmax(0,3fr)_minmax(316px,1fr)] gap-5 items-start`}
             >
               <CalendarCanvas
                 mode={calendarMode}
@@ -1429,7 +1515,7 @@ export function DashboardClient() {
                 onPauseStopwatch={handlePauseFromCalendar}
               />
 
-              <div className="hidden md:block md:sticky md:top-28">
+              <div className="hidden md:block md:sticky md:top-24">
                 <StopwatchSidebar
                   variant="sidebar"
                   snapshot={stopwatch}
@@ -1442,6 +1528,13 @@ export function DashboardClient() {
                   currentFiveBlock={currentFiveBlock}
                   busy={stopwatchBusy}
                   errorMsg={stopwatchError}
+                  todayPrayerDay={todayPrayerDay}
+                  nowMs={effectiveNowMs}
+                  milestonesState={milestonesState}
+                  milestonesBusy={milestonesBusy}
+                  onCompleteMilestone={handleCompleteMilestone}
+                  onResetMilestones={handleResetMilestones}
+                  onOpenStickerAlbum={() => setStickerAlbumOpen(true)}
                   onSelectSubject={handleSelectSubject}
                   onStart={() => handleStartStopwatch()}
                   onPause={handlePauseStopwatch}
@@ -1475,6 +1568,13 @@ export function DashboardClient() {
                   currentFiveBlock={currentFiveBlock}
                   busy={stopwatchBusy}
                   errorMsg={stopwatchError}
+                  todayPrayerDay={todayPrayerDay}
+                  nowMs={effectiveNowMs}
+                  milestonesState={milestonesState}
+                  milestonesBusy={milestonesBusy}
+                  onCompleteMilestone={handleCompleteMilestone}
+                  onResetMilestones={handleResetMilestones}
+                  onOpenStickerAlbum={() => setStickerAlbumOpen(true)}
                   onSelectSubject={handleSelectSubject}
                   onStart={() => handleStartStopwatch()}
                   onPause={handlePauseStopwatch}
@@ -1500,6 +1600,9 @@ export function DashboardClient() {
           <HabitsView
             habitsData={habitsData}
             loading={habitsLoading}
+            todayPrayerDay={todayPrayerDay}
+            todayDateKey={todayDateKey}
+            nowMs={effectiveNowMs}
             onToggleHabit={handleToggleHabit}
             onCreateCustomHabit={handleCreateCustomHabit}
             onToggleHabitArchive={(id, isActive) => handleUpdateHabit(id, { isActive })}
@@ -1695,12 +1798,37 @@ export function DashboardClient() {
         activeSession={stopwatch?.activeSession ?? null}
         activeSyncedBlock={activeSyncedBlock}
         selectedSubjectId={selectedSubjectId}
+        milestonesState={milestonesState}
+        milestonesBusy={milestonesBusy}
+        onCompleteMilestone={handleCompleteMilestone}
+        onResetMilestones={handleResetMilestones}
+        onOpenStickerAlbum={() => setStickerAlbumOpen(true)}
         onSelectSubject={handleSelectSubject}
         onStart={() => void handleStartStopwatch()}
         onPause={() => void handlePauseStopwatch()}
         onLap={() => void handleLapStopwatch()}
         onClose={handleCloseFocusOverlay}
       />
+
+      {/* Sticker Reward Celebration Toast */}
+      {recentStickerToast && (
+        <StickerRewardToast
+          reward={recentStickerToast}
+          onDismiss={() => setRecentStickerToast(null)}
+          onOpenAlbum={() => setStickerAlbumOpen(true)}
+        />
+      )}
+
+      {/* Organized Meme Sticker Album Modal */}
+      {stickerAlbumOpen && (
+        <StickerAlbumModal
+          open={stickerAlbumOpen}
+          milestonesState={milestonesState}
+          subjects={subjects}
+          defaultSubjectId=""
+          onClose={() => setStickerAlbumOpen(false)}
+        />
+      )}
     </div>
   );
 }

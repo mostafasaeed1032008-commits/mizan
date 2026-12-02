@@ -12,7 +12,13 @@ import {
 } from '@/db';
 import { ensureSeeded, PRESERVED_DUA_TEXT } from '@/db/seed';
 import { ensurePrayerDay } from './prayer-day-service';
-import { addDaysToDateKey, getCairoDateKey } from './time';
+import {
+  addDaysToDateKey,
+  formatMinutesToHHMM,
+  getCairoDateKey,
+  getCairoMinutes,
+} from './time';
+import { getPrayerAdhanMinForHabitKey } from './ui-types';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -33,6 +39,16 @@ export class ExcuseLockedError extends Error {
   constructor(message: string = 'Excuse day is locked') {
     super(message);
     this.name = 'ExcuseLockedError';
+  }
+}
+
+/** Error thrown when attempting to complete future-date tasks/habits or pre-Adhan prayers. */
+export class FutureActionLockedError extends Error {
+  readonly status = 403;
+
+  constructor(message: string = 'لا يمكن تسجيل إنجاز ليوم أو وقت لم يأتِ بعد') {
+    super(message);
+    this.name = 'FutureActionLockedError';
   }
 }
 
@@ -274,6 +290,14 @@ export async function toggleHabitLog(
     throw new HabitsValidationError('countValue must be a number');
   }
 
+  const now = options.now ?? new Date();
+  const todayKey = getCairoDateKey(now);
+  const isMarkingPositive =
+    input.completed || Boolean(input.inMosque) || (input.countValue ?? 0) > 0;
+  if (validDate > todayKey && isMarkingPositive) {
+    throw new FutureActionLockedError('لا يمكن تسجيل إنجاز عادات أو صلوات ليوم لم يأتِ بعد');
+  }
+
   const db = options.db ?? getDb();
   await ensureSeeded(db);
 
@@ -285,6 +309,30 @@ export async function toggleHabitLog(
 
   if (!habit) {
     throw new NotFoundError('Habit not found');
+  }
+
+  if (validDate === todayKey && habit.category === 'prayer' && isMarkingPositive) {
+    const [cachedPrayerRow] = await db
+      .select()
+      .from(prayerDays)
+      .where(eq(prayerDays.date, validDate))
+      .limit(1);
+    const prayers = cachedPrayerRow
+      ? {
+          fajr: cachedPrayerRow.fajrMin,
+          dhuhr: cachedPrayerRow.dhuhrMin,
+          asr: cachedPrayerRow.asrMin,
+          maghrib: cachedPrayerRow.maghribMin,
+          isha: cachedPrayerRow.ishaMin,
+        }
+      : (await ensurePrayerDay(validDate, { db, fetchImpl: options.fetchImpl })).prayers;
+
+    const adhanMin = getPrayerAdhanMinForHabitKey(habit.key, prayers);
+    if (adhanMin !== null && getCairoMinutes(now) < adhanMin) {
+      throw new FutureActionLockedError(
+        `لا يمكن تعليم صلاة ${habit.title} قبل دخول وقت أذانها (${formatMinutesToHHMM(adhanMin)})`
+      );
+    }
   }
 
   const countValue = habit.tracksCount
@@ -524,6 +572,23 @@ export async function toggleTopTask(
   }
 
   const db = options.db ?? getDb();
+  const [existing] = await db
+    .select()
+    .from(dailyTopTasks)
+    .where(eq(dailyTopTasks.id, taskId))
+    .limit(1);
+
+  if (!existing) {
+    throw new NotFoundError('Top task not found');
+  }
+
+  if (patch.completed === true) {
+    const todayKey = getCairoDateKey(options.now ?? new Date());
+    if (existing.forDate > todayKey) {
+      throw new FutureActionLockedError('لا يمكن تعليم مهام يوم لم يأتِ بعد كمكتملة');
+    }
+  }
+
   const [updated] = await db
     .update(dailyTopTasks)
     .set(updates)

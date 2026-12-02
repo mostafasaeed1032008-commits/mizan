@@ -454,3 +454,88 @@ export function getSelectableStopwatchSubjects(
     },
   ];
 }
+
+export const PRAYER_HABIT_KEY_TO_FIELD = {
+  prayer_fajr: 'fajr',
+  prayer_dhuhr: 'dhuhr',
+  prayer_asr: 'asr',
+  prayer_maghrib: 'maghrib',
+  prayer_isha: 'isha',
+} as const;
+
+export function getPrayerAdhanMinForHabitKey(
+  habitKey: string,
+  prayers:
+    | { fajr: number; dhuhr: number; asr: number; maghrib: number; isha: number }
+    | null
+    | undefined
+): number | null {
+  if (!prayers) return null;
+  if (!(habitKey in PRAYER_HABIT_KEY_TO_FIELD)) return null;
+  const field = PRAYER_HABIT_KEY_TO_FIELD[habitKey as keyof typeof PRAYER_HABIT_KEY_TO_FIELD];
+  return prayers[field] ?? null;
+}
+
+/**
+ * Checks whether a prayer habit is locked because its date is in the future or
+ * its Cairo Adhan time has not arrived yet today.
+ */
+export function getPrayerHabitLockState(
+  habitKey: string,
+  dateKey: string,
+  todayKey: string,
+  prayers:
+    | { fajr: number; dhuhr: number; asr: number; maghrib: number; isha: number }
+    | null
+    | undefined,
+  nowMinCairo: number
+): { isLocked: boolean; adhanMin: number | null; reason: string | null } {
+  const adhanMin = getPrayerAdhanMinForHabitKey(habitKey, prayers);
+  if (dateKey > todayKey) {
+    return {
+      isLocked: true,
+      adhanMin,
+      reason: 'لا يمكن تسجيل صلوات ليوم لم يأتِ بعد',
+    };
+  }
+  if (dateKey === todayKey && adhanMin !== null && nowMinCairo < adhanMin) {
+    return {
+      isLocked: true,
+      adhanMin,
+      reason: `يفتح عند أذان ${formatMinutesToHHMM(adhanMin)}`,
+    };
+  }
+  return { isLocked: false, adhanMin, reason: null };
+}
+
+export interface SolveMilestoneRun {
+  id: string;
+  date: string;
+  subjectId: string | null;
+  stage1Done: boolean;
+  stage2Done: boolean;
+  stage3Done: boolean;
+  bonusDone: boolean;
+  isActive: boolean;
+  updatedAt: string;
+}
+
+export interface EarnedStickerItem {
+  id: string;
+  runId: string | null;
+  subjectId: string | null;
+  subjectName: string;
+  subjectColor: string;
+  stickerKey: string;
+  stage: 1 | 2 | 3 | 4;
+  rarity: 'common' | 'trending' | 'legendary';
+  date: string;
+  unlockedAt: string;
+}
+
+export interface MilestonesStatePayload {
+  activeRuns: SolveMilestoneRun[];
+  earnedStickers: EarnedStickerItem[];
+  catalogTotal: number;
+  uniqueUnlockedCount: number;
+}

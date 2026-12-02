@@ -8,9 +8,11 @@ import {
   formatSecondsToHHMM,
   formatSecondsToHHMMSS,
   getSelectableStopwatchSubjects,
+  type MilestonesStatePayload,
   type StopwatchSessionItem,
   type SubjectItem,
 } from '@/lib/ui-types';
+import { SolveMilestonesStrip } from './SolveMilestonesStrip';
 
 export interface FocusOverlayProps {
   open: boolean;
@@ -30,6 +32,11 @@ export interface FocusOverlayProps {
   onPause: () => void;
   onLap: () => void;
   onClose: () => void;
+  milestonesState?: MilestonesStatePayload | null;
+  milestonesBusy?: boolean;
+  onCompleteMilestone?: (stage: 1 | 2 | 3 | 4) => Promise<void>;
+  onResetMilestones?: () => Promise<void>;
+  onOpenStickerAlbum?: () => void;
 }
 
 export function FocusOverlay({
@@ -50,12 +57,25 @@ export function FocusOverlay({
   onPause,
   onLap,
   onClose,
+  milestonesState = null,
+  milestonesBusy = false,
+  onCompleteMilestone,
+  onResetMilestones,
+  onOpenStickerAlbum,
 }: FocusOverlayProps) {
   const onCloseRef = useRef(onClose);
 
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
+
+  const milestoneSelectableSubjects = getSelectableStopwatchSubjects(subjects, activeSession);
+  const effectiveMilestoneSubjectId = activeSession
+    ? activeSession.subjectId
+    : selectedSubjectId || null;
+  const focusSubject = effectiveMilestoneSubjectId
+    ? milestoneSelectableSubjects.find((s) => s.id === effectiveMilestoneSubjectId) ?? null
+    : null;
 
   useEffect(() => {
     if (!open) {
@@ -239,6 +259,24 @@ export function FocusOverlay({
             <span>لفة (Lap)</span>
           </button>
         </div>
+
+        {/* Compact Solve Milestones Strip inside Focus Mode */}
+        {onCompleteMilestone && onResetMilestones && onOpenStickerAlbum && (
+          <div className="max-w-md mx-auto pt-2">
+            <SolveMilestonesStrip
+              compact
+              subjectId={effectiveMilestoneSubjectId}
+              subjectName={focusSubject?.name ?? 'مذاكرة عامة'}
+              subjectColor={focusSubject?.color ?? '#10b981'}
+              milestonesState={milestonesState}
+              busy={milestonesBusy}
+              isLocked={isLocked}
+              onCompleteStage={onCompleteMilestone}
+              onStartNewRound={onResetMilestones}
+              onOpenAlbum={onOpenStickerAlbum}
+            />
+          </div>
+        )}
       </div>
 
       <div className="text-center text-xs text-slate-500">

@@ -5,7 +5,7 @@ import type { Database } from '../index';
 import { PRESERVED_DUA_TEXT, PRESEEDED_HABITS, PRESEEDED_SUBJECTS, ensureSeeded } from '../seed';
 
 describe('database schema and defaults', () => {
-  it('defines all 12 required tables, open-session partial unique index, and unique subject key', () => {
+  it('defines all 14 required tables, open-session partial unique index, and unique subject key', () => {
     const tables = [
       schema.appSettings,
       schema.prayerDays,
@@ -19,8 +19,10 @@ describe('database schema and defaults', () => {
       schema.neglectLogs,
       schema.dailyReports,
       schema.pushSubscriptions,
+      schema.milestoneRuns,
+      schema.earnedStickers,
     ];
-    expect(tables).toHaveLength(12);
+    expect(tables).toHaveLength(14);
 
     const sessionCfg = getTableConfig(schema.studySessions);
     expect(

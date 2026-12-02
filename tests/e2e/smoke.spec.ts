@@ -187,6 +187,40 @@ async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) 
   let stopwatchGetCount = 0;
   let heartbeatCount = 0;
   let nextHabitLogFailureStatus: number | null = null;
+  let milestoneRunSeq = 1;
+  let earnedStickerSeq = 1;
+  let milestoneRuns: Array<{
+    id: string;
+    date: string;
+    subjectId: string | null;
+    stage1Done: boolean;
+    stage2Done: boolean;
+    stage3Done: boolean;
+    bonusDone: boolean;
+    isActive: boolean;
+    updatedAt: string;
+  }> = [];
+  const earnedStickers: Array<{
+    id: string;
+    runId: string | null;
+    subjectId: string | null;
+    subjectName: string;
+    subjectColor: string;
+    stickerKey: string;
+    stage: 1 | 2 | 3 | 4;
+    rarity: 'common' | 'trending' | 'legendary';
+    date: string;
+    unlockedAt: string;
+  }> = [];
+
+  function buildMilestonesState() {
+    return {
+      activeRuns: milestoneRuns.filter((r) => r.isActive),
+      earnedStickers: [...earnedStickers].reverse(),
+      catalogTotal: 32,
+      uniqueUnlockedCount: new Set(earnedStickers.map((s) => s.stickerKey)).size,
+    };
+  }
 
   const habits = [
     {
@@ -199,6 +233,21 @@ async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) 
       tracksMosque: true,
       isActive: true,
       sortOrder: 1,
+      completed: false,
+      countValue: 0,
+      inMosque: false,
+      completedAt: null as string | null,
+    },
+    {
+      id: 'h1111111-1111-4111-8111-111111111115',
+      key: 'prayer_isha',
+      title: 'العشاء',
+      category: 'prayer' as const,
+      targetLabel: null,
+      tracksCount: false,
+      tracksMosque: true,
+      isActive: true,
+      sortOrder: 5,
       completed: false,
       countValue: 0,
       inMosque: false,
@@ -271,7 +320,7 @@ async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) 
   function buildPrayerDay(dateKey: string) {
     return {
       date: dateKey,
-      prayers: { fajr: 285, sunrise: 375, dhuhr: 715, asr: 910, maghrib: 1085, isha: 1165 },
+      prayers: { fajr: 0, sunrise: 375, dhuhr: 715, asr: 910, maghrib: 1085, isha: 1439 },
       wakeMin: 265,
       sleepMin: 1335,
       overnightSleepMin: opts.needsNapWarning ? 390 : 450,
@@ -284,11 +333,11 @@ async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) 
         { code: 'block_5', title: 'النوم والاستشفاء', startMin: 1335, endMin: 1705, priority: 'sleep', accountability: 'none' },
       ],
       prayerBuffers: [
-        { name: 'fajr', startMin: 285, endMin: 300 },
+        { name: 'fajr', startMin: 0, endMin: 15 },
         { name: 'dhuhr', startMin: 715, endMin: 730 },
         { name: 'asr', startMin: 910, endMin: 925 },
         { name: 'maghrib', startMin: 1085, endMin: 1100 },
-        { name: 'isha', startMin: 1165, endMin: 1180 },
+        { name: 'isha', startMin: 1439, endMin: 1440 },
       ],
       isExcused: dateKey === todayKey ? isExcused : false,
       excuseReason: dateKey === todayKey ? excuseReason : null,
@@ -329,12 +378,85 @@ async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) 
   }
 
   await page.route(
-    /\/api\/(calendar|schedule|stopwatch|habits|tasks|day|reports|settings|subjects|push)(\/|$|\?)/,
+    /\/api\/(calendar|schedule|stopwatch|habits|tasks|day|reports|settings|subjects|push|milestones)(\/|$|\?)/,
     async (route) => {
       const req = route.request();
       const url = new URL(req.url());
       const pathname = url.pathname;
       const method = req.method();
+
+      if (pathname === '/api/milestones') {
+        return route.fulfill({ json: buildMilestonesState() });
+      }
+
+      if (pathname === '/api/milestones/complete') {
+        const body = (req.postDataJSON() ?? {}) as { subjectId?: string | null; stage?: 1 | 2 | 3 | 4 };
+        const subjectId = body.subjectId ?? null;
+        const stage = Number(body.stage) as 1 | 2 | 3 | 4;
+        let run = milestoneRuns.find((r) => r.isActive && (r.subjectId ?? null) === subjectId);
+        if (!run) {
+          run = {
+            id: `mmmmmmmm-mmmm-4mmm-8mmm-${String(milestoneRunSeq++).padStart(12, '0')}`,
+            date: todayKey,
+            subjectId,
+            stage1Done: false,
+            stage2Done: false,
+            stage3Done: false,
+            bonusDone: false,
+            isActive: true,
+            updatedAt: new Date().toISOString(),
+          };
+          milestoneRuns.push(run);
+        }
+        if (stage === 1) run.stage1Done = true;
+        if (stage === 2) run.stage2Done = true;
+        if (stage === 3) run.stage3Done = true;
+        if (stage === 4) run.bonusDone = true;
+        run.updatedAt = new Date().toISOString();
+
+        const subj = subjects.find((s) => s.id === subjectId) ?? null;
+        const stickerKeys: Record<number, { key: string; rarity: 'common' | 'trending' | 'legendary' }> = {
+          1: { key: 'warm_01', rarity: 'common' },
+          2: { key: 'warm_02', rarity: 'common' },
+          3: { key: 'trend_03', rarity: 'trending' },
+          4: { key: 'legend_02', rarity: 'legendary' },
+        };
+        const chosen = stickerKeys[stage] ?? stickerKeys[1];
+        const unlockedSticker = {
+          id: `ssssssss-ssss-4sss-8sss-${String(earnedStickerSeq++).padStart(12, '0')}`,
+          runId: run.id,
+          subjectId,
+          subjectName: subj?.name ?? 'مذاكرة عامة',
+          subjectColor: subj?.color ?? '#10b981',
+          stickerKey: chosen.key,
+          stage,
+          rarity: chosen.rarity,
+          date: todayKey,
+          unlockedAt: new Date().toISOString(),
+        };
+        earnedStickers.push(unlockedSticker);
+        return route.fulfill({ json: { state: buildMilestonesState(), run, unlockedSticker } });
+      }
+
+      if (pathname === '/api/milestones/reset') {
+        const body = (req.postDataJSON() ?? {}) as { subjectId?: string | null };
+        const subjectId = body.subjectId ?? null;
+        milestoneRuns = milestoneRuns.map((r) =>
+          (r.subjectId ?? null) === subjectId ? { ...r, isActive: false } : r
+        );
+        milestoneRuns.push({
+          id: `mmmmmmmm-mmmm-4mmm-8mmm-${String(milestoneRunSeq++).padStart(12, '0')}`,
+          date: todayKey,
+          subjectId,
+          stage1Done: false,
+          stage2Done: false,
+          stage3Done: false,
+          bonusDone: false,
+          isActive: true,
+          updatedAt: new Date().toISOString(),
+        });
+        return route.fulfill({ json: { state: buildMilestonesState() } });
+      }
 
       if (pathname === '/api/settings') {
         if (method === 'PATCH') {
@@ -1314,5 +1436,72 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
       (window as unknown as { __mizanVisibilityState?: DocumentVisibilityState }).__mizanVisibilityState =
         'hidden';
     });
+  });
+
+  test('Solve Milestones 3+Bonus rewards organized Sticker Album + Pre-Adhan Prayer Lock & Tomorrow Planning UI', async ({
+    page,
+  }) => {
+    await installStatefulApiMocks(page);
+    await loginWithPasscode(page, '1234');
+    await expect(page).toHaveURL(/\/$/);
+
+    // 1. Slim Solve Milestones Strip inside Stopwatch sidebar (الشكل 1)
+    const strip = page.getByTestId('solve-milestones-strip');
+    await expect(strip).toBeVisible();
+    await expect(strip).toContainText('كيمياء');
+
+    const btn1 = page.getByTestId('milestone-btn-1');
+    const btn2 = page.getByTestId('milestone-btn-2');
+    const btn3 = page.getByTestId('milestone-btn-3');
+    const btn4 = page.getByTestId('milestone-btn-4');
+
+    // Stage 1 enabled, 2/3/Bonus locked initially
+    await expect(btn1).toBeEnabled();
+    await expect(btn2).toBeDisabled();
+    await expect(btn3).toBeDisabled();
+    await expect(btn4).toBeDisabled();
+
+    // Complete stages 1 -> 2 -> 3 without any pre-configuration -> unlocks Bonus!
+    await btn1.click();
+    await expect(page.getByTestId('sticker-reward-toast')).toContainText('المرحلة 1 من 3');
+    await expect(btn2).toBeEnabled();
+
+    await btn2.click();
+    await expect(btn3).toBeEnabled();
+
+    await btn3.click();
+    await expect(strip).toContainText('100%');
+    await expect(btn4).toBeEnabled();
+
+    await btn4.click();
+    await expect(page.getByTestId('sticker-reward-toast')).toContainText('المرحلة الرابعة (بونص 100%+)');
+    await expect(strip).toContainText('100%+');
+
+    // Open organized Meme Sticker Album Modal
+    await page.getByTestId('open-sticker-album-btn').click();
+    const albumModal = page.getByTestId('sticker-album-modal');
+    await expect(albumModal).toBeVisible();
+    await expect(albumModal).toContainText('كيمياء');
+    await expect(albumModal).toContainText('ألبوم ستيكرز الحل والتريندات');
+    await expect(albumModal).toContainText('مفتوح لديك 4 من أصل 32 ستيكر مميز');
+    await expect(albumModal).toContainText('بطل الجمهورية وصل');
+    await page.keyboard.press('Escape');
+    await expect(albumModal).toBeHidden();
+
+    // Start a fresh round for same subject while preserving all 4 earned stickers
+    await page.getByTestId('milestone-reset-btn').click();
+    await expect(btn1).toBeEnabled();
+    await expect(btn4).toBeDisabled();
+    await expect(page.getByTestId('open-sticker-album-btn')).toContainText('4');
+
+    // 2. Pre-Adhan Prayer Lock & Tomorrow Top 3 Planning clarity on Habits view
+    await page.getByRole('button', { name: /العادات والمهام/ }).click();
+    await expect(page.getByTestId('tomorrow-tasks-plan-badge')).toContainText(
+      'للتخطيط فقط — التحديد يفتح غداً'
+    );
+    await expect(page.getByTestId('prayer-toggle-prayer_fajr')).toBeEnabled();
+    const ishaToggle = page.getByTestId('prayer-toggle-prayer_isha');
+    await expect(ishaToggle).toBeDisabled();
+    await expect(ishaToggle).toContainText('23:59');
   });
 });

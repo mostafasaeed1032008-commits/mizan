@@ -15,17 +15,21 @@ import {
   ShieldAlert,
   X,
 } from 'lucide-react';
-import { parseHHMM } from '@/lib/time';
+import { getCairoDateKey, getCairoMinutes, parseHHMM } from '@/lib/time';
 import type { BlockSyncSummary, FiveBlockSyncSummary } from '@/lib/calendar-sync';
 import {
   BLOCK_ARABIC_NAMES,
   formatSecondsToHHMM,
   formatSecondsToHHMMSS,
+  getPrayerHabitLockState,
   getSelectableStopwatchSubjects,
   type DailyHabitsAndTasksPayload,
+  type MilestonesStatePayload,
+  type PrayerDayResult,
   type StopwatchSnapshot,
   type SubjectItem,
 } from '@/lib/ui-types';
+import { SolveMilestonesStrip } from './SolveMilestonesStrip';
 
 interface DocumentPictureInPictureApi {
   requestWindow(options?: { width?: number; height?: number }): Promise<Window>;
@@ -65,6 +69,13 @@ export interface StopwatchSidebarProps {
   onOpenFocusOverlay: () => void;
   onQuickToggleHabit: (habitId: string, nextCompleted: boolean, countValue?: number) => Promise<void>;
   onOpenHabitsTab: () => void;
+  todayPrayerDay?: PrayerDayResult | null;
+  nowMs?: number;
+  milestonesState?: MilestonesStatePayload | null;
+  milestonesBusy?: boolean;
+  onCompleteMilestone?: (stage: 1 | 2 | 3 | 4) => Promise<void>;
+  onResetMilestones?: () => Promise<void>;
+  onOpenStickerAlbum?: () => void;
 }
 
 export function StopwatchSidebar({
@@ -87,6 +98,13 @@ export function StopwatchSidebar({
   onOpenFocusOverlay,
   onQuickToggleHabit,
   onOpenHabitsTab,
+  todayPrayerDay = null,
+  nowMs,
+  milestonesState = null,
+  milestonesBusy = false,
+  onCompleteMilestone,
+  onResetMilestones,
+  onOpenStickerAlbum,
 }: StopwatchSidebarProps) {
   const [manualModalOpen, setManualModalOpen] = useState(false);
   const [manualStartHHMM, setManualStartHHMM] = useState('09:00');
@@ -96,6 +114,7 @@ export function StopwatchSidebar({
   const [manualNotes, setManualNotes] = useState('');
   const [manualError, setManualError] = useState<string | null>(null);
   const [manualBusy, setManualBusy] = useState(false);
+  const [fallbackNowMs] = useState(() => Date.now());
 
   const [floatingFallbackOpen, setFloatingFallbackOpen] = useState(false);
   const [floatingPos, setFloatingPos] = useState({ x: 20, y: 88 });
@@ -257,6 +276,11 @@ export function StopwatchSidebar({
     }
 
     if (!snapshot) return;
+    const todayKey = getCairoDateKey(new Date(nowMs ?? Date.now()));
+    if (snapshot.dateKey > todayKey) {
+      setManualError('لا يمكن تسجيل ساعات مذاكرة ليوم لم يأتِ بعد');
+      return;
+    }
     setManualBusy(true);
     try {
       await onSubmitManualAdjustment({
@@ -275,7 +299,11 @@ export function StopwatchSidebar({
     }
   }
 
-  // Compute compact habits stats
+  // Compute compact habits stats & time locks
+  const effectiveTodayKey = getCairoDateKey(new Date(nowMs ?? fallbackNowMs));
+  const effectiveHabitsDateKey = habitsData?.dateKey ?? snapshot?.dateKey ?? effectiveTodayKey;
+  const nowMinCairo = getCairoMinutes(new Date(nowMs ?? fallbackNowMs));
+  const isFutureHabitsDay = effectiveHabitsDateKey > effectiveTodayKey;
   const allActiveHabits = habitsData?.habits ?? [];
   const prayerHabits = allActiveHabits.filter((h) => h.category === 'prayer');
   const prayersCompletedCount = prayerHabits.filter((h) => h.completed).length;
@@ -391,15 +419,24 @@ export function StopwatchSidebar({
         )}
 
         {/* Clean Typographic Stopwatch Readout */}
-        <div className="rounded-2xl bg-[var(--bg-surface-elevated)]/55 py-5 px-4 text-center space-y-1.5">
+        <div
+          className={`rounded-2xl border py-4 px-4 text-center space-y-1.5 transition-colors ${
+            isRunning
+              ? 'border-[var(--tone-emerald-border)]/75 bg-[var(--tone-emerald-bg)]/35'
+              : 'border-[var(--border-subtle)]/75 bg-[var(--bg-surface-elevated)]/55'
+          }`}
+        >
           <div
             data-testid="stopwatch-display"
             className="text-4xl sm:text-5xl font-extrabold tracking-tight tabular-nums text-[var(--text-primary)]"
           >
             {formatSecondsToHHMMSS(liveXpSeconds)}
           </div>
-          <div className="text-xs text-[var(--text-muted)] tabular-nums">
-            الجلسة الحالية:{' '}
+          <div className="text-xs text-[var(--text-muted)] tabular-nums flex items-center justify-center gap-1.5">
+            {isRunning && (
+              <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
+            )}
+            <span>الجلسة الحالية:</span>
             <span className="font-bold text-[var(--tone-emerald-strong)]">
               {formatSecondsToHHMMSS(liveLapSeconds)}
             </span>
@@ -514,6 +551,21 @@ export function StopwatchSidebar({
           </button>
         </div>
 
+        {/* Solve Milestones & Stickers Strip (الشكل 1) */}
+        {onCompleteMilestone && onResetMilestones && onOpenStickerAlbum && (
+          <SolveMilestonesStrip
+            subjectId={effectiveSubjectId}
+            subjectName={currentSubject?.name ?? 'مذاكرة عامة'}
+            subjectColor={currentSubject?.color ?? '#10b981'}
+            milestonesState={milestonesState}
+            busy={milestonesBusy}
+            isLocked={isLocked}
+            onCompleteStage={onCompleteMilestone}
+            onStartNewRound={onResetMilestones}
+            onOpenAlbum={onOpenStickerAlbum}
+          />
+        )}
+
         {/* Secondary Focus / PiP / Manual Controls */}
         <div className="grid grid-cols-3 gap-1.5">
           <button
@@ -626,36 +678,67 @@ export function StopwatchSidebar({
           </div>
 
           <div className="space-y-1.5">
-            {allActiveHabits.slice(0, 6).map((habit) => (
-              <button
-                key={habit.id}
-                type="button"
-                onClick={() =>
-                  void onQuickToggleHabit(
-                    habit.id,
-                    !habit.completed,
-                    habit.tracksCount ? Math.max(1, habit.countValue || 1) : undefined
-                  )
-                }
-                className="w-full flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-xs bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] transition cursor-pointer"
-              >
-                <span className="flex items-center gap-2 truncate">
-                  {habit.completed ? (
-                    <CheckCircle2 className="h-4 w-4 text-[var(--tone-emerald-strong)] shrink-0" />
-                  ) : (
-                    <Circle className="h-4 w-4 text-[var(--text-muted)] shrink-0" />
-                  )}
-                  <span className={habit.completed ? 'line-through text-[var(--text-muted)]' : ''}>
-                    {habit.title}
+            {allActiveHabits.slice(0, 6).map((habit) => {
+              const prayerLock =
+                habit.category === 'prayer'
+                  ? getPrayerHabitLockState(
+                      habit.key,
+                      effectiveHabitsDateKey,
+                      effectiveTodayKey,
+                      todayPrayerDay?.prayers,
+                      nowMinCairo
+                    )
+                  : null;
+              const isHabitLocked =
+                !habit.completed && (isFutureHabitsDay || Boolean(prayerLock?.isLocked));
+
+              return (
+                <button
+                  key={habit.id}
+                  type="button"
+                  disabled={isHabitLocked}
+                  title={
+                    isHabitLocked
+                      ? (prayerLock?.reason ?? 'لا يمكن تعليم مهام يوم لم يأتِ بعد')
+                      : undefined
+                  }
+                  onClick={() =>
+                    void onQuickToggleHabit(
+                      habit.id,
+                      !habit.completed,
+                      habit.tracksCount ? Math.max(1, habit.countValue || 1) : undefined
+                    )
+                  }
+                  className={`w-full flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-xs transition ${
+                    isHabitLocked
+                      ? 'bg-[var(--bg-surface-elevated)]/45 text-[var(--text-faint)] opacity-60 cursor-not-allowed'
+                      : 'bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] cursor-pointer'
+                  }`}
+                >
+                  <span className="flex items-center gap-2 truncate">
+                    {habit.completed ? (
+                      <CheckCircle2 className="h-4 w-4 text-[var(--tone-emerald-strong)] shrink-0" />
+                    ) : isHabitLocked ? (
+                      <Lock className="h-3.5 w-3.5 text-[var(--text-faint)] shrink-0" />
+                    ) : (
+                      <Circle className="h-4 w-4 text-[var(--text-muted)] shrink-0" />
+                    )}
+                    <span className={habit.completed ? 'line-through text-[var(--text-muted)]' : ''}>
+                      {habit.title}
+                    </span>
                   </span>
-                </span>
-                {habit.tracksCount && habit.countValue > 0 && (
-                  <span className="text-[11px] tabular-nums text-[var(--tone-amber-strong)]">
-                    {habit.countValue} ص
-                  </span>
-                )}
-              </button>
-            ))}
+                  {isHabitLocked && prayerLock?.reason ? (
+                    <span className="text-[10px] tabular-nums text-[var(--text-faint)] shrink-0">
+                      {prayerLock.reason.replace('يفتح عند أذان ', '')}
+                    </span>
+                  ) : habit.tracksCount && habit.countValue > 0 ? (
+                    <span className="text-[11px] tabular-nums text-[var(--tone-amber-strong)]">
+                      {habit.countValue} ص
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
           </div>
         </section>
       )}

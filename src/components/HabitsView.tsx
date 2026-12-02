@@ -7,6 +7,7 @@ import {
   Building2,
   CheckCircle2,
   Circle,
+  Clock,
   HeartHandshake,
   ListTodo,
   Lock,
@@ -14,11 +15,20 @@ import {
   Plus,
   Sparkles,
 } from 'lucide-react';
-import type { DailyHabitItem, DailyHabitsAndTasksPayload } from '@/lib/ui-types';
+import { formatMinutesToHHMM, getCairoMinutes } from '@/lib/time';
+import {
+  getPrayerHabitLockState,
+  type DailyHabitItem,
+  type DailyHabitsAndTasksPayload,
+  type PrayerDayResult,
+} from '@/lib/ui-types';
 
 export interface HabitsViewProps {
   habitsData: DailyHabitsAndTasksPayload | null;
   loading: boolean;
+  todayPrayerDay?: PrayerDayResult | null;
+  todayDateKey?: string;
+  nowMs?: number;
   onToggleHabit: (input: {
     dateKey: string;
     habitId: string;
@@ -39,6 +49,9 @@ export interface HabitsViewProps {
 export function HabitsView({
   habitsData,
   loading,
+  todayPrayerDay = null,
+  todayDateKey,
+  nowMs,
   onToggleHabit,
   onCreateCustomHabit,
   onToggleHabitArchive,
@@ -63,6 +76,8 @@ export function HabitsView({
   } | null>(null);
   const quranDebounceRef = useRef<number | null>(null);
 
+  const [fallbackNowMs] = useState(() => Date.now());
+
   useEffect(() => {
     return () => {
       if (quranDebounceRef.current !== null) {
@@ -84,6 +99,9 @@ export function HabitsView({
   }
 
   const { dateKey, tomorrowDateKey, preservedDuaText, habits, todayTasks } = habitsData;
+  const effectiveTodayKey = todayDateKey ?? dateKey;
+  const isFutureDate = dateKey > effectiveTodayKey;
+  const nowMinCairo = getCairoMinutes(new Date(nowMs ?? fallbackNowMs));
   const tomorrowByPos = new Map(habitsData.tomorrowTasks.map((t) => [t.position, t.title]));
   const baseTomorrowInputs: [string, string, string] = [
     tomorrowByPos.get(1) ?? '',
@@ -188,6 +206,18 @@ export function HabitsView({
         <span className="text-xs text-[var(--text-muted)] tabular-nums">{dateKey}</span>
       </div>
 
+      {isFutureDate && (
+        <div
+          data-testid="habits-future-lock-banner"
+          className="rounded-xl border tone-amber px-4 py-2.5 text-xs font-semibold flex items-center gap-2"
+        >
+          <Lock className="h-4 w-4 shrink-0" />
+          <span>
+            أنت تستعرض يوماً قادماً ({dateKey}). لا يمكن تسجيل الصلوات أو العادات قبل حلول يومها.
+          </span>
+        </div>
+      )}
+
       {/* Prominent Serene Preserved Dua Card */}
       <section
         aria-label="دعاء البركة والتوفيق والنفع"
@@ -203,6 +233,8 @@ export function HabitsView({
           {duaHabit && (
             <button
               type="button"
+              disabled={isFutureDate && !duaHabit.completed}
+              title={isFutureDate && !duaHabit.completed ? 'يُفتح في يومه' : undefined}
               onClick={() =>
                 void onToggleHabit({
                   dateKey,
@@ -210,10 +242,12 @@ export function HabitsView({
                   completed: !duaHabit.completed,
                 })
               }
-              className={`px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-bold border flex items-center gap-1.5 cursor-pointer transition ${
+              className={`px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-bold border flex items-center gap-1.5 transition ${
                 duaHabit.completed
-                  ? 'border-emerald-500 bg-emerald-600 text-white'
-                  : 'tone-amber hover:opacity-90'
+                  ? 'border-emerald-500 bg-emerald-600 text-white cursor-pointer'
+                  : isFutureDate
+                    ? 'border-[var(--border-subtle)] text-[var(--text-faint)] opacity-55 cursor-not-allowed'
+                    : 'tone-amber hover:opacity-90 cursor-pointer'
               }`}
             >
               {duaHabit.completed ? (
@@ -245,54 +279,98 @@ export function HabitsView({
           </div>
 
           <div className="space-y-2.5">
-            {prayerHabits.map((prayer) => (
-              <div
-                key={prayer.id}
-                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
-              >
-                <span className="font-bold text-sm">🕌 {prayer.title}</span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void onToggleHabit({
-                        dateKey,
-                        habitId: prayer.id,
-                        completed: !prayer.completed,
-                        inMosque: !prayer.completed ? prayer.inMosque : false,
-                      })
-                    }
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer transition ${
-                      prayer.completed
-                        ? 'tone-emerald'
-                        : 'border-[var(--border-strong)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]'
-                    }`}
-                  >
-                    {prayer.completed ? '✓ صلّيت في وقتها' : 'صلّيت في وقتها'}
-                  </button>
+            {prayerHabits.map((prayer) => {
+              const prayerLock = getPrayerHabitLockState(
+                prayer.key,
+                dateKey,
+                effectiveTodayKey,
+                todayPrayerDay?.prayers,
+                nowMinCairo
+              );
+              const lockPositive = prayerLock.isLocked;
+              const adhanLabel =
+                prayerLock.adhanMin !== null ? formatMinutesToHHMM(prayerLock.adhanMin) : null;
+              const disableMain = !prayer.completed && lockPositive;
+              const disableMosque = !prayer.inMosque && lockPositive;
 
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void onToggleHabit({
-                        dateKey,
-                        habitId: prayer.id,
-                        completed: prayer.inMosque ? prayer.completed : true,
-                        inMosque: !prayer.inMosque,
-                      })
-                    }
-                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold border flex items-center gap-1 cursor-pointer transition ${
-                      prayer.inMosque
-                        ? 'tone-blue'
-                        : 'border-[var(--border-strong)] text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)]'
-                    }`}
-                  >
-                    <Building2 className="h-3.5 w-3.5" />
-                    <span>في المسجد</span>
-                  </button>
+              return (
+                <div
+                  key={prayer.id}
+                  className={`rounded-xl border border-[var(--border-subtle)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 transition ${
+                    lockPositive && !prayer.completed
+                      ? 'bg-[var(--bg-surface-elevated)]/55'
+                      : 'bg-[var(--bg-surface-elevated)]'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="font-bold text-sm">🕌 {prayer.title}</span>
+                    {adhanLabel && (
+                      <span className="inline-flex items-center gap-1 rounded-md bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] tabular-nums">
+                        <Clock className="h-3 w-3 opacity-75" />
+                        {adhanLabel}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={disableMain}
+                      title={disableMain ? (prayerLock.reason ?? undefined) : undefined}
+                      data-testid={`prayer-toggle-${prayer.key}`}
+                      onClick={() =>
+                        void onToggleHabit({
+                          dateKey,
+                          habitId: prayer.id,
+                          completed: !prayer.completed,
+                          inMosque: !prayer.completed ? prayer.inMosque : false,
+                        })
+                      }
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition flex items-center gap-1.5 ${
+                        prayer.completed
+                          ? 'tone-emerald cursor-pointer'
+                          : disableMain
+                            ? 'border-[var(--border-subtle)] bg-[var(--bg-surface)]/45 text-[var(--text-faint)] opacity-70 cursor-not-allowed'
+                            : 'border-[var(--border-strong)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] cursor-pointer'
+                      }`}
+                    >
+                      {disableMain ? (
+                        <>
+                          <Lock className="h-3 w-3 shrink-0" />
+                          <span>{adhanLabel ? `يفتح ${adhanLabel}` : 'مقفل'}</span>
+                        </>
+                      ) : (
+                        <span>{prayer.completed ? '✓ صلّيت في وقتها' : 'صلّيت في وقتها'}</span>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={disableMosque}
+                      title={disableMosque ? (prayerLock.reason ?? undefined) : undefined}
+                      data-testid={`prayer-mosque-${prayer.key}`}
+                      onClick={() =>
+                        void onToggleHabit({
+                          dateKey,
+                          habitId: prayer.id,
+                          completed: prayer.inMosque ? prayer.completed : true,
+                          inMosque: !prayer.inMosque,
+                        })
+                      }
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border flex items-center gap-1 transition ${
+                        prayer.inMosque
+                          ? 'tone-blue cursor-pointer'
+                          : disableMosque
+                            ? 'border-[var(--border-subtle)] bg-[var(--bg-surface)]/45 text-[var(--text-faint)] opacity-55 cursor-not-allowed'
+                            : 'border-[var(--border-strong)] text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] cursor-pointer'
+                      }`}
+                    >
+                      <Building2 className="h-3.5 w-3.5" />
+                      <span>في المسجد</span>
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
 
@@ -345,14 +423,16 @@ export function HabitsView({
                         void handleQuranCountChange(quranHabit, Number(e.target.value) || 0);
                       }
                     }}
-                    className="w-16 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] px-2 py-1 text-center text-sm font-extrabold tabular-nums"
+                    className="w-16 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] px-2 py-1 text-center text-sm font-extrabold tabular-nums disabled:opacity-50"
+                    disabled={isFutureDate}
                   />
                   <button
                     type="button"
                     aria-label="زيادة صفحات القرآن"
                     data-testid="quran-increment-btn"
+                    disabled={isFutureDate}
                     onClick={() => void handleQuranCountChange(quranHabit, quranHabit.countValue + 1)}
-                    className="h-8 w-8 rounded-lg border tone-emerald flex items-center justify-center hover:opacity-90 cursor-pointer"
+                    className="h-8 w-8 rounded-lg border tone-emerald flex items-center justify-center hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                   >
                     <Plus className="h-4 w-4" />
                   </button>
@@ -363,34 +443,42 @@ export function HabitsView({
 
           {/* Qiyam & Adhkar */}
           <div className="space-y-2">
-            {worshipOtherHabits.map((habit) => (
-              <button
-                key={habit.id}
-                type="button"
-                onClick={() =>
-                  void onToggleHabit({
-                    dateKey,
-                    habitId: habit.id,
-                    completed: !habit.completed,
-                  })
-                }
-                className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] px-3.5 py-2.5 flex items-center justify-between gap-2 text-sm cursor-pointer transition"
-              >
-                <span className="flex items-center gap-2.5">
-                  {habit.completed ? (
-                    <CheckCircle2 className="h-5 w-5 text-[var(--tone-emerald-strong)] shrink-0" />
-                  ) : (
-                    <Circle className="h-5 w-5 text-[var(--text-muted)] shrink-0" />
-                  )}
-                  <span className={habit.completed ? 'line-through text-[var(--text-muted)]' : 'font-semibold'}>
-                    {habit.title}
+            {worshipOtherHabits.map((habit) => {
+              const locked = isFutureDate && !habit.completed;
+              return (
+                <button
+                  key={habit.id}
+                  type="button"
+                  disabled={locked}
+                  onClick={() =>
+                    void onToggleHabit({
+                      dateKey,
+                      habitId: habit.id,
+                      completed: !habit.completed,
+                    })
+                  }
+                  className={`w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-3.5 py-2.5 flex items-center justify-between gap-2 text-sm transition ${
+                    locked ? 'opacity-55 cursor-not-allowed' : 'hover:bg-[var(--bg-surface-hover)] cursor-pointer'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    {habit.completed ? (
+                      <CheckCircle2 className="h-5 w-5 text-[var(--tone-emerald-strong)] shrink-0" />
+                    ) : locked ? (
+                      <Lock className="h-4 w-4 text-[var(--text-faint)] shrink-0" />
+                    ) : (
+                      <Circle className="h-5 w-5 text-[var(--text-muted)] shrink-0" />
+                    )}
+                    <span className={habit.completed ? 'line-through text-[var(--text-muted)]' : 'font-semibold'}>
+                      {habit.title}
+                    </span>
                   </span>
-                </span>
-                <span className="text-xs text-[var(--text-muted)]">
-                  {habit.completed ? 'مكتمل' : 'لم يُنجز'}
-                </span>
-              </button>
-            ))}
+                  <span className="text-xs text-[var(--text-muted)]">
+                    {habit.completed ? 'مكتمل' : locked ? 'يفتح في يومه' : 'لم يُنجز'}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </section>
       </div>
@@ -399,79 +487,93 @@ export function HabitsView({
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* Wellness + Custom Habits + Creator */}
         <section className="rounded-2xl mizan-card p-5 space-y-4">
-          <h2 className="text-base font-extrabold">الصحة والعادات المخصصة</h2>
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-extrabold">الصحة والعادات المخصصة</h2>
+            <span className="text-xs font-bold tabular-nums text-[var(--text-muted)]">
+              {wellnessAndCustomHabits.filter((h) => h.completed).length} / {wellnessAndCustomHabits.length}
+            </span>
+          </div>
 
           <div className="space-y-2">
-            {wellnessAndCustomHabits.map((habit) => (
-              <div
-                key={habit.id}
-                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
-              >
-                <button
-                  type="button"
-                  onClick={() =>
-                    void onToggleHabit({
-                      dateKey,
-                      habitId: habit.id,
-                      completed: !habit.completed,
-                      countValue: habit.tracksCount ? Math.max(1, habit.countValue || 1) : 0,
-                    })
-                  }
-                  className="flex items-center gap-2.5 text-sm cursor-pointer text-start"
+            {wellnessAndCustomHabits.map((habit) => {
+              const locked = isFutureDate && !habit.completed;
+              return (
+                <div
+                  key={habit.id}
+                  className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
                 >
-                  {habit.completed ? (
-                    <CheckCircle2 className="h-5 w-5 text-[var(--tone-emerald-strong)] shrink-0" />
-                  ) : (
-                    <Circle className="h-5 w-5 text-[var(--text-muted)] shrink-0" />
-                  )}
-                  <div>
-                    <div className={habit.completed ? 'line-through text-[var(--text-muted)]' : 'font-semibold'}>
-                      {habit.title}
+                  <button
+                    type="button"
+                    disabled={locked}
+                    onClick={() =>
+                      void onToggleHabit({
+                        dateKey,
+                        habitId: habit.id,
+                        completed: !habit.completed,
+                        countValue: habit.tracksCount ? Math.max(1, habit.countValue || 1) : 0,
+                      })
+                    }
+                    className={`flex items-center gap-2.5 text-sm text-start ${
+                      locked ? 'opacity-55 cursor-not-allowed' : 'cursor-pointer'
+                    }`}
+                  >
+                    {habit.completed ? (
+                      <CheckCircle2 className="h-5 w-5 text-[var(--tone-emerald-strong)] shrink-0" />
+                    ) : locked ? (
+                      <Lock className="h-4 w-4 text-[var(--text-faint)] shrink-0" />
+                    ) : (
+                      <Circle className="h-5 w-5 text-[var(--text-muted)] shrink-0" />
+                    )}
+                    <div>
+                      <div className={habit.completed ? 'line-through text-[var(--text-muted)]' : 'font-semibold'}>
+                        {habit.title}
+                      </div>
+                      {habit.targetLabel && (
+                        <div className="text-xs text-[var(--text-muted)]">{habit.targetLabel}</div>
+                      )}
                     </div>
-                    {habit.targetLabel && (
-                      <div className="text-xs text-[var(--text-muted)]">{habit.targetLabel}</div>
+                  </button>
+
+                  <div className="flex items-center gap-2">
+                    {habit.tracksCount && (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleQuranCountChange(habit, Math.max(0, habit.countValue - 1))
+                          }
+                          className="h-7 w-7 rounded border border-[var(--border-strong)] flex items-center justify-center cursor-pointer"
+                        >
+                          <Minus className="h-3.5 w-3.5" />
+                        </button>
+                        <span className="w-8 text-center text-xs font-bold tabular-nums">
+                          {habit.countValue}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={isFutureDate}
+                          onClick={() => void handleQuranCountChange(habit, habit.countValue + 1)}
+                          className="h-7 w-7 rounded border border-[var(--border-strong)] flex items-center justify-center disabled:opacity-50 cursor-pointer"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )}
+
+                    {habit.category === 'custom' && (
+                      <button
+                        type="button"
+                        title="أرشفة العادة"
+                        onClick={() => void onToggleHabitArchive(habit.id, false)}
+                        className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--tone-amber-strong)] hover:bg-[var(--bg-surface-hover)] cursor-pointer"
+                      >
+                        <Archive className="h-4 w-4" />
+                      </button>
                     )}
                   </div>
-                </button>
-
-                <div className="flex items-center gap-2">
-                  {habit.tracksCount && (
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void handleQuranCountChange(habit, Math.max(0, habit.countValue - 1))
-                        }
-                        className="h-7 w-7 rounded border border-[var(--border-strong)] flex items-center justify-center cursor-pointer"
-                      >
-                        <Minus className="h-3.5 w-3.5" />
-                      </button>
-                      <span className="w-8 text-center text-xs font-bold tabular-nums">
-                        {habit.countValue}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => void handleQuranCountChange(habit, habit.countValue + 1)}
-                        className="h-7 w-7 rounded border border-[var(--border-strong)] flex items-center justify-center cursor-pointer"
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  )}
-
-                  {habit.category === 'custom' && (
-                    <button
-                      type="button"
-                      title="أرشفة العادة"
-                      onClick={() => void onToggleHabitArchive(habit.id, false)}
-                      className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--tone-amber-strong)] hover:bg-[var(--bg-surface-hover)] cursor-pointer"
-                    >
-                      <Archive className="h-4 w-4" />
-                    </button>
-                  )}
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
 
           <form
@@ -525,10 +627,17 @@ export function HabitsView({
 
         {/* Top 3 Priority Tasks (Today + Tomorrow) */}
         <section className="rounded-2xl mizan-card p-5 space-y-4">
-          <h2 className="text-base font-extrabold flex items-center gap-2">
-            <ListTodo className="h-5 w-5 text-[var(--tone-blue-strong)]" />
-            <span>أهم 3 مهام (Top 3 Tasks)</span>
-          </h2>
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-extrabold flex items-center gap-2">
+              <ListTodo className="h-5 w-5 text-[var(--tone-blue-strong)]" />
+              <span>أهم 3 مهام (Top 3 Tasks)</span>
+            </h2>
+            {todayTasks.length > 0 && (
+              <span className="text-xs font-bold tabular-nums text-[var(--tone-blue-strong)]">
+                {todayTasks.filter((t) => t.completed).length} / {todayTasks.length}
+              </span>
+            )}
+          </div>
 
           {/* Today's Top 3 Tasks */}
           <div className="space-y-2">
@@ -540,36 +649,63 @@ export function HabitsView({
                 لم يتم تحديد مهام لهذا اليوم مسبقاً.
               </p>
             ) : (
-              <div className="space-y-1.5">
-                {todayTasks.map((task) => (
+            <div className="space-y-1.5">
+              {todayTasks.map((task) => {
+                const taskLocked = isFutureDate && !task.completed;
+                return (
                   <button
                     key={task.id}
                     type="button"
+                    disabled={taskLocked}
+                    title={taskLocked ? 'تُفتح للتعليم في يومها' : undefined}
                     onClick={() => void onToggleTodayTask(task.id, !task.completed)}
-                    className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] px-3.5 py-2 flex items-center gap-2.5 text-sm cursor-pointer"
+                    className={`w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] px-3.5 py-2 flex items-center justify-between gap-2.5 text-sm ${
+                      taskLocked
+                        ? 'opacity-60 cursor-not-allowed'
+                        : 'hover:bg-[var(--bg-surface-hover)] cursor-pointer'
+                    }`}
                   >
-                    {task.completed ? (
-                      <CheckCircle2 className="h-4 w-4 text-[var(--tone-emerald-strong)] shrink-0" />
-                    ) : (
-                      <Circle className="h-4 w-4 text-[var(--text-muted)] shrink-0" />
-                    )}
-                    <span className={task.completed ? 'line-through text-[var(--text-muted)]' : ''}>
-                      {task.position}. {task.title}
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      {task.completed ? (
+                        <CheckCircle2 className="h-4 w-4 text-[var(--tone-emerald-strong)] shrink-0" />
+                      ) : taskLocked ? (
+                        <Lock className="h-3.5 w-3.5 text-[var(--text-faint)] shrink-0" />
+                      ) : (
+                        <Circle className="h-4 w-4 text-[var(--text-muted)] shrink-0" />
+                      )}
+                      <span className={task.completed ? 'line-through text-[var(--text-muted)]' : ''}>
+                        {task.position}. {task.title}
+                      </span>
                     </span>
+                    {taskLocked && (
+                      <span className="text-[11px] text-[var(--text-faint)] shrink-0">
+                        تُفتح في يومها
+                      </span>
+                    )}
                   </button>
-                ))}
-              </div>
-            )}
-          </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
 
-          {/* Tomorrow's Top 3 Tasks Editor */}
-          <form
-            onSubmit={handleSaveTomorrowSubmit}
-            className="pt-3 border-t border-[var(--border-subtle)] space-y-2.5"
-          >
+        {/* Tomorrow's Top 3 Tasks Editor */}
+        <form
+          onSubmit={handleSaveTomorrowSubmit}
+          className="pt-3 border-t border-[var(--border-subtle)] space-y-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-xs font-bold text-[var(--text-secondary)]">
               تجهيز أهم 3 مهام لغدٍ ({tomorrowDateKey})
             </div>
+            <span
+              data-testid="tomorrow-tasks-plan-badge"
+              className="inline-flex items-center gap-1 rounded-full border tone-blue px-2.5 py-0.5 text-[11px] font-semibold"
+            >
+              <Lock className="h-3 w-3 shrink-0" />
+              <span>للتخطيط فقط — التحديد يفتح غداً</span>
+            </span>
+          </div>
 
             {([0, 1, 2] as const).map((idx) => (
               <input

@@ -15,6 +15,7 @@ import {
 import { PRESERVED_DUA_TEXT } from '@/db/seed';
 import {
   ExcuseLockedError,
+  FutureActionLockedError,
   HabitsValidationError,
   NotFoundError,
   createCustomHabit,
@@ -117,6 +118,12 @@ function createInMemoryHabitsDb(seed?: {
         return [...habitLogRows];
       }
       if (table === dailyTopTasks) {
+        const uuid = strValues.find((v) =>
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)
+        );
+        if (uuid) {
+          return topTaskRows.filter((t) => t.id === uuid);
+        }
         const dates = strValues.filter((v) => /^\d{4}-\d{2}-\d{2}$/.test(v));
         const filtered =
           dates.length > 0
@@ -634,5 +641,82 @@ describe('setDayExcuse lock and monitoring state clearing', () => {
         { db, fetchImpl, now }
       )
     ).rejects.toThrow(ExcuseLockedError);
+  });
+
+  it('prevents marking future-date tasks/habits and pre-Adhan prayers while allowing today planning/unchecking', async () => {
+    const db = createInMemoryHabitsDb({
+      prayerRows: [
+        {
+          date: '2026-12-02',
+          fajrMin: 306, // 05:06
+          sunriseMin: 392,
+          dhuhrMin: 707, // 11:47
+          asrMin: 877, // 14:37
+          maghribMin: 1015, // 16:55
+          ishaMin: 1098, // 18:18
+          wakeMin: 286,
+          sleepMin: 1277,
+          blocksJson: {
+            overnightSleepMin: 450,
+            needsNapWarning: false,
+            blocks: [],
+            prayerBuffers: [],
+            settingsSignature: 'test',
+          },
+          isExcused: false,
+          excuseReason: null,
+          excusedAt: null,
+          updatedAt: new Date('2026-12-02T03:00:00Z'),
+        },
+      ],
+    });
+    const morningNow = new Date('2026-12-02T08:00:00Z'); // 10:00 AM Cairo
+    const seeded = await getDailyHabitsAndTasks('2026-12-02', { db, now: morningNow });
+    const fajrHabit = seeded.habits.find((h) => h.key === 'prayer_fajr')!;
+    const ishaHabit = seeded.habits.find((h) => h.key === 'prayer_isha')!;
+    const quranHabit = seeded.habits.find((h) => h.key === 'quran_daily')!;
+
+    // Tomorrow's planned Top 3 task can be created/edited for planning, NOT marked completed before tomorrow arrives
+    const tomorrowTasks = await upsertTopTasks('2026-12-03', ['حل مسائل فيزياء'], {
+      db,
+      now: morningNow,
+    });
+    await expect(
+      toggleTopTask(tomorrowTasks[0].id, { completed: true }, { db, now: morningNow })
+    ).rejects.toThrow(FutureActionLockedError);
+    // Title edits on tomorrow's plan are still allowed
+    const renamed = await toggleTopTask(
+      tomorrowTasks[0].id,
+      { title: 'حل امتحان فيزياء' },
+      { db, now: morningNow }
+    );
+    expect(renamed.title).toBe('حل امتحان فيزياء');
+
+    // Today's task CAN be marked completed
+    const todayTasks = await upsertTopTasks('2026-12-02', ['مراجعة كيمياء'], { db, now: morningNow });
+    const doneToday = await toggleTopTask(todayTasks[0].id, { completed: true }, { db, now: morningNow });
+    expect(doneToday.completed).toBe(true);
+
+    // Future-date habits are blocked
+    await expect(
+      toggleHabitLog(
+        { dateKey: '2026-12-03', habitId: quranHabit.id, completed: true, countValue: 2 },
+        { db, now: morningNow }
+      )
+    ).rejects.toThrow(FutureActionLockedError);
+
+    // At 10:00 AM Cairo, Isha (18:18) has NOT entered yet -> blocked; Fajr (05:06) HAS entered -> allowed
+    await expect(
+      toggleHabitLog(
+        { dateKey: '2026-12-02', habitId: ishaHabit.id, completed: true },
+        { db, now: morningNow }
+      )
+    ).rejects.toThrow(FutureActionLockedError);
+
+    const fajrDone = await toggleHabitLog(
+      { dateKey: '2026-12-02', habitId: fajrHabit.id, completed: true, inMosque: true },
+      { db, now: morningNow }
+    );
+    expect(fajrDone.completed).toBe(true);
   });
 });

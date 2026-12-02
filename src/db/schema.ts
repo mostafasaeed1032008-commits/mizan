@@ -241,9 +241,69 @@ export const pushSubscriptions = pgTable('push_subscriptions', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
+/** Per-subject manual problem-solving milestone progress (3 core stages + 100% Bonus). */
+export const milestoneRuns = pgTable(
+  'milestone_runs',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    date: text('date').notNull(),
+    subjectId: uuid('subject_id').references(() => subjects.id, { onDelete: 'set null' }),
+    stage1Done: boolean('stage1_done').notNull().default(false),
+    stage2Done: boolean('stage2_done').notNull().default(false),
+    stage3Done: boolean('stage3_done').notNull().default(false),
+    bonusDone: boolean('bonus_done').notNull().default(false),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('milestone_runs_active_subject_idx').on(table.isActive, table.subjectId),
+  ],
+);
+
+/** Persistent TikTok/WhatsApp-style meme stickers unlocked by completing solve milestones. */
+export const earnedStickers = pgTable(
+  'earned_stickers',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    runId: uuid('run_id').references(() => milestoneRuns.id, { onDelete: 'set null' }),
+    subjectId: uuid('subject_id').references(() => subjects.id, { onDelete: 'set null' }),
+    stickerKey: text('sticker_key').notNull(),
+    stage: integer('stage').notNull(),
+    rarity: text('rarity').$type<'common' | 'trending' | 'legendary'>().notNull(),
+    date: text('date').notNull(),
+    unlockedAt: timestamp('unlocked_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('earned_stickers_subject_idx').on(table.subjectId),
+    index('earned_stickers_unlocked_idx').on(table.unlockedAt),
+  ],
+);
+
 export const subjectsRelations = relations(subjects, ({ many }) => ({
   calendarBlocks: many(calendarBlocks),
   studySessions: many(studySessions),
+  milestoneRuns: many(milestoneRuns),
+  earnedStickers: many(earnedStickers),
+}));
+
+export const milestoneRunsRelations = relations(milestoneRuns, ({ one, many }) => ({
+  subject: one(subjects, {
+    fields: [milestoneRuns.subjectId],
+    references: [subjects.id],
+  }),
+  earnedStickers: many(earnedStickers),
+}));
+
+export const earnedStickersRelations = relations(earnedStickers, ({ one }) => ({
+  run: one(milestoneRuns, {
+    fields: [earnedStickers.runId],
+    references: [milestoneRuns.id],
+  }),
+  subject: one(subjects, {
+    fields: [earnedStickers.subjectId],
+    references: [subjects.id],
+  }),
 }));
 
 export const calendarBlocksRelations = relations(calendarBlocks, ({ one, many }) => ({

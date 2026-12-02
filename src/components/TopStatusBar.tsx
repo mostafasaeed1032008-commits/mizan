@@ -333,8 +333,10 @@ export const TopStatusBar = memo(function TopStatusBar({
                 return (
                   <span
                     key={prayer.key}
-                    className={`inline-flex items-center gap-1 tabular-nums ${
-                      isNext ? 'text-[var(--tone-emerald-strong)] font-bold' : ''
+                    className={`inline-flex items-center gap-1 tabular-nums transition-colors ${
+                      isNext
+                        ? 'rounded-full border border-[var(--tone-emerald-border)]/70 bg-[var(--tone-emerald-bg)] px-2 py-0.5 text-[var(--tone-emerald-strong)] font-bold'
+                        : ''
                     }`}
                   >
                     <span>{prayer.label}</span>

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import {
   ExcuseLockedError,
+  FutureActionLockedError,
   HabitsValidationError,
   NotFoundError,
 } from './habits-service';
@@ -12,7 +13,7 @@ export function handleHabitsError(error: unknown, fallbackMessage: string): Next
   if (error instanceof HabitsValidationError) {
     return NextResponse.json({ error: error.message }, { status: 400 });
   }
-  if (error instanceof ExcuseLockedError) {
+  if (error instanceof ExcuseLockedError || error instanceof FutureActionLockedError) {
     return NextResponse.json({ error: error.message }, { status: 403 });
   }
   if (error instanceof NotFoundError) {

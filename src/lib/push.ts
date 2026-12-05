@@ -1,3 +1,4 @@
+import { createECDH } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { sendNotification } from 'web-push';
 import { getDb, pushSubscriptions, type Database } from '@/db';
@@ -23,6 +24,12 @@ export interface VapidConfig {
   privateKey: string;
 }
 
+export interface VapidDiagnostics {
+  configured: boolean;
+  publicKey: string | null;
+  issue: 'missing' | 'invalid' | 'mismatch' | null;
+}
+
 export interface WebPushClientLike {
   sendNotification: typeof sendNotification;
 }
@@ -37,8 +44,7 @@ export class PushValidationError extends Error {
   }
 }
 
-/** Reads VAPID configuration from env lazily; returns null when Web Push is unconfigured. */
-export function getVapidConfig(): VapidConfig | null {
+function readVapidConfig(): VapidConfig | null {
   const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY?.trim();
   const privateKey = process.env.VAPID_PRIVATE_KEY?.trim();
   if (!publicKey || !privateKey) {
@@ -46,6 +52,53 @@ export function getVapidConfig(): VapidConfig | null {
   }
   const subject = process.env.VAPID_SUBJECT?.trim() || 'mailto:admin@example.com';
   return { subject, publicKey, privateKey };
+}
+
+function decodeVapidKey(value: string, expectedLength: number): Buffer {
+  const normalized = value.replace(/=+$/, '');
+  if (!/^[A-Za-z0-9_-]+$/.test(normalized)) {
+    throw new Error('VAPID key contains invalid characters');
+  }
+
+  const decoded = Buffer.from(normalized, 'base64url');
+  if (decoded.length !== expectedLength || decoded.toString('base64url') !== normalized) {
+    throw new Error('VAPID key has an invalid length or encoding');
+  }
+  return decoded;
+}
+
+/** Validates the VAPID key pair without returning or logging the private key. */
+export function getVapidDiagnostics(): VapidDiagnostics {
+  const config = readVapidConfig();
+  if (!config) {
+    return { configured: false, publicKey: null, issue: 'missing' };
+  }
+
+  try {
+    const publicKey = decodeVapidKey(config.publicKey, 65);
+    if (publicKey[0] !== 4) {
+      return { configured: false, publicKey: null, issue: 'invalid' };
+    }
+
+    const privateKey = decodeVapidKey(config.privateKey, 32);
+    const ecdh = createECDH('prime256v1');
+    ecdh.setPrivateKey(privateKey);
+    const derivedPublicKey = ecdh.getPublicKey(undefined, 'uncompressed');
+
+    if (!derivedPublicKey.equals(publicKey)) {
+      return { configured: false, publicKey: null, issue: 'mismatch' };
+    }
+
+    return { configured: true, publicKey: config.publicKey, issue: null };
+  } catch {
+    return { configured: false, publicKey: null, issue: 'invalid' };
+  }
+}
+
+/** Returns a usable VAPID config only when its public/private keys form a valid pair. */
+export function getVapidConfig(): VapidConfig | null {
+  const config = readVapidConfig();
+  return config && getVapidDiagnostics().configured ? config : null;
 }
 
 /** Validates a browser PushSubscription JSON payload and returns normalized fields. */

@@ -4,7 +4,7 @@ import { getDb, pushSubscriptions } from '@/db';
 import { isAuthenticatedRequest } from '@/lib/auth';
 import {
   PushValidationError,
-  getVapidConfig,
+  getVapidDiagnostics,
   removePushSubscription,
   savePushSubscription,
 } from '@/lib/push';
@@ -15,12 +15,13 @@ export async function GET() {
   }
 
   try {
-    const vapid = getVapidConfig();
+    const vapid = getVapidDiagnostics();
     const db = getDb();
     const [row] = await db.select({ total: count() }).from(pushSubscriptions);
     return NextResponse.json({
-      configured: Boolean(vapid),
-      publicKey: vapid?.publicKey ?? null,
+      configured: vapid.configured,
+      publicKey: vapid.publicKey,
+      configurationIssue: vapid.issue,
       subscriptionCount: Number(row?.total ?? 0),
     });
   } catch (error) {

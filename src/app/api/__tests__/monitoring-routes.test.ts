@@ -13,7 +13,7 @@ const mockDeliverReportToTelegramTargets = vi.fn();
 const mockAutoCheckOverdueReportDelivery = vi.fn();
 const mockSavePushSubscription = vi.fn();
 const mockRemovePushSubscription = vi.fn();
-const mockGetVapidConfig = vi.fn();
+const mockGetVapidDiagnostics = vi.fn();
 const mockGetDb = vi.fn();
 
 vi.mock('@/lib/auth', () => ({
@@ -57,7 +57,7 @@ vi.mock('@/lib/push', async () => {
     ...actual,
     savePushSubscription: (...args: unknown[]) => mockSavePushSubscription(...args),
     removePushSubscription: (...args: unknown[]) => mockRemovePushSubscription(...args),
-    getVapidConfig: () => mockGetVapidConfig(),
+    getVapidDiagnostics: () => mockGetVapidDiagnostics(),
   };
 });
 
@@ -71,6 +71,7 @@ vi.mock('@/db', async () => {
 
 import { GET as getCronCatchup } from '../cron/catchup/route';
 import { GET as getCronMonitor, POST as postCronMonitor } from '../cron/monitor/route';
+import { POST as postSessionMonitorTick } from '../monitoring/tick/route';
 import { POST as postTelegramWebhook } from '../telegram/webhook/route';
 import { GET as getReportArchive } from '../reports/archive/route';
 import { GET as getReportImage } from '../reports/image/route';
@@ -105,10 +106,10 @@ describe('Task 7 API route guards & handlers', () => {
       endpoint: 'https://push.example/1',
     });
     mockRemovePushSubscription.mockResolvedValue(true);
-    mockGetVapidConfig.mockReturnValue({
-      subject: 'mailto:admin@example.com',
+    mockGetVapidDiagnostics.mockReturnValue({
+      configured: true,
       publicKey: 'pub-key',
-      privateKey: 'priv-key',
+      issue: null,
     });
     mockGetDb.mockReturnValue({
       select: () => ({
@@ -201,6 +202,17 @@ describe('Task 7 API route guards & handlers', () => {
     );
   });
 
+  it('/api/monitoring/tick requires an authenticated session and runs a monitoring tick', async () => {
+    mockIsAuthenticatedRequest.mockResolvedValueOnce(false);
+    const unauthorized = await postSessionMonitorTick();
+    expect(unauthorized.status).toBe(401);
+    expect(mockRunProductionMonitorTick).not.toHaveBeenCalled();
+
+    const response = await postSessionMonitorTick();
+    expect(response.status).toBe(200);
+    expect(mockRunProductionMonitorTick).toHaveBeenCalledOnce();
+  });
+
   it('/api/reports/preview enforces auth, validates date query, and returns preview', async () => {
     mockIsAuthenticatedRequest.mockResolvedValueOnce(false);
     const unauth = await getReportPreview(new Request('http://localhost/api/reports/preview'));
@@ -250,6 +262,7 @@ describe('Task 7 API route guards & handlers', () => {
     expect(await statusRes.json()).toEqual({
       configured: true,
       publicKey: 'pub-key',
+      configurationIssue: null,
       subscriptionCount: 2,
     });
 

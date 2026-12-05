@@ -9,7 +9,7 @@
 - **Framework:** Next.js (App Router, TypeScript, Tailwind CSS v4, Node.js runtime — no Edge runtime)
 - **Database:** Neon Serverless Postgres + Drizzle ORM (`src/db/schema.ts`)
 - **Prayer Engine:** Aladhan API (`method=5`, Egyptian General Authority of Survey) with pure-JS `adhan` library offline fallback
-- **Notifications & Automation:** Telegram Bot Webhook (`/api/telegram/webhook`) + Web Push VAPID (`/api/push/subscribe`, `public/sw.js`) + external 5-minute cron (`/api/cron/monitor`)
+- **Notifications & Automation:** Telegram Bot Webhook (`/api/telegram/webhook`) + Web Push VAPID (`/api/push/subscribe`, `public/sw.js`) + authenticated 5-minute monitoring while the dashboard is open (`/api/monitoring/tick`)
 - **Testing:** Vitest unit/integration tests + Playwright E2E smoke tests
 
 ---
@@ -46,6 +46,9 @@ Generate optional Web Push VAPID keys:
 ```bash
 npx web-push generate-vapid-keys
 ```
+
+Use the public and private keys from the same generated pair in the matching environment variables. Web Push requires HTTPS in production; after changing Vercel environment variables, redeploy the app.
+The authenticated push-status endpoint checks that the public/private keys match and reports missing, invalid, or mismatched configuration without exposing the private key. The dashboard separately shows whether the current browser is subscribed; the device count is the total saved subscriptions.
 
 ---
 
@@ -98,8 +101,10 @@ npx playwright test          # E2E smoke suite against production server
    ```
 3. Log in to Mizan, open **📊 التقارير والإعدادات**, generate pairing codes under **ربط بوت تيليجرام**, and send `/start <pairTokenUser>` from your Telegram account and `/start <pairTokenFriend>` from your trusted friend's Telegram account.
 
-### Step D: External 5-Minute Cron (`cron-job.org`)
-Because Vercel Hobby supports only once-daily cron jobs, configure a free 5-minute trigger on [cron-job.org](https://cron-job.org) (or Upstash QStash):
+### Step D: Monitoring cadence
+The authenticated dashboard calls `/api/monitoring/tick` every 5 minutes while it is open. This works on Vercel Hobby but stops when the dashboard is closed. Vercel Hobby cron jobs run only once per day, so always-on monitoring requires a plan or scheduler that supports frequent invocations.
+
+For an explicitly configured always-on scheduler, call `/api/cron/monitor`:
 - **URL:** `https://<YOUR_VERCEL_DOMAIN>/api/cron/monitor`
 - **Schedule:** Every 5 minutes (`*/5 * * * *`)
 - **Method:** `GET` (or `POST`)

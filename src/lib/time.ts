@@ -94,6 +94,20 @@ export function addDaysToDateKey(dateKey: string, deltaDays: number): string {
   return `${y}-${m}-${d}`;
 }
 
+/** Adds deltaMonths calendar months to a YYYY-MM-DD dateKey, clamping the day. */
+export function addMonthsToDateKey(dateKey: string, deltaMonths: number): string {
+  if (!Number.isInteger(deltaMonths)) {
+    throw new Error(`deltaMonths must be an integer, got ${deltaMonths}`);
+  }
+  const { year, month, day } = parseDateKey(dateKey);
+  const target = new Date(Date.UTC(year, month - 1 + deltaMonths, 1));
+  const y = target.getUTCFullYear();
+  const m = target.getUTCMonth() + 1;
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const d = Math.min(day, lastDay);
+  return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
 /** Parses an HH:MM string (00:00..23:59) into minutes since midnight. */
 export function parseHHMM(hhmm: string): number {
   const match = /^(\d{1,2}):(\d{2})$/.exec(hhmm.trim());

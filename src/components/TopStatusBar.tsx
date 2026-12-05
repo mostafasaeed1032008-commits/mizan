@@ -13,6 +13,7 @@ import {
   MessageCircle,
   Moon,
   ShieldAlert,
+  ShieldCheck,
   Sun,
   X,
 } from 'lucide-react';
@@ -40,7 +41,11 @@ export interface TopStatusBarProps {
   theme: 'dark' | 'light';
   activeTab: ActiveTab;
   reportPreviewText?: string | null;
+  monitoringTone?: 'success' | 'warning' | 'danger' | 'neutral';
+  monitoringLabel?: string;
+  monitoringDetail?: string;
   onChangeTab: (tab: ActiveTab) => void;
+  onOpenMonitoring?: () => void;
   onOpenReportScreenshot?: () => void;
   onToggleTheme: () => void;
   onLogout: () => void;
@@ -112,7 +117,11 @@ export const TopStatusBar = memo(function TopStatusBar({
   theme,
   activeTab,
   reportPreviewText = null,
+  monitoringTone = 'neutral',
+  monitoringLabel = 'المتابعة',
+  monitoringDetail,
   onChangeTab,
+  onOpenMonitoring,
   onOpenReportScreenshot,
   onToggleTheme,
   onLogout,
@@ -260,6 +269,32 @@ export const TopStatusBar = memo(function TopStatusBar({
 
             {/* Quiet Utility Cluster */}
             <div className="flex items-center gap-1.5 flex-wrap">
+              {onOpenMonitoring && (
+                <button
+                  type="button"
+                  onClick={onOpenMonitoring}
+                  title={monitoringDetail ?? monitoringLabel}
+                  aria-label={`حالة المتابعة: ${monitoringLabel}`}
+                  data-testid="topbar-monitoring-status"
+                  className={`px-2.5 py-1.5 rounded-xl text-xs font-bold border transition flex items-center gap-1 cursor-pointer ${
+                    monitoringTone === 'success'
+                      ? 'tone-emerald'
+                      : monitoringTone === 'warning'
+                        ? 'tone-amber'
+                        : monitoringTone === 'danger'
+                          ? 'tone-red'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/80 text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {monitoringTone === 'success' ? (
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                  ) : (
+                    <ShieldAlert className="h-3.5 w-3.5" />
+                  )}
+                  <span className="hidden sm:inline">{monitoringLabel}</span>
+                </button>
+              )}
+
               {reportPreviewText && onOpenReportScreenshot && (
                 <button
                   type="button"

@@ -26,6 +26,7 @@ import {
 } from '@/lib/calendar-sync';
 import { formatMinutesToHHMM, getCairoSecondsOfDay } from '@/lib/time';
 import {
+  formatArabicGregorianDate,
   formatSecondsToHHMM,
   formatSecondsToHHMMSS,
   getWeekdayNameArabic,
@@ -37,7 +38,7 @@ import {
   type SubjectItem,
 } from '@/lib/ui-types';
 
-export type CalendarMode = 'day' | 'week';
+export type CalendarMode = 'day' | 'week' | 'month';
 
 export interface CalendarCanvasProps {
   mode: CalendarMode;
@@ -51,6 +52,7 @@ export interface CalendarCanvasProps {
   activeSession: StopwatchSessionItem | null;
   onChangeMode: (mode: CalendarMode) => void;
   onNavigateDate: (deltaDays: number) => void;
+  onNavigateMonth: (deltaMonths: number) => void;
   onGoToday: () => void;
   onSelectDay: (dateKey: string) => void;
   onOpenCreateBlock: (dateKey: string, startMin: number, endMin: number) => void;
@@ -111,6 +113,64 @@ const PRAYER_MARKERS: ReadonlyArray<{
 
 function minToPx(min: number, gridStartMin: number, hourHeightPx: number): number {
   return ((min - gridStartMin) / 60) * hourHeightPx;
+}
+
+function dayNumber(dateKey: string): number {
+  return Number(dateKey.slice(8, 10));
+}
+
+function formatMonthYear(dateKey: string): string {
+  const [y, m] = dateKey.split('-').map(Number);
+  try {
+    return new Intl.DateTimeFormat('ar-EG', {
+      timeZone: 'Africa/Cairo',
+      month: 'long',
+      year: 'numeric',
+    }).format(new Date(Date.UTC(y, m - 1, 15, 12)));
+  } catch {
+    return dateKey.slice(0, 7);
+  }
+}
+
+function formatMonthName(dateKey: string): string {
+  const [y, m] = dateKey.split('-').map(Number);
+  try {
+    return new Intl.DateTimeFormat('ar-EG', {
+      timeZone: 'Africa/Cairo',
+      month: 'long',
+    }).format(new Date(Date.UTC(y, m - 1, 15, 12)));
+  } catch {
+    return dateKey.slice(5, 7);
+  }
+}
+
+function formatWeekTitle(startDate: string, endDate: string): string {
+  const startMonth = formatMonthName(startDate);
+  const endMonth = formatMonthName(endDate);
+  const startYear = startDate.slice(0, 4);
+  const endYear = endDate.slice(0, 4);
+
+  if (startDate.slice(0, 7) === endDate.slice(0, 7)) {
+    return `${dayNumber(startDate)} – ${dayNumber(endDate)} ${endMonth} ${endYear}`;
+  }
+  if (startYear === endYear) {
+    return `${dayNumber(startDate)} ${startMonth} – ${dayNumber(endDate)} ${endMonth} ${endYear}`;
+  }
+  return `${dayNumber(startDate)} ${startMonth} ${startYear} – ${dayNumber(endDate)} ${endMonth} ${endYear}`;
+}
+
+function getCalendarTitle(
+  mode: CalendarMode,
+  selectedDateKey: string,
+  payload: CalendarRangePayload | null
+): string {
+  if (mode === 'month') return formatMonthYear(selectedDateKey);
+  if (mode === 'week') {
+    const start = payload?.startDate ?? selectedDateKey;
+    const end = payload?.endDate ?? selectedDateKey;
+    return formatWeekTitle(start, end);
+  }
+  return formatArabicGregorianDate(selectedDateKey);
 }
 
 const StaticHourGrid = memo(function StaticHourGrid({
@@ -247,17 +307,35 @@ function DayTimelineColumnInner({
     [day.blocks, gridStartMin, gridEndMin]
   );
 
-  const sessionOverlapLayout = useMemo(
-    () =>
-      computeIntervalOverlapLayout(
-        liveSessions.map((s) => ({
-          id: s.id,
-          startMin: s.startMinExact,
-          endMin: Math.max(s.startMinExact + 1, s.endMinExact),
-        }))
-      ),
-    [liveSessions]
-  );
+  const isSessionCoveredByPlan = (session: LiveCalendarSession): boolean => {
+    if (
+      session.calendarBlockId &&
+      day.blocks.some((b) => b.id === session.calendarBlockId && b.kind === 'study_plan')
+    ) {
+      return true;
+    }
+    return day.blocks.some(
+      (b) =>
+        b.kind === 'study_plan' &&
+        b.endMin > session.startMinExact &&
+        b.startMin < session.endMinExact &&
+        (b.subjectId === null || b.subjectId === session.subjectId)
+    );
+  };
+
+  const coveredSessions = liveSessions.filter(isSessionCoveredByPlan);
+  const standaloneOverlapLayout = useMemo(() => {
+    const standalone = liveSessions.filter((s) => !isSessionCoveredByPlan(s));
+    return computeIntervalOverlapLayout(
+      standalone.map((s) => ({
+        id: s.id,
+        startMin: s.startMinExact,
+        endMin: Math.max(s.startMinExact + 1, s.endMinExact),
+      }))
+    );
+    // isSessionCoveredByPlan depends on day.blocks.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveSessions, day.blocks]);
 
   const showNowLine = isToday && nowMinExact >= gridStartMin && nowMinExact <= gridEndMin;
   const nowTopPx = showNowLine ? minToPx(nowMinExact, gridStartMin, hourHeightPx) : 0;
@@ -279,15 +357,6 @@ function DayTimelineColumnInner({
         compact={compact}
         onOpenCreateBlock={onOpenCreateBlock}
       />
-
-      {/* Center Track Divider in Day View (Planned | Actual XP) */}
-      {!compact && (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0 border-e border-dashed border-[var(--border-subtle)]/50"
-          style={{ insetInlineStart: '58%' }}
-        />
-      )}
 
       {/* Pre-wake night sleep band (00:00..wakeMin) for complete 24h context */}
       {day.prayerDay.wakeMin > gridStartMin && (
@@ -377,16 +446,16 @@ function DayTimelineColumnInner({
         const isSyncedNow = Boolean(sync?.isLiveSynced);
 
         const slot = plannedOverlapLayout.get(item.id) ?? { colIndex: 0, colCount: 1 };
-        const laneTotalWidthExpr = compact ? '(52% - 8px)' : '(58% - 18px)';
-        const basePadPx = compact ? 4 : 10;
+        const lanePadPx = compact ? 4 : 12;
+        const laneWidthExpr = `calc(100% - ${lanePadPx * 2}px)`;
         const colWidthExpr =
           slot.colCount === 1
-            ? `calc${laneTotalWidthExpr}`
-            : `calc((${laneTotalWidthExpr} / ${slot.colCount}) - 3px)`;
+            ? laneWidthExpr
+            : `calc((${laneWidthExpr} / ${slot.colCount}) - 3px)`;
         const colStartExpr =
           slot.colIndex === 0
-            ? `${basePadPx}px`
-            : `calc(${basePadPx}px + ${slot.colIndex} * (${laneTotalWidthExpr} / ${slot.colCount}))`;
+            ? `${lanePadPx}px`
+            : `calc(${lanePadPx}px + ${slot.colIndex} * (${laneWidthExpr} / ${slot.colCount}))`;
         const isDenseCard = heightPx < 48;
 
         return (
@@ -551,8 +620,41 @@ function DayTimelineColumnInner({
         );
       })}
 
-      {/* Layer 3B: Actual Studied Sessions — Exact 1:1 Proportional Timeline Track with Overlap Support */}
-      {liveSessions.map((session) => {
+      {/* Layer 3A.5: Actual study time for sessions that map onto a planned block */}
+      {coveredSessions.map((session) => {
+        const bounds = sessionMinutesToPixelBounds(
+          session.startMinExact,
+          session.endMinExact,
+          gridStartMin,
+          gridEndMin,
+          hourHeightPx
+        );
+        if (!bounds) return null;
+        const subject = session.subjectId ? subjectMap.get(session.subjectId) : null;
+        const accentColor = session.isActive
+          ? '#10b981'
+          : subject?.color || '#10b981';
+        return (
+          <div
+            key={`band-${session.id}`}
+            aria-hidden="true"
+            className="pointer-events-none absolute z-10 rounded-md"
+            style={{
+              top: `${bounds.topPx}px`,
+              height: `${Math.max(3, bounds.exactHeightPx)}px`,
+              insetInlineStart: compact ? '4px' : '12px',
+              insetInlineEnd: compact ? '4px' : '12px',
+              backgroundColor: session.isActive ? 'rgba(16,185,129,0.18)' : `${accentColor}14`,
+              borderInlineStart: `2px solid ${session.isActive ? '#34d399' : `${accentColor}88`}`,
+            }}
+          />
+        );
+      })}
+
+      {/* Layer 3B: Standalone actual study sessions (not linked to a planned block) */}
+      {liveSessions
+        .filter((session) => !isSessionCoveredByPlan(session))
+        .map((session) => {
         const bounds = sessionMinutesToPixelBounds(
           session.startMinExact,
           session.endMinExact,
@@ -567,17 +669,17 @@ function DayTimelineColumnInner({
         const subject = session.subjectId ? subjectMap.get(session.subjectId) : null;
         const accentColor = subject?.color || '#10b981';
 
-        const slot = sessionOverlapLayout.get(session.id) ?? { colIndex: 0, colCount: 1 };
-        const actTotalWidthExpr = compact ? '(42% - 8px)' : '(42% - 18px)';
-        const actPadPx = compact ? 4 : 10;
+        const slot = standaloneOverlapLayout.get(session.id) ?? { colIndex: 0, colCount: 1 };
+        const actPadPx = compact ? 4 : 12;
+        const actLaneWidthExpr = `calc(100% - ${actPadPx * 2}px)`;
         const actWidthExpr =
           slot.colCount === 1
-            ? `calc${actTotalWidthExpr}`
-            : `calc((${actTotalWidthExpr} / ${slot.colCount}) - 2px)`;
-        const actEndExpr =
+            ? actLaneWidthExpr
+            : `calc((${actLaneWidthExpr} / ${slot.colCount}) - 2px)`;
+        const actStartExpr =
           slot.colIndex === 0
             ? `${actPadPx}px`
-            : `calc(${actPadPx}px + ${slot.colIndex} * (${actTotalWidthExpr} / ${slot.colCount}))`;
+            : `calc(${actPadPx}px + ${slot.colIndex} * (${actLaneWidthExpr} / ${slot.colCount}))`;
 
         return (
           <button
@@ -599,7 +701,7 @@ function DayTimelineColumnInner({
             style={{
               top: `${bounds.topPx}px`,
               height: `${barHeightPx}px`,
-              insetInlineEnd: actEndExpr,
+              insetInlineStart: actStartExpr,
               width: actWidthExpr,
               backgroundColor: session.isActive ? 'rgba(16, 185, 129, 0.24)' : `${accentColor}22`,
               borderColor: session.isActive ? 'rgba(52, 211, 153, 0.8)' : `${accentColor}88`,
@@ -693,6 +795,7 @@ export const CalendarCanvas = memo(function CalendarCanvas({
   activeSession,
   onChangeMode,
   onNavigateDate,
+  onNavigateMonth,
   onGoToday,
   onSelectDay,
   onOpenCreateBlock,
@@ -780,52 +883,163 @@ export const CalendarCanvas = memo(function CalendarCanvas({
     [selectedDayObj, activeSession, nowMs, nowMinExact, todayDateKey]
   );
 
+  const calendarTitle = getCalendarTitle(mode, selectedDateKey, calendarData);
+
+  function renderMonthView() {
+    const monthKey = selectedDateKey.slice(0, 7);
+    const cells = visibleDays;
+    const weekdayHeaders = ['السبت', 'الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة'];
+
+    return (
+      <div className="overflow-auto max-h-[72vh] mizan-scroll" style={{ backgroundColor: 'var(--cal-surface)' }}>
+        <div className="min-w-[760px]">
+          <div className="grid grid-cols-7 sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-md">
+            {weekdayHeaders.map((label) => (
+              <div
+                key={label}
+                className="px-2 py-2 text-center text-[11px] font-bold text-[var(--text-muted)]"
+              >
+                {label}
+              </div>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-7">
+            {cells.map((day) => {
+              const inMonth = day.date.slice(0, 7) === monthKey;
+              const isToday = day.date === todayDateKey;
+              const isSelected = day.date === selectedDateKey;
+              const liveList = mergeLiveStopwatchIntoDaySessions(
+                day.date,
+                day.sessions,
+                activeSession,
+                nowMs
+              );
+              const hasStudy = liveList.some((s) => s.durationSeconds > 0);
+              const sortedBlocks = [...day.blocks].sort((a, b) => a.startMin - b.startMin);
+              const visibleBlocks = sortedBlocks.slice(0, 3);
+              const hiddenCount = Math.max(0, sortedBlocks.length - visibleBlocks.length);
+
+              return (
+                <div
+                  key={day.date}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => onSelectDay(day.date)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onSelectDay(day.date);
+                    }
+                  }}
+                  className={`min-h-[112px] border-b border-s border-[var(--border-subtle)] p-1.5 text-start transition cursor-pointer ${
+                    inMonth ? '' : 'opacity-45 bg-[var(--bg-surface-elevated)]/40'
+                  } ${isSelected ? 'ring-1 ring-emerald-500/60' : ''} hover:bg-[var(--bg-surface-hover)]`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectDay(day.date);
+                        onChangeMode('day');
+                      }}
+                      className={`h-6 w-6 flex items-center justify-center rounded-full text-xs font-bold tabular-nums transition cursor-pointer ${
+                        isToday
+                          ? 'bg-emerald-600 text-white shadow-sm'
+                          : inMonth
+                            ? 'text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]'
+                            : 'text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)]'
+                      }`}
+                      aria-label={`فتح ${day.date}`}
+                    >
+                      {dayNumber(day.date)}
+                    </button>
+                    {hasStudy && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 shrink-0" aria-hidden="true" />
+                    )}
+                  </div>
+
+                  <div className="mt-1 space-y-1">
+                    {visibleBlocks.map((block) => {
+                      const subject = block.subjectId ? subjectMap.get(block.subjectId) : null;
+                      const accent = block.kind === 'lesson'
+                        ? '#a855f7'
+                        : subject?.color || '#3b82f6';
+                      return (
+                        <button
+                          key={block.id}
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenEditBlock(block);
+                          }}
+                          className={`w-full rounded-md px-1.5 py-1 text-[10px] leading-tight text-start truncate cursor-pointer border ${
+                            block.kind === 'lesson' ? 'tone-purple' : 'bg-[var(--bg-surface)] border-[var(--border-subtle)]'
+                          }`}
+                          style={
+                            block.kind === 'lesson'
+                              ? undefined
+                              : { borderInlineStartWidth: '3px', borderInlineStartColor: accent }
+                          }
+                          title={`${formatMinutesToHHMM(block.startMin)} ${block.title}`}
+                        >
+                          <span className="tabular-nums text-[var(--text-muted)]">
+                            {formatMinutesToHHMM(block.startMin)}{' '}
+                          </span>
+                          <span className="font-semibold">{block.title}</span>
+                        </button>
+                      );
+                    })}
+                    {hiddenCount > 0 && (
+                      <div className="text-[10px] font-semibold text-[var(--text-muted)] px-1">
+                        +{hiddenCount} أخرى
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <section
       aria-label="التقويم التفاعلي"
       className="relative z-0 isolate rounded-3xl mizan-card overflow-hidden flex flex-col"
     >
-      {/* Sleek Calendar Header */}
-      <div className="p-3.5 sm:p-4 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div
-            role="group"
-            aria-label="عرض التقويم"
-            className="inline-flex rounded-xl bg-[var(--bg-surface-elevated)] p-1 border border-[var(--border-subtle)]"
-          >
-            <button
-              type="button"
-              onClick={() => onChangeMode('day')}
-              className={`px-3.5 py-1 rounded-lg text-xs sm:text-sm font-bold transition cursor-pointer ${
-                mode === 'day'
-                  ? 'bg-emerald-600 text-white shadow-xs'
-                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]'
-              }`}
-            >
-              يوم
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeMode('week')}
-              className={`px-3.5 py-1 rounded-lg text-xs sm:text-sm font-bold transition cursor-pointer ${
-                mode === 'week'
-                  ? 'bg-emerald-600 text-white shadow-xs'
-                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]'
-              }`}
-            >
-              أسبوع
-            </button>
-          </div>
+      {/* Google Calendar-style Header */}
+      <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 sm:px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] overflow-hidden">
+              <button
+                type="button"
+                onClick={() => {
+                  if (mode === 'month') onNavigateMonth(-1);
+                  else onNavigateDate(mode === 'week' ? -7 : -1);
+                }}
+                aria-label="الفترة السابقة"
+                className="p-1.5 hover:bg-[var(--bg-surface-hover)] cursor-pointer transition"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (mode === 'month') onNavigateMonth(1);
+                  else onNavigateDate(mode === 'week' ? 7 : 1);
+                }}
+                aria-label="الفترة التالية"
+                className="p-1.5 hover:bg-[var(--bg-surface-hover)] cursor-pointer transition border-s border-[var(--border-subtle)]"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+            </div>
 
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => onNavigateDate(mode === 'week' ? -7 : -1)}
-              aria-label="الفترة السابقة"
-              className="p-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] cursor-pointer transition"
-            >
-              <ChevronRight className="h-4 w-4" />
-            </button>
             <button
               type="button"
               onClick={() => {
@@ -839,37 +1053,50 @@ export const CalendarCanvas = memo(function CalendarCanvas({
                   });
                 }
               }}
-              className="px-3 py-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] text-xs font-bold cursor-pointer transition"
+              className="px-3 py-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] text-xs font-bold cursor-pointer transition shrink-0"
             >
               اليوم
             </button>
-            <button
-              type="button"
-              onClick={() => onNavigateDate(mode === 'week' ? 7 : 1)}
-              aria-label="الفترة التالية"
-              className="p-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] cursor-pointer transition"
-            >
-              <ChevronLeft className="h-4 w-4" />
-            </button>
+
+            <h2 className="text-base sm:text-lg font-extrabold text-[var(--text-primary)] truncate">
+              {calendarTitle}
+            </h2>
           </div>
 
-          <span className="text-xs sm:text-sm font-extrabold text-[var(--text-primary)] tabular-nums">
-            {mode === 'day'
-              ? `${getWeekdayNameArabic(selectedDateKey)} • ${selectedDateKey}`
-              : calendarData
-                ? `${calendarData.startDate} → ${calendarData.endDate}`
-                : selectedDateKey}
-          </span>
-        </div>
+          <div className="flex items-center gap-2 flex-wrap">
+            <div
+              role="group"
+              aria-label="عرض التقويم"
+              className="inline-flex rounded-xl bg-[var(--bg-surface-elevated)] p-1 border border-[var(--border-subtle)]"
+            >
+              {(['day', 'week', 'month'] as CalendarMode[]).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => onChangeMode(m)}
+                  className={`px-3 py-1 rounded-lg text-xs sm:text-sm font-bold transition cursor-pointer ${
+                    mode === m
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]'
+                  }`}
+                >
+                  {m === 'day' ? 'يوم' : m === 'week' ? 'أسبوع' : 'شهر'}
+                </button>
+              ))}
+            </div>
 
-        <button
-          type="button"
-          onClick={() => onOpenCreateBlock(selectedDateKey, 9 * 60, 10 * 60)}
-          className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-bold flex items-center gap-1.5 cursor-pointer shadow-sm transition"
-        >
-          <Plus className="h-4 w-4" />
-          <span>+ إضافة بلوك / درس</span>
-        </button>
+            <button
+              type="button"
+              onClick={() => onOpenCreateBlock(selectedDateKey, 9 * 60, 10 * 60)}
+              className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs sm:text-sm font-bold flex items-center gap-1.5 cursor-pointer shadow-sm transition"
+              aria-label="إضافة بلوك أو درس"
+            >
+              <Plus className="h-4 w-4" />
+              <span className="hidden sm:inline">إضافة بلوك / درس</span>
+              <span className="sm:hidden">إضافة</span>
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* 5-Block Live Summary Pills (Day View) */}
@@ -945,6 +1172,8 @@ export const CalendarCanvas = memo(function CalendarCanvas({
         <div className="p-12 text-center text-sm text-[var(--text-muted)]">
           جارٍ تحميل التقويم ومواقيت المحمودية...
         </div>
+      ) : mode === 'month' ? (
+        renderMonthView()
       ) : (
         <div
           ref={scrollContainerRef}
@@ -956,7 +1185,7 @@ export const CalendarCanvas = memo(function CalendarCanvas({
             <div
               className="grid sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-md"
               style={{
-                gridTemplateColumns: `68px repeat(${Math.max(1, visibleDays.length)}, minmax(0, 1fr))`,
+                gridTemplateColumns: `56px repeat(${Math.max(1, visibleDays.length)}, minmax(0, 1fr))`,
               }}
             >
               <div className="p-2.5 text-[11px] font-semibold text-[var(--text-muted)] text-center flex items-center justify-center">
@@ -979,33 +1208,29 @@ export const CalendarCanvas = memo(function CalendarCanvas({
                       onSelectDay(day.date);
                       if (mode === 'week') onChangeMode('day');
                     }}
-                    className={`px-3 py-2 border-s border-[var(--border-subtle)] text-center transition cursor-pointer hover:bg-[var(--bg-surface-hover)] ${
-                      isToday ? 'bg-emerald-500/[0.06]' : ''
+                    className={`px-2 py-2 border-s border-[var(--border-subtle)] text-center transition cursor-pointer hover:bg-[var(--bg-surface-hover)] ${
+                      isToday ? 'bg-emerald-500/[0.05]' : ''
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="text-xs font-extrabold flex items-center gap-1.5">
-                        <span>{getWeekdayNameArabic(day.date)}</span>
-                        <span className="text-[11px] font-medium text-[var(--text-muted)] tabular-nums">
-                          {day.date}
-                        </span>
-                        {isToday && (
-                          <span className="px-2 py-0.2 rounded-full border tone-emerald text-[10px] font-bold">
-                            اليوم
-                          </span>
-                        )}
-                      </div>
-                      <span className="text-[11px] font-extrabold text-[var(--tone-emerald-strong)] tabular-nums">
-                        XP {formatSecondsToHHMM(dayXpSeconds)}
+                    <div className="flex flex-col items-center gap-0.5">
+                      <span className="text-[11px] font-semibold text-[var(--text-muted)]">
+                        {getWeekdayNameArabic(day.date)}
                       </span>
+                      <span
+                        className={`flex h-7 w-7 items-center justify-center rounded-full text-sm font-bold tabular-nums transition ${
+                          isToday
+                            ? 'bg-emerald-600 text-white shadow-sm'
+                            : 'text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]'
+                        }`}
+                      >
+                        {dayNumber(day.date)}
+                      </span>
+                      {dayXpSeconds > 0 && (
+                        <span className="text-[10px] font-bold text-[var(--tone-emerald-strong)] tabular-nums">
+                          {formatSecondsToHHMM(dayXpSeconds)}
+                        </span>
+                      )}
                     </div>
-
-                    {mode === 'day' && (
-                      <div className="mt-1 grid grid-cols-[58%_42%] text-[10px] font-semibold text-[var(--text-muted)] text-start pt-1 border-t border-[var(--border-subtle)]/50">
-                        <span>المخطط والدروس</span>
-                        <span>التنفيذ الفعلي (متزامن 1:1)</span>
-                      </div>
-                    )}
                   </button>
                 );
               })}
@@ -1015,7 +1240,7 @@ export const CalendarCanvas = memo(function CalendarCanvas({
             <div
               className="grid"
               style={{
-                gridTemplateColumns: `68px repeat(${Math.max(1, visibleDays.length)}, minmax(0, 1fr))`,
+                gridTemplateColumns: `56px repeat(${Math.max(1, visibleDays.length)}, minmax(0, 1fr))`,
               }}
             >
               {/* Time Gutter with Live Now Pill */}

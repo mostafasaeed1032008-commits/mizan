@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createECDH } from 'node:crypto';
 import type { Database } from '@/db';
 import { DayLockedError } from '../stopwatch-service';
 import { ExcuseLockedError } from '../habits-service';
 import {
   PushValidationError,
+  getVapidDiagnostics,
   sendWebPushToAll,
   validatePushSubscriptionInput,
 } from '../push';
@@ -22,6 +24,60 @@ import {
 } from '../monitoring-engine';
 
 describe('monitoring state machine & endpoint guards', () => {
+  it('validates VAPID keys without exposing the private key', () => {
+    const publicEnv = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
+    const privateEnv = process.env.VAPID_PRIVATE_KEY;
+    const subjectEnv = process.env.VAPID_SUBJECT;
+
+    try {
+      delete process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
+      delete process.env.VAPID_PRIVATE_KEY;
+      expect(getVapidDiagnostics()).toEqual({
+        configured: false,
+        publicKey: null,
+        issue: 'missing',
+      });
+
+      const privateKey = Buffer.alloc(32);
+      privateKey[31] = 1;
+      const ecdh = createECDH('prime256v1');
+      ecdh.setPrivateKey(privateKey);
+      const publicKey = ecdh.getPublicKey(undefined, 'uncompressed').toString('base64url');
+      process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY = publicKey;
+      process.env.VAPID_PRIVATE_KEY = privateKey.toString('base64url');
+      process.env.VAPID_SUBJECT = 'mailto:test@example.com';
+
+      expect(getVapidDiagnostics()).toEqual({
+        configured: true,
+        publicKey,
+        issue: null,
+      });
+
+      const otherPrivateKey = Buffer.alloc(32);
+      otherPrivateKey[31] = 2;
+      process.env.VAPID_PRIVATE_KEY = otherPrivateKey.toString('base64url');
+      expect(getVapidDiagnostics()).toEqual({
+        configured: false,
+        publicKey: null,
+        issue: 'mismatch',
+      });
+
+      process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY = 'not-a-vapid-key';
+      expect(getVapidDiagnostics()).toEqual({
+        configured: false,
+        publicKey: null,
+        issue: 'invalid',
+      });
+    } finally {
+      if (publicEnv === undefined) delete process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
+      else process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY = publicEnv;
+      if (privateEnv === undefined) delete process.env.VAPID_PRIVATE_KEY;
+      else process.env.VAPID_PRIVATE_KEY = privateEnv;
+      if (subjectEnv === undefined) delete process.env.VAPID_SUBJECT;
+      else process.env.VAPID_SUBJECT = subjectEnv;
+    }
+  });
+
   it('rejects missing CRON_SECRET and invalid Telegram webhook secret (Review Focus #5)', () => {
     expect(verifyCronAuthorization(null, 'secret-123')).toBe(false);
     expect(verifyCronAuthorization('Bearer secret-123', '')).toBe(false);

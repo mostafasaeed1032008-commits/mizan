@@ -278,7 +278,98 @@ export interface NightlyReportPreviewPayload {
 export interface PushStatusPayload {
   configured: boolean;
   publicKey: string | null;
+  configurationIssue: 'missing' | 'invalid' | 'mismatch' | null;
   subscriptionCount: number;
+  currentDeviceSubscribed?: boolean | null;
+}
+
+export type MonitoringTickAction =
+  | 'day_already_reported'
+  | 'nightly_report_sent'
+  | 'excused_day'
+  | 'stopwatch_running'
+  | 'runaway_ping_sent'
+  | 'ping_cancelled_boundary'
+  | 'outside_strict_window'
+  | 'awaiting_excuse'
+  | 'escalated'
+  | 'ping_waiting'
+  | 'cooldown'
+  | 'ping_sent'
+  | 'idle_below_threshold';
+
+export interface MonitoringTickPayload {
+  ok: boolean;
+  action: MonitoringTickAction;
+  dateKey: string;
+  blockCode?: BlockCode;
+  friendAlerted?: boolean;
+  autoPaused?: boolean;
+  idleMinutes?: number;
+}
+
+export interface MonitoringClientStatus {
+  running: boolean;
+  lastCheckedAt: string | null;
+  lastAction: MonitoringTickAction | null;
+  lastError: string | null;
+}
+
+export type MonitoringTone = 'success' | 'warning' | 'danger' | 'neutral';
+
+/** Arabic explanation for the latest monitoring tick result. */
+export function describeMonitoringAction(action: MonitoringTickAction | null | undefined): string {
+  switch (action) {
+    case 'ping_sent':
+      return 'تم إرسال تنبيه متابعة الآن';
+    case 'escalated':
+      return 'تم التصعيد وإبلاغ الصديق';
+    case 'stopwatch_running':
+      return 'عداد المذاكرة شغال — كل شيء تحت السيطرة';
+    case 'runaway_ping_sent':
+      return 'تنبيه: العداد شغال منذ 3 ساعات متواصلة';
+    case 'ping_cancelled_boundary':
+      return 'انتهى وقت البلوك وأُلغي التنبيه المعلّق';
+    case 'outside_strict_window':
+      return 'خارج أوقات الالتزام الصارمة حاليًا';
+    case 'awaiting_excuse':
+      return 'بانتظار سبب العذر منك';
+    case 'ping_waiting':
+      return 'بانتظار استجابتك لتنبيه المتابعة';
+    case 'cooldown':
+      return 'فترة تهدئة بعد تصعيد سابق';
+    case 'idle_below_threshold':
+      return 'داخل وقت الالتزام ولا يوجد تأخير يستدعي تنبيهًا';
+    case 'nightly_report_sent':
+      return 'تم إرسال التقرير الليلي';
+    case 'day_already_reported':
+      return 'تم إغلاق اليوم وإرسال تقريره';
+    case 'excused_day':
+      return 'يوم عذر — تنبيهات المتابعة متوقفة';
+    default:
+      return 'لم يتم الفحص بعد';
+  }
+}
+
+/** Visual tone for the latest monitoring tick result. */
+export function monitoringActionTone(
+  action: MonitoringTickAction | null | undefined
+): MonitoringTone {
+  switch (action) {
+    case 'stopwatch_running':
+    case 'idle_below_threshold':
+      return 'success';
+    case 'ping_sent':
+    case 'runaway_ping_sent':
+    case 'awaiting_excuse':
+    case 'ping_waiting':
+    case 'cooldown':
+      return 'warning';
+    case 'escalated':
+      return 'danger';
+    default:
+      return 'neutral';
+  }
 }
 
 export class ApiClientError extends Error {
@@ -412,6 +503,23 @@ export function getWeekRangeForDateKey(dateKey: string): { start: string; end: s
   const daysSinceSaturday = (dow + 1) % 7;
   const start = addDaysToDateKey(dateKey, -daysSinceSaturday);
   const end = addDaysToDateKey(start, 6);
+  return { start, end };
+}
+
+/** Returns the Saturday..Friday grid range covering the month containing `dateKey`. */
+export function getMonthGridRangeForDateKey(dateKey: string): { start: string; end: string } {
+  const [year, month] = dateKey.split('-').map(Number);
+  const firstOfMonth = `${year}-${String(month).padStart(2, '0')}-01`;
+  const firstDow = getWeekdayIndex(firstOfMonth);
+  const daysSinceSaturday = (firstDow + 1) % 7;
+  const start = addDaysToDateKey(firstOfMonth, -daysSinceSaturday);
+
+  const lastDayOfMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const lastOfMonth = `${year}-${String(month).padStart(2, '0')}-${String(lastDayOfMonth).padStart(2, '0')}`;
+  const lastDow = getWeekdayIndex(lastOfMonth);
+  const daysToFriday = (5 - lastDow + 7) % 7;
+  const end = addDaysToDateKey(lastOfMonth, daysToFriday);
+
   return { start, end };
 }
 

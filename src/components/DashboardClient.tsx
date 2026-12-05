@@ -13,10 +13,11 @@ import {
   stopwatchSessionsToCalendarSessions,
 } from '@/lib/calendar-sync';
 import { buildSubjectStudyBreakdown, deriveLiveReportPreview } from '@/lib/report-image';
-import { addDaysToDateKey, getCairoDateKey, getCairoSecondsOfDay, parseHHMM } from '@/lib/time';
+import { addDaysToDateKey, addMonthsToDateKey, getCairoDateKey, getCairoSecondsOfDay, parseHHMM } from '@/lib/time';
 import {
   ApiClientError,
   apiJson,
+  getMonthGridRangeForDateKey,
   getWeekRangeForDateKey,
   type AppSettingsData,
   type CalendarBlockKind,
@@ -27,6 +28,9 @@ import {
   type DailyHabitsAndTasksPayload,
   type EarnedStickerItem,
   type MilestonesStatePayload,
+  type MonitoringClientStatus,
+  type MonitoringTickAction,
+  type MonitoringTickPayload,
   type NightlyReportPreviewPayload,
   type PrayerDayResult,
   type PushStatusPayload,
@@ -59,12 +63,134 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   return outputArray;
 }
 
+function pushErrorName(error: unknown): string {
+  return error instanceof Error && error.name ? error.name : 'UnknownError';
+}
+
+const MONITORING_STATUS_STORAGE_KEY = 'mizan:monitoring-status:v1';
+
+function readStoredMonitoringStatus(): MonitoringClientStatus {
+  const empty: MonitoringClientStatus = {
+    running: false,
+    lastCheckedAt: null,
+    lastAction: null,
+    lastError: null,
+  };
+  if (typeof window === 'undefined') return empty;
+
+  try {
+    const raw = window.localStorage.getItem(MONITORING_STATUS_STORAGE_KEY);
+    if (!raw) return empty;
+    const parsed = JSON.parse(raw) as Partial<MonitoringClientStatus>;
+    return {
+      running: false,
+      lastCheckedAt:
+        typeof parsed.lastCheckedAt === 'string' ? parsed.lastCheckedAt : null,
+      lastAction:
+        typeof parsed.lastAction === 'string' ? (parsed.lastAction as MonitoringTickAction) : null,
+      lastError: typeof parsed.lastError === 'string' ? parsed.lastError : null,
+    };
+  } catch {
+    return empty;
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+async function includeCurrentDevicePushState(
+  status: PushStatusPayload
+): Promise<PushStatusPayload> {
+  if (typeof window === 'undefined') {
+    return { ...status, currentDeviceSubscribed: null };
+  }
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+    return { ...status, currentDeviceSubscribed: false };
+  }
+
+  try {
+    const registration = await navigator.serviceWorker.getRegistration('/sw.js');
+    const subscription = await registration?.pushManager.getSubscription();
+    return { ...status, currentDeviceSubscribed: Boolean(subscription) };
+  } catch (error) {
+    console.warn('Unable to inspect this browser push subscription:', error);
+    return { ...status, currentDeviceSubscribed: null };
+  }
+}
+
+function matchesPushApplicationServerKey(
+  subscription: PushSubscription,
+  expectedKey: Uint8Array<ArrayBuffer>
+): boolean {
+  const existingKey = subscription.options.applicationServerKey;
+  if (!existingKey) return false;
+
+  const existingBytes = new Uint8Array(existingKey);
+  return (
+    existingBytes.length === expectedKey.length &&
+    existingBytes.every((value, index) => value === expectedKey[index])
+  );
+}
+
+/**
+ * Subscribes this browser to Web Push, retrying transient `AbortError` failures
+ * (the push service occasionally rejects the first attempt on flaky networks).
+ */
+async function subscribeWithRetry(
+  registration: ServiceWorkerRegistration,
+  applicationServerKey: Uint8Array<ArrayBuffer>
+): Promise<PushSubscription> {
+  const maxAttempts = 3;
+  let lastError: unknown = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey,
+      });
+    } catch (error) {
+      lastError = error;
+      if (pushErrorName(error) !== 'AbortError' || attempt === maxAttempts) {
+        break;
+      }
+
+      await sleep(attempt * 900);
+      try {
+        const existing = await registration.pushManager.getSubscription();
+        if (existing) return existing;
+      } catch {
+        // Ignore inspection errors and retry the subscription itself.
+      }
+    }
+  }
+
+  throw lastError ?? new Error('Push subscription failed');
+}
+
+function describePushSubscriptionError(error: unknown): string {
+  const errorName = pushErrorName(error);
+  switch (errorName) {
+    case 'NotAllowedError':
+      return 'المتصفح رفض إنشاء الاشتراك. اسمح بإشعارات الموقع من إعدادات المتصفح ثم أعد المحاولة.';
+    case 'NotSupportedError':
+      return 'خدمة الإشعارات غير مدعومة في هذا المتصفح أو الجهاز. جرّب Chrome أو Edge على الكمبيوتر.';
+    case 'InvalidStateError':
+      return 'خدمة الموقع لم تجهز بعد. أعد تحميل الصفحة ثم حاول مرة أخرى.';
+    case 'AbortError':
+      return 'خدمة الإشعارات لم تستجب بعد 3 محاولات. تأكد من اتصال الإنترنت، وعطّل VPN أو مانع الإعلانات مؤقتًا، ثم أعد المحاولة. لو استمر الخطأ جرّب Chrome أو Edge. وممكن تعتمد على تيليجرام كقناة أساسية للمتابعة.';
+    default:
+      return 'تعذر تسجيل الجهاز لدى خدمة الإشعارات. جرّب متصفحًا آخر أو أعد المحاولة لاحقًا.';
+  }
+}
+
 export function DashboardClient() {
   const router = useRouter();
   const [todayDateKey, setTodayDateKey] = useState<string>(() => getCairoDateKey());
   const [selectedDateKey, setSelectedDateKey] = useState<string>(() => getCairoDateKey());
   const [activeTab, setActiveTab] = useState<ActiveTab>('calendar');
-  const [calendarMode, setCalendarMode] = useState<CalendarMode>('day');
+  const [calendarMode, setCalendarMode] = useState<CalendarMode>('week');
 
   const [settings, setSettings] = useState<AppSettingsData | null>(null);
   const [subjects, setSubjects] = useState<SubjectItem[]>([]);
@@ -82,6 +208,9 @@ export function DashboardClient() {
   const [archiveLoading, setArchiveLoading] = useState(false);
   const [modalDateKey, setModalDateKey] = useState<string | null>(null);
   const [pushStatus, setPushStatus] = useState<PushStatusPayload | null>(null);
+  const [monitoringStatus, setMonitoringStatus] = useState<MonitoringClientStatus>(
+    readStoredMonitoringStatus
+  );
 
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>('');
@@ -113,6 +242,7 @@ export function DashboardClient() {
   const habitsDataRef = useRef<DailyHabitsAndTasksPayload | null>(null);
   const serverClockOffsetRef = useRef<number>(0);
   const stopwatchActionInFlightRef = useRef(false);
+  const monitoringTickInFlightRef = useRef(false);
 
   const updateSelectedSubjectId = useCallback((nextId: string, markInitial: boolean = true) => {
     selectedSubjectIdRef.current = nextId;
@@ -212,10 +342,13 @@ export function DashboardClient() {
   const fetchCalendarRange = useCallback(
     async (dateKey: string, mode: CalendarMode, todayKey: string) => {
       try {
+        setCalendarLoading(true);
         const range =
-          mode === 'week'
-            ? getWeekRangeForDateKey(dateKey)
-            : { start: dateKey, end: dateKey };
+          mode === 'month'
+            ? getMonthGridRangeForDateKey(dateKey)
+            : mode === 'week'
+              ? getWeekRangeForDateKey(dateKey)
+              : { start: dateKey, end: dateKey };
         const payload = await apiJson<CalendarRangePayload>(
           `/api/calendar?start=${encodeURIComponent(range.start)}&end=${encodeURIComponent(range.end)}`
         );
@@ -339,7 +472,7 @@ export function DashboardClient() {
         apiJson<PushStatusPayload>('/api/push/subscribe'),
       ]);
       setSettings(cfg);
-      setPushStatus(push);
+      setPushStatus(await includeCurrentDevicePushState(push));
     } catch (error) {
       handleApiError(error, 'تعذر تحميل الإعدادات');
     }
@@ -433,13 +566,21 @@ export function DashboardClient() {
     return () => window.clearTimeout(timer);
   }, [reportPreview, todayDateKey, fetchReportPreviewOnly, fetchReportArchive]);
 
-  // Load calendar range on mount and whenever selected date or day/week mode changes
+  // Load calendar range on mount and whenever selected date or day/week/month mode changes
   useEffect(() => {
     const t = window.setTimeout(() => {
       void fetchCalendarRange(selectedDateKey, calendarMode, todayDateKey);
     }, 0);
     return () => window.clearTimeout(t);
   }, [selectedDateKey, calendarMode, todayDateKey, fetchCalendarRange]);
+
+  // Google Calendar defaults: week view on desktop, day view on narrow screens.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!window.matchMedia('(max-width: 639px)').matches) return;
+    const t = window.setTimeout(() => setCalendarMode('day'), 0);
+    return () => window.clearTimeout(t);
+  }, []);
 
   // Smart live timer: 1s tick ONLY when stopwatch is actively running; quiet 15s tick when idle
   const isStopwatchRunning = Boolean(stopwatch?.activeSession);
@@ -501,6 +642,103 @@ export function DashboardClient() {
     },
     [router]
   );
+
+  const persistMonitoringStatus = useCallback((status: MonitoringClientStatus) => {
+    setMonitoringStatus(status);
+    try {
+      window.localStorage.setItem(MONITORING_STATUS_STORAGE_KEY, JSON.stringify(status));
+    } catch {
+      // Storage can be unavailable in private browsing; the in-memory state still works.
+    }
+  }, []);
+
+  /**
+   * Runs the authenticated monitoring tick. The dashboard calls this every five
+   * minutes (and whenever it regains focus) so accountability works even without
+   * an external cron scheduler.
+   */
+  const runMonitoringTick = useCallback(
+    async (options: { silent?: boolean } = {}): Promise<MonitoringTickPayload | null> => {
+      if (monitoringTickInFlightRef.current) return null;
+      monitoringTickInFlightRef.current = true;
+      setMonitoringStatus((prev) => ({ ...prev, running: true }));
+
+      try {
+        let payload: MonitoringTickPayload | null = null;
+        const requestTick = async () => {
+          payload = await apiJson<MonitoringTickPayload>('/api/monitoring/tick', {
+            method: 'POST',
+          });
+          return payload;
+        };
+
+        if ('locks' in navigator) {
+          await navigator.locks.request(
+            'mizan-monitoring-tick',
+            { ifAvailable: true },
+            async (lock) => {
+              if (lock) await requestTick();
+            }
+          );
+        } else {
+          await requestTick();
+        }
+
+        const executed = payload as MonitoringTickPayload | null;
+        if (executed) {
+          persistMonitoringStatus({
+            running: false,
+            lastCheckedAt: new Date().toISOString(),
+            lastAction: executed.action,
+            lastError: null,
+          });
+        } else {
+          setMonitoringStatus((prev) => ({ ...prev, running: false }));
+        }
+        return executed;
+      } catch (error) {
+        if (error instanceof ApiClientError && error.status === 401) {
+          router.replace('/login');
+          setMonitoringStatus((prev) => ({ ...prev, running: false }));
+          return null;
+        }
+
+        const message =
+          error instanceof Error ? error.message : 'تعذر تشغيل فحص المتابعة';
+        persistMonitoringStatus({
+          running: false,
+          lastCheckedAt: new Date().toISOString(),
+          lastAction: null,
+          lastError: message,
+        });
+        if (!options.silent) setGlobalError(message);
+        return null;
+      } finally {
+        monitoringTickInFlightRef.current = false;
+      }
+    },
+    [persistMonitoringStatus, router]
+  );
+
+  useEffect(() => {
+    const kickoffId = window.setTimeout(() => {
+      void runMonitoringTick({ silent: true });
+    }, 0);
+    const intervalId = window.setInterval(() => {
+      void runMonitoringTick({ silent: true });
+    }, 5 * 60_000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void runMonitoringTick({ silent: true });
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearTimeout(kickoffId);
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [runMonitoringTick]);
 
   async function runDirectMutation(
     fn: () => Promise<void>,
@@ -1171,32 +1409,80 @@ export function DashboardClient() {
     ) {
       throw new Error('متصفحك الحالي لا يدعم إشعارات Web Push');
     }
+    if (!('Notification' in window)) {
+      throw new Error('متصفحك الحالي لا يدعم إشعارات المتصفح');
+    }
+    if (!window.isSecureContext) {
+      throw new Error('إشعارات المتصفح تحتاج إلى فتح الموقع عبر اتصال HTTPS آمن');
+    }
     if (!pushStatus?.configured || !pushStatus.publicKey) {
-      throw new Error('مفاتيح VAPID غير مهيأة على الخادم');
+      const message =
+        pushStatus?.configurationIssue === 'mismatch'
+          ? 'مفتاحا VAPID العام والخاص غير متطابقين على الخادم'
+          : pushStatus?.configurationIssue === 'invalid'
+            ? 'صيغة مفاتيح VAPID على الخادم غير صالحة'
+            : 'مفاتيح VAPID غير مهيأة على الخادم';
+      throw new Error(message);
     }
 
     const permission = await Notification.requestPermission();
     if (permission !== 'granted') {
-      throw new Error('يرجى السماح بالإشعارات من إعدادات المتصفح');
+      throw new Error(
+        permission === 'denied'
+          ? 'الإشعارات محظورة لهذا الموقع؛ اسمح بها من إعدادات المتصفح ثم أعد المحاولة'
+          : 'لم يتم منح إذن الإشعارات'
+      );
     }
 
-    const registration = await navigator.serviceWorker.register('/sw.js');
-    await navigator.serviceWorker.ready;
+    try {
+      await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+    } catch (error) {
+      throw new Error(`تعذر تجهيز خدمة الإشعارات (${pushErrorName(error)})`);
+    }
+    const registration = await navigator.serviceWorker.ready;
 
     let subscription = await registration.pushManager.getSubscription();
-    if (!subscription) {
-      subscription = await registration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(pushStatus.publicKey),
-      });
+    const applicationServerKey = urlBase64ToUint8Array(pushStatus.publicKey);
+    if (applicationServerKey.byteLength !== 65 || applicationServerKey[0] !== 4) {
+      throw new Error('مفتاح VAPID العام غير صالح على الخادم');
     }
 
-    await authedApiJson('/api/push/subscribe', {
-      method: 'POST',
-      body: JSON.stringify(subscription.toJSON()),
-    });
+    if (subscription && !matchesPushApplicationServerKey(subscription, applicationServerKey)) {
+      await authedApiJson('/api/push/subscribe', {
+        method: 'DELETE',
+        body: JSON.stringify({ endpoint: subscription.endpoint }),
+      });
+      await subscription.unsubscribe();
+      subscription = null;
+    }
+
+    if (!subscription) {
+      try {
+        subscription = await subscribeWithRetry(registration, applicationServerKey);
+      } catch (error) {
+        const errorName = pushErrorName(error);
+        console.error('Push subscription failed:', error);
+        throw new Error(`تعذر تسجيل الجهاز (${errorName}): ${describePushSubscriptionError(error)}`);
+      }
+    }
+
+    try {
+      await authedApiJson('/api/push/subscribe', {
+        method: 'POST',
+        body: JSON.stringify(subscription.toJSON()),
+      });
+    } catch (error) {
+      try {
+        await subscription.unsubscribe();
+      } catch {
+        throw new Error(
+          'لم يُحفظ الاشتراك على الخادم وتعذر تنظيفه تلقائيًا؛ ألغِ اشتراك الموقع من إعدادات المتصفح قبل المحاولة مجددًا'
+        );
+      }
+      throw error;
+    }
     const updatedPush = await authedApiJson<PushStatusPayload>('/api/push/subscribe');
-    setPushStatus(updatedPush);
+    setPushStatus(await includeCurrentDevicePushState(updatedPush));
   }
 
   async function handleDisableWebPush() {
@@ -1212,7 +1498,14 @@ export function DashboardClient() {
       }
     }
     const updatedPush = await authedApiJson<PushStatusPayload>('/api/push/subscribe');
-    setPushStatus(updatedPush);
+    setPushStatus(await includeCurrentDevicePushState(updatedPush));
+  }
+
+  async function handleSendTestWebPush() {
+    return authedApiJson<{ ok: boolean; sent: number; failed: number; removedExpired: number }>(
+      '/api/push/test',
+      { method: 'POST' }
+    );
   }
 
   const handleCloseFocusOverlay = useCallback(() => {
@@ -1292,6 +1585,10 @@ export function DashboardClient() {
   }, [fetchReportPreviewOnly, fetchReportArchive, fetchHistoricalReportPreview, todayDateKey, reportDateKey]);
   const handleNavigateDate = useCallback(
     (delta: number) => setSelectedDateKey((prev) => addDaysToDateKey(prev, delta)),
+    []
+  );
+  const handleNavigateMonth = useCallback(
+    (delta: number) => setSelectedDateKey((prev) => addMonthsToDateKey(prev, delta)),
     []
   );
   const handleGoToday = useCallback(() => setSelectedDateKey(todayDateKey), [todayDateKey]);
@@ -1416,6 +1713,51 @@ export function DashboardClient() {
     [todayCalDay, liveTodaySessions, nowMinExact]
   );
 
+  const monitoringHealth = useMemo(() => {
+    const channelReady =
+      Boolean(settings?.userTelegramChatId) || (pushStatus?.subscriptionCount ?? 0) > 0;
+    const friendPaired = Boolean(settings?.friendTelegramChatId);
+    const lastCheckedMs = monitoringStatus.lastCheckedAt
+      ? Date.parse(monitoringStatus.lastCheckedAt)
+      : NaN;
+    const recentlyChecked =
+      Number.isFinite(lastCheckedMs) && nowMs - lastCheckedMs < 12 * 60_000;
+
+    if (monitoringStatus.lastError) {
+      return {
+        tone: 'danger' as const,
+        label: 'خطأ في المتابعة',
+        detail: monitoringStatus.lastError,
+      };
+    }
+    if (!channelReady) {
+      return {
+        tone: 'warning' as const,
+        label: 'فعّل قناة تنبيه',
+        detail: 'اربط تيليجرام أو فعّل إشعارات المتصفح حتى تصلك تنبيهات المتابعة.',
+      };
+    }
+    if (!friendPaired) {
+      return {
+        tone: 'warning' as const,
+        label: 'الصديق غير مربوط',
+        detail: 'تنبيهاتك الشخصية تعمل، لكن التصعيد لن يصل لصديقك قبل ربط حسابه.',
+      };
+    }
+    if (recentlyChecked) {
+      return {
+        tone: 'success' as const,
+        label: 'المتابعة شغالة',
+        detail: 'آخر فحص تم منذ أقل من 12 دقيقة.',
+      };
+    }
+    return {
+      tone: 'neutral' as const,
+      label: 'المتابعة جاهزة',
+      detail: 'سيبدأ الفحص تلقائيًا الآن ثم كل 5 دقائق طالما اللوحة مفتوحة.',
+    };
+  }, [settings, pushStatus, monitoringStatus, nowMs]);
+
   return (
     <div className="min-h-screen flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <TopStatusBar
@@ -1429,7 +1771,11 @@ export function DashboardClient() {
         theme={activeTheme}
         activeTab={activeTab}
         reportPreviewText={liveReportPreview?.previewText ?? null}
+        monitoringTone={monitoringHealth.tone}
+        monitoringLabel={monitoringHealth.label}
+        monitoringDetail={monitoringHealth.detail}
         onChangeTab={handleChangeTab}
+        onOpenMonitoring={() => handleChangeTab('reports')}
         onOpenReportScreenshot={handleOpenReportScreenshot}
         onToggleTheme={handleToggleTheme}
         onLogout={handleLogout}
@@ -1507,6 +1853,7 @@ export function DashboardClient() {
                 activeSession={stopwatch?.activeSession ?? null}
                 onChangeMode={setCalendarMode}
                 onNavigateDate={handleNavigateDate}
+                onNavigateMonth={handleNavigateMonth}
                 onGoToday={handleGoToday}
                 onSelectDay={setSelectedDateKey}
                 onOpenCreateBlock={handleOpenCreateBlock}
@@ -1627,9 +1974,12 @@ export function DashboardClient() {
             subjects={subjects}
             allHabits={habitsData?.allHabits ?? []}
             pushStatus={pushStatus}
+            monitoringStatus={monitoringStatus}
             loading={reportsLoading}
             onChangeReportDate={handleChangeReportDate}
             onRefreshArchive={fetchReportArchive}
+            onRunMonitoringTick={() => runMonitoringTick()}
+            onSendTestWebPush={handleSendTestWebPush}
             onSentToTelegram={handleAfterTelegramSend}
             onOpenReportScreenshotForDate={handleOpenReportScreenshotForDate}
             onSaveSettings={handleSaveSettings}

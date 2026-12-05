@@ -582,14 +582,14 @@ describe('getCalendarRangePayload day/week merging', () => {
     });
   });
 
-  it('rejects inverted or >14 day ranges', async () => {
+  it('rejects inverted or >42 day ranges', async () => {
     const db = createInMemoryCalendarDb();
     await expect(
       getCalendarRangePayload('2026-12-05', '2026-12-01', { db })
     ).rejects.toThrow(CalendarValidationError);
 
     await expect(
-      getCalendarRangePayload('2026-12-01', '2026-12-15', { db })
+      getCalendarRangePayload('2026-01-01', '2026-02-15', { db })
     ).rejects.toThrow(CalendarValidationError);
   });
 });

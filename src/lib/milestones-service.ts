@@ -9,6 +9,7 @@ import {
 import { ensureSeeded } from '@/db/seed';
 import { MEME_STICKER_CATALOG, pickRewardSticker } from './stickers';
 import { getCairoDateKey } from './time';
+import { awardXpEvent, runXpHookBestEffort } from './xp-engine';
 import type {
   EarnedStickerItem,
   MilestonesStatePayload,
@@ -267,6 +268,21 @@ export async function completeSolveMilestone(
     freshStickers,
     subjectRows,
     MEME_STICKER_CATALOG.length
+  );
+
+  const stageXp = stage === 4 ? 30 : stage === 3 ? 20 : stage === 2 ? 15 : 10;
+  await runXpHookBestEffort(() =>
+    awardXpEvent(
+      {
+        idempotencyKey: `milestone:${currentRun.id}:stage${stage}`,
+        dateKey: todayKey,
+        sourceType: 'milestone',
+        sourceId: currentRun.id,
+        deltaXp: stageXp,
+        reasonAr: stage === 4 ? 'إنجاز مرحلة البونص 100%' : `إنجاز مرحلة حل #${stage}`,
+      },
+      db
+    )
   );
 
   return {

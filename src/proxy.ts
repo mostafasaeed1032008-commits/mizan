@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
+import { createServerClient } from '@supabase/ssr';
 import { SESSION_COOKIE_NAME, verifySessionToken } from '@/lib/auth';
+import { getSupabasePublicConfig, isMizanOwnerEmail, isSupabaseAuthEnabled } from '@/lib/supabase/config';
 
 const PUBLIC_EXACT_PATHS = new Set([
   '/login',
@@ -22,14 +24,68 @@ function isPublicPath(pathname: string): boolean {
   if (pathname === '/api/auth' || pathname.startsWith('/api/auth/')) {
     return true;
   }
+  if (pathname === '/api/v1' || pathname.startsWith('/api/v1/')) {
+    return true;
+  }
   if (pathname.startsWith('/_next/') || pathname.startsWith('/icons/')) {
     return true;
   }
   return false;
 }
 
-export function proxy(request: NextRequest) {
-  const { pathname, search } = request.nextUrl;
+export async function proxy(request: NextRequest) {
+  if (isPublicPath(request.nextUrl.pathname)) {
+    return NextResponse.next();
+  }
+
+  return isSupabaseAuthEnabled()
+    ? await proxyWithSupabaseAuth(request)
+    : proxyWithLegacyAuth(request);
+}
+
+async function proxyWithSupabaseAuth(request: NextRequest) {
+  const config = getSupabasePublicConfig();
+  if (!config) {
+    return unauthorizedResponse(request);
+  }
+
+  let response = NextResponse.next({ request });
+  const supabase = createServerClient(config.url, config.publishableKey, {
+    cookies: {
+      getAll() {
+        return request.cookies.getAll();
+      },
+      setAll(cookiesToSet, headers) {
+        cookiesToSet.forEach(({ name, value }) => {
+          request.cookies.set(name, value);
+        });
+        response = NextResponse.next({ request });
+        cookiesToSet.forEach(({ name, value, options }) => {
+          response.cookies.set(name, value, options);
+        });
+        Object.entries(headers).forEach(([name, value]) => {
+          response.headers.set(name, value);
+        });
+      },
+    },
+  });
+  const { data, error } = await supabase.auth.getClaims();
+  const claims = data?.claims;
+  const isAuthenticated =
+    !error &&
+    typeof claims?.sub === 'string' &&
+    typeof claims.email === 'string' &&
+    isMizanOwnerEmail(claims.email);
+
+  if (isAuthenticated) {
+    return response;
+  }
+
+  return unauthorizedResponse(request);
+}
+
+function proxyWithLegacyAuth(request: NextRequest) {
+  const { pathname } = request.nextUrl;
 
   if (isPublicPath(pathname)) {
     return NextResponse.next();
@@ -43,6 +99,11 @@ export function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
+  return unauthorizedResponse(request);
+}
+
+function unauthorizedResponse(request: NextRequest) {
+  const { pathname, search } = request.nextUrl;
   if (pathname === '/api' || pathname.startsWith('/api/')) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }

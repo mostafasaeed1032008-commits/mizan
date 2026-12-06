@@ -1,5 +1,15 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
+
+const { signInWithOtpMock } = vi.hoisted(() => ({
+  signInWithOtpMock: vi.fn(),
+}));
+
+vi.mock('@/lib/supabase/server', () => ({
+  createSupabaseServerClient: vi.fn(async () => ({
+    auth: { signInWithOtp: signInWithOtpMock },
+  })),
+}));
 import {
   SESSION_COOKIE_NAME,
   hashPasscode,
@@ -12,11 +22,19 @@ import {
 import { proxy } from '../../proxy';
 import { POST as loginPost } from '../../app/api/auth/login/route';
 import { POST as logoutPost } from '../../app/api/auth/logout/route';
+import { POST as startOtpPost } from '../../app/api/auth/otp/start/route';
+import {
+  getSupabasePublicConfig,
+  isMizanOwnerEmail,
+  isSupabaseAuthEnabled,
+  normalizeEmail,
+} from '../supabase/config';
 
 const ORIGINAL_ENV = { ...process.env };
 
 afterEach(() => {
   process.env = { ...ORIGINAL_ENV };
+  signInWithOtpMock.mockReset();
 });
 
 describe('single-user passcode auth', () => {
@@ -82,13 +100,113 @@ describe('single-user passcode auth', () => {
   });
 });
 
+describe('staged Supabase owner OTP configuration', () => {
+  it('requires all Supabase settings and restricts access to the normalized owner email', () => {
+    process.env.MIZAN_AUTH_PROVIDER = 'supabase';
+    process.env.MIZAN_OWNER_EMAIL = ' Owner@Example.com ';
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://project.supabase.co';
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = 'publishable-key';
+
+    expect(isSupabaseAuthEnabled()).toBe(true);
+    expect(getSupabasePublicConfig()?.ownerEmail).toBe('owner@example.com');
+    expect(isMizanOwnerEmail('OWNER@example.com')).toBe(true);
+    expect(isMizanOwnerEmail('other@example.com')).toBe(false);
+    expect(normalizeEmail('  Owner@Example.com ')).toBe('owner@example.com');
+
+    delete process.env.MIZAN_OWNER_EMAIL;
+    expect(isSupabaseAuthEnabled()).toBe(false);
+    expect(getSupabasePublicConfig()).toBeNull();
+  });
+
+  it('does not send OTP requests while Supabase mode is disabled', async () => {
+    delete process.env.MIZAN_AUTH_PROVIDER;
+    const response = await startOtpPost(
+      new Request('http://localhost:3000/api/auth/otp/start', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: 'owner@example.com' }),
+      })
+    );
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      error: 'تسجيل الدخول بالبريد غير مفعّل على الخادم.',
+    });
+  });
+
+  it('allows the configured owner to create the first Auth account through OTP', async () => {
+    process.env.MIZAN_AUTH_PROVIDER = 'supabase';
+    process.env.MIZAN_OWNER_EMAIL = 'owner@example.com';
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://project.supabase.co';
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = 'publishable-key';
+    signInWithOtpMock.mockResolvedValue({ error: null });
+
+    const response = await startOtpPost(
+      new Request('http://localhost:3000/api/auth/otp/start', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: 'owner@example.com' }),
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(signInWithOtpMock).toHaveBeenCalledWith({
+      email: 'owner@example.com',
+      options: { shouldCreateUser: true },
+    });
+  });
+
+  it('does not start OTP for an email outside the owner allowlist', async () => {
+    process.env.MIZAN_AUTH_PROVIDER = 'supabase';
+    process.env.MIZAN_OWNER_EMAIL = 'owner@example.com';
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://project.supabase.co';
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = 'publishable-key';
+
+    const response = await startOtpPost(
+      new Request('http://localhost:3000/api/auth/otp/start', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: 'other@example.com' }),
+      })
+    );
+
+    expect(response.status).toBe(403);
+    expect(signInWithOtpMock).not.toHaveBeenCalled();
+  });
+
+  it('disables the legacy passcode endpoint when Supabase OTP is enabled', async () => {
+    process.env.MIZAN_AUTH_PROVIDER = 'supabase';
+    process.env.MIZAN_OWNER_EMAIL = 'owner@example.com';
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://project.supabase.co';
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = 'publishable-key';
+
+    const response = await loginPost(
+      new Request('http://localhost:3000/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ passcode: 'legacy-passcode' }),
+      })
+    );
+
+    expect(response.status).toBe(410);
+    expect(await response.json()).toEqual({
+      error: 'استخدم تسجيل الدخول برمز البريد الإلكتروني.',
+    });
+  });
+});
+
 describe('proxy route protection and exemptions', () => {
-  it('exempts public routes, webhooks, cron, and static assets from auth redirect', () => {
+  it('exempts public routes, webhooks, cron, and static assets from auth redirect', async () => {
     process.env.AUTH_SECRET = 'test-secret-32-chars-minimum-1234';
     const publicPaths = [
       '/login',
       '/api/auth/login',
       '/api/auth/logout',
+      '/api/auth/otp/start',
+      '/api/auth/otp/verify',
+      '/api/v1/devices',
+      '/api/v1/sync/consent',
+      '/api/v1/sync/usage',
       '/api/telegram/webhook',
       '/api/cron/monitor',
       '/api/cron/catchup',
@@ -99,7 +217,7 @@ describe('proxy route protection and exemptions', () => {
 
     for (const path of publicPaths) {
       const req = new NextRequest(`http://localhost:3000${path}`);
-      const res = proxy(req);
+      const res = await proxy(req);
       expect(res.status).toBe(200);
       expect(res.headers.get('location')).toBeNull();
     }
@@ -108,19 +226,19 @@ describe('proxy route protection and exemptions', () => {
   it('redirects unauthenticated page requests to /login and returns 401 JSON for private /api routes', async () => {
     process.env.AUTH_SECRET = 'test-secret-32-chars-minimum-1234';
 
-    const pageRes = proxy(new NextRequest('http://localhost:3000/dashboard'));
+    const pageRes = await proxy(new NextRequest('http://localhost:3000/dashboard'));
     expect(pageRes.status).toBe(307);
     expect(pageRes.headers.get('location')).toBe(
       'http://localhost:3000/login?next=%2Fdashboard'
     );
 
-    const apiRes = proxy(new NextRequest('http://localhost:3000/api/today'));
+    const apiRes = await proxy(new NextRequest('http://localhost:3000/api/today'));
     expect(apiRes.status).toBe(401);
     const apiBody = await apiRes.json();
     expect(apiBody).toEqual({ error: 'Unauthorized' });
   });
 
-  it('allows authenticated requests through proxy', () => {
+  it('allows authenticated requests through proxy', async () => {
     const secret = 'test-secret-32-chars-minimum-1234';
     process.env.AUTH_SECRET = secret;
     const token = signSessionToken(Date.now() + 60_000, secret);
@@ -130,7 +248,7 @@ describe('proxy route protection and exemptions', () => {
         cookie: `${SESSION_COOKIE_NAME}=${token}`,
       },
     });
-    const res = proxy(req);
+    const res = await proxy(req);
     expect(res.status).toBe(200);
   });
 });

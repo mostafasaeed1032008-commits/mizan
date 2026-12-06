@@ -13,9 +13,16 @@ import { addDaysToDateKey, getCairoDateKey, getCairoMinutes } from './time';
 
 export const MAX_CALENDAR_RANGE_DAYS = 42;
 
-export type CalendarBlockKind = 'study_plan' | 'lesson' | 'other';
+export type CalendarBlockKind = 'study_plan' | 'lesson' | 'workout' | 'focus' | 'sleep' | 'other';
 
-const VALID_KINDS = new Set<CalendarBlockKind>(['study_plan', 'lesson', 'other']);
+const VALID_KINDS = new Set<CalendarBlockKind>([
+  'study_plan',
+  'lesson',
+  'workout',
+  'focus',
+  'sleep',
+  'other',
+]);
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface CalendarBlockRow {
@@ -27,9 +34,13 @@ export interface CalendarBlockRow {
   subjectId: string | null;
   startMin: number;
   endMin: number;
+  endDayOffset?: number;
+  blockingMode?: 'auto' | 'none' | 'remind_only' | 'focus' | 'hard_block';
   suppressesMonitoring: boolean;
   notes: string | null;
   createdAt?: Date | string | null;
+  updatedAt?: Date | string | null;
+  deletedAt?: Date | string | null;
 }
 
 export interface CalendarBlockInput {
@@ -40,6 +51,8 @@ export interface CalendarBlockInput {
   subjectId?: string | null;
   startMin: number;
   endMin: number;
+  endDayOffset?: number;
+  blockingMode?: 'auto' | 'none' | 'remind_only' | 'focus' | 'hard_block';
   suppressesMonitoring?: boolean;
   notes?: string | null;
 }
@@ -52,6 +65,8 @@ export interface CalendarBlockPatchInput {
   subjectId?: string | null;
   startMin?: number;
   endMin?: number;
+  endDayOffset?: number;
+  blockingMode?: 'auto' | 'none' | 'remind_only' | 'focus' | 'hard_block';
   suppressesMonitoring?: boolean;
   notes?: string | null;
 }
@@ -121,6 +136,8 @@ function getCairoDayOfWeek(dateKey: string): number {
   return new Date(Date.UTC(year, month - 1, day)).getUTCDay();
 }
 
+const VALID_BLOCKING_MODES = new Set(['auto', 'none', 'remind_only', 'focus', 'hard_block']);
+
 function validateAndNormalizeBlockInput(input: CalendarBlockInput): {
   date: string | null;
   recurrenceDays: number[] | null;
@@ -129,6 +146,8 @@ function validateAndNormalizeBlockInput(input: CalendarBlockInput): {
   subjectId: string | null;
   startMin: number;
   endMin: number;
+  endDayOffset: number;
+  blockingMode: 'auto' | 'none' | 'remind_only' | 'focus' | 'hard_block';
   suppressesMonitoring: boolean;
   notes: string | null;
 } {
@@ -142,16 +161,28 @@ function validateAndNormalizeBlockInput(input: CalendarBlockInput): {
     throw new CalendarValidationError(`Invalid kind "${String(input.kind)}"`);
   }
 
+  const endDayOffset = input.endDayOffset ?? 0;
+  if (endDayOffset !== 0 && endDayOffset !== 1) {
+    throw new CalendarValidationError('endDayOffset must be 0 or 1');
+  }
+
   if (
     !Number.isInteger(input.startMin) ||
     !Number.isInteger(input.endMin) ||
     input.startMin < 0 ||
+    input.startMin > 1439 ||
+    input.endMin < 0 ||
     input.endMin > 1440 ||
-    input.startMin >= input.endMin
+    (endDayOffset === 0 && input.startMin >= input.endMin)
   ) {
     throw new CalendarValidationError(
       'startMin and endMin must be integers with 0 <= startMin < endMin <= 1440'
     );
+  }
+
+  const blockingMode = input.blockingMode ?? 'auto';
+  if (!VALID_BLOCKING_MODES.has(blockingMode)) {
+    throw new CalendarValidationError(`Invalid blockingMode "${String(input.blockingMode)}"`);
   }
 
   const hasDate = input.date !== undefined && input.date !== null;
@@ -212,6 +243,8 @@ function validateAndNormalizeBlockInput(input: CalendarBlockInput): {
     subjectId,
     startMin: input.startMin,
     endMin: input.endMin,
+    endDayOffset,
+    blockingMode,
     suppressesMonitoring,
     notes,
   };
@@ -219,7 +252,7 @@ function validateAndNormalizeBlockInput(input: CalendarBlockInput): {
 
 /**
  * Expands one-off blocks matching `dateKey` and recurring weekly blocks matching
- * the Cairo day-of-week for `dateKey`, sorted by start time.
+ * the Cairo day-of-week for `dateKey`, sorted by start time (excluding tombstones).
  */
 export function expandRecurringBlocksForDate(
   blocks: CalendarBlockRow[],
@@ -229,10 +262,11 @@ export function expandRecurringBlocksForDate(
   return blocks
     .filter(
       (b) =>
-        b.date === dateKey ||
-        (b.date === null &&
-          Array.isArray(b.recurrenceDays) &&
-          b.recurrenceDays.includes(dayOfWeek))
+        !b.deletedAt &&
+        (b.date === dateKey ||
+          (b.date === null &&
+            Array.isArray(b.recurrenceDays) &&
+            b.recurrenceDays.includes(dayOfWeek)))
     )
     .sort((a, b) => a.startMin - b.startMin || a.endMin - b.endMin);
 }
@@ -443,20 +477,24 @@ export async function updateCalendarBlock(
     subjectId: input.subjectId !== undefined ? input.subjectId : existing.subjectId,
     startMin: input.startMin !== undefined ? input.startMin : existing.startMin,
     endMin: input.endMin !== undefined ? input.endMin : existing.endMin,
+    endDayOffset:
+      input.endDayOffset !== undefined ? input.endDayOffset : existing.endDayOffset,
+    blockingMode:
+      input.blockingMode !== undefined ? input.blockingMode : existing.blockingMode,
     suppressesMonitoring: nextSuppressesMonitoring,
     notes: input.notes !== undefined ? input.notes : existing.notes,
   });
 
   const [updated] = await db
     .update(calendarBlocks)
-    .set(normalized)
+    .set({ ...normalized, updatedAt: new Date() })
     .where(eq(calendarBlocks.id, id))
     .returning();
 
   return updated ?? null;
 }
 
-/** Deletes a calendar block by ID, returning true if a row was deleted. */
+/** Soft-deletes a calendar block by ID (`deletedAt = now`) so mobile sync receives tombstones. */
 export async function deleteCalendarBlock(
   id: string,
   options: Pick<CalendarServiceOptions, 'db'> = {}
@@ -466,9 +504,11 @@ export async function deleteCalendarBlock(
   }
 
   const db = options.db ?? getDb();
+  const now = new Date();
   const deleted = await db
-    .delete(calendarBlocks)
-    .where(eq(calendarBlocks.id, id))
+    .update(calendarBlocks)
+    .set({ deletedAt: now, updatedAt: now })
+    .where(and(eq(calendarBlocks.id, id), isNull(calendarBlocks.deletedAt)))
     .returning();
 
   return deleted.length > 0;

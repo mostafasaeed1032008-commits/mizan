@@ -17,7 +17,23 @@ export const calendarBlockKindEnum = pgEnum('calendar_block_kind', [
   'study_plan',
   'lesson',
   'other',
+  'workout',
+  'focus',
+  'sleep',
 ]);
+
+export type BlockingMode = 'auto' | 'none' | 'remind_only' | 'focus' | 'hard_block';
+export type WorkoutType = 'gym' | 'boxing' | 'running' | 'home' | 'mobility' | 'custom';
+export type WorkoutIntensity = 'low' | 'medium' | 'high';
+export type XpSourceType =
+  | 'study_minute'
+  | 'milestone'
+  | 'habit'
+  | 'top_task'
+  | 'workout'
+  | 'sleep_target'
+  | 'mobile_discipline';
+export type ApprovalStatus = 'ACTIVE' | 'USED' | 'LOCKED' | 'EXPIRED';
 
 export const studySessionSourceEnum = pgEnum('study_session_source', [
   'stopwatch',
@@ -107,7 +123,7 @@ export const subjects = pgTable('subjects', {
   isArchived: boolean('is_archived').notNull().default(false),
 });
 
-/** One-off study plan blocks and recurring weekly lesson blocks. */
+/** One-off study/focus/workout/sleep plan blocks and recurring weekly lesson blocks. */
 export const calendarBlocks = pgTable(
   'calendar_blocks',
   {
@@ -119,9 +135,13 @@ export const calendarBlocks = pgTable(
     subjectId: uuid('subject_id').references(() => subjects.id, { onDelete: 'set null' }),
     startMin: integer('start_min').notNull(),
     endMin: integer('end_min').notNull(),
+    endDayOffset: integer('end_day_offset').notNull().default(0),
+    blockingMode: text('blocking_mode').$type<BlockingMode>().notNull().default('auto'),
     suppressesMonitoring: boolean('suppresses_monitoring').notNull().default(false),
     notes: text('notes'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
   },
   (table) => [index('calendar_blocks_date_idx').on(table.date)],
 );
@@ -335,3 +355,133 @@ export const habitLogsRelations = relations(habitLogs, ({ one }) => ({
     references: [habits.id],
   }),
 }));
+
+/** Paired Android / companion devices authenticated via hashed Bearer tokens. */
+export const mobileDevices = pgTable('mobile_devices', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  label: text('label').notNull(),
+  platform: text('platform').notNull().default('android'),
+  tokenHash: text('token_hash').notNull().unique(),
+  appVersion: text('app_version'),
+  lastSeenAt: timestamp('last_seen_at', { withTimezone: true }),
+  revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Ephemeral one-time pairing codes generated from Web Settings for pairing the APK. */
+export const mobilePairingCodes = pgTable('mobile_pairing_codes', {
+  codeHash: text('code_hash').primaryKey(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  consumedAt: timestamp('consumed_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Aggregate-only daily mobile screen-time summary; never stores app or package identifiers. */
+export const mobileDailyTelemetry = pgTable('mobile_daily_telemetry', {
+  date: text('date').primaryKey(),
+  deviceId: uuid('device_id').references(() => mobileDevices.id, { onDelete: 'set null' }),
+  totalScreenMin: integer('total_screen_min').notNull().default(0),
+  distractingMin: integer('distracting_min').notNull().default(0),
+  usefulMin: integer('useful_min').notNull().default(0),
+  budgetLimitMin: integer('budget_limit_min').notNull().default(60),
+  pickupsCount: integer('pickups_count').notNull().default(0),
+  selfControlSavesCount: integer('self_control_saves_count').notNull().default(0),
+  tamperCount: integer('tamper_count').notNull().default(0),
+  armed: boolean('armed').notNull().default(false),
+  protectionOk: boolean('protection_ok').notNull().default(false),
+  categoryTotalsJson: jsonb('category_totals_json')
+    .$type<Record<string, number>>()
+    .notNull()
+    .default({}),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Deduplication log for offline-first mobile sync operations. */
+export const mobileAppliedOps = pgTable('mobile_applied_ops', {
+  opId: uuid('op_id').primaryKey(),
+  deviceId: uuid('device_id')
+    .notNull()
+    .references(() => mobileDevices.id, { onDelete: 'cascade' }),
+  opType: text('op_type').notNull(),
+  appliedAt: timestamp('applied_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Private daily sleep logs (never sent in friend reports). */
+export const sleepLogs = pgTable('sleep_logs', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  date: text('date').notNull().unique(),
+  bedtimeAt: timestamp('bedtime_at', { withTimezone: true }).notNull(),
+  wakeAt: timestamp('wake_at', { withTimezone: true }).notNull(),
+  durationMin: integer('duration_min').notNull(),
+  qualityRating: integer('quality_rating').notNull(),
+  notes: text('notes'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** General fitness and workout sessions optionally linked to a calendar block. */
+export const workoutSessions = pgTable(
+  'workout_sessions',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    date: text('date').notNull(),
+    workoutType: text('workout_type').$type<WorkoutType>().notNull().default('custom'),
+    title: text('title').notNull(),
+    durationMin: integer('duration_min').notNull(),
+    intensity: text('intensity').$type<WorkoutIntensity>().notNull().default('medium'),
+    calendarBlockId: uuid('calendar_block_id').references(() => calendarBlocks.id, {
+      onDelete: 'set null',
+    }),
+    notes: text('notes'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('workout_sessions_date_idx').on(table.date)],
+);
+
+/** Server-authoritative append-only XP ledger deduplicated by idempotency_key. */
+export const xpLedger = pgTable(
+  'xp_ledger',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    idempotencyKey: text('idempotency_key').notNull().unique(),
+    date: text('date').notNull(),
+    sourceType: text('source_type').$type<XpSourceType>().notNull(),
+    sourceId: text('source_id'),
+    deltaXp: integer('delta_xp').notNull(),
+    reasonAr: text('reason_ar').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('xp_ledger_date_idx').on(table.date)],
+);
+
+/** Materialized owner XP, level, and streak summary (singleton id = 1). */
+export const xpState = pgTable('xp_state', {
+  id: integer('id').primaryKey().default(1),
+  totalXp: integer('total_xp').notNull().default(0),
+  level: integer('level').notNull().default(1),
+  currentLevelXp: integer('current_level_xp').notNull().default(0),
+  nextLevelXp: integer('next_level_xp').notNull().default(100),
+  currentStreakDays: integer('current_streak_days').notNull().default(0),
+  bestStreakDays: integer('best_streak_days').notNull().default(0),
+  lastActiveDate: text('last_active_date'),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Server-mediated one-time friend approval challenges bound to payload hash. */
+export const friendApprovalRequests = pgTable('friend_approval_requests', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  deviceId: uuid('device_id').references(() => mobileDevices.id, { onDelete: 'set null' }),
+  changeType: text('change_type').notNull(),
+  descriptionAr: text('description_ar').notNull(),
+  reasonAr: text('reason_ar').notNull(),
+  payloadJson: jsonb('payload_json').$type<Record<string, unknown>>().notNull(),
+  payloadHash: text('payload_hash').notNull(),
+  otpHash: text('otp_hash').notNull(),
+  telegramMessageId: integer('telegram_message_id'),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  attempts: integer('attempts').notNull().default(0),
+  maxAttempts: integer('max_attempts').notNull().default(5),
+  status: text('status').$type<ApprovalStatus>().notNull().default('ACTIVE'),
+  consumedAt: timestamp('consumed_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});

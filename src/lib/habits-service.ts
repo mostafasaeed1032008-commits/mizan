@@ -19,6 +19,7 @@ import {
   getCairoMinutes,
 } from './time';
 import { getPrayerAdhanMinForHabitKey } from './ui-types';
+import { awardXpEvent, runXpHookBestEffort } from './xp-engine';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -366,6 +367,36 @@ export async function toggleHabitLog(
     throw new Error('Failed to save habit log');
   }
 
+  if (saved.completed) {
+    const baseXp = habit.category === 'prayer' ? 8 : 5;
+    await runXpHookBestEffort(async () => {
+      await awardXpEvent(
+        {
+          idempotencyKey: `habit:${validDate}:${habit.id}`,
+          dateKey: validDate,
+          sourceType: 'habit',
+          sourceId: habit.id,
+          deltaXp: baseXp,
+          reasonAr: `إنجاز: ${habit.title}`,
+        },
+        db
+      );
+      if (saved.inMosque) {
+        await awardXpEvent(
+          {
+            idempotencyKey: `habit_mosque:${validDate}:${habit.id}`,
+            dateKey: validDate,
+            sourceType: 'habit',
+            sourceId: habit.id,
+            deltaXp: 2,
+            reasonAr: `صلاة في المسجد: ${habit.title}`,
+          },
+          db
+        );
+      }
+    });
+  }
+
   return {
     id: habit.id,
     key: habit.key,
@@ -597,6 +628,22 @@ export async function toggleTopTask(
 
   if (!updated) {
     throw new NotFoundError('Top task not found');
+  }
+
+  if (updated.completed) {
+    await runXpHookBestEffort(() =>
+      awardXpEvent(
+        {
+          idempotencyKey: `top_task:${updated.id}`,
+          dateKey: updated.forDate,
+          sourceType: 'top_task',
+          sourceId: updated.id,
+          deltaXp: 10,
+          reasonAr: `إنجاز مهمة يومية: ${updated.title}`,
+        },
+        db
+      )
+    );
   }
 
   return updated;

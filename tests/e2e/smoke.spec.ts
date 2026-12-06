@@ -992,8 +992,9 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     await expect(prayerStrip).toContainText('العشاء');
     await expect(page.getByTestId('next-prayer-countdown')).toBeVisible();
 
-    await expect(page.getByTestId('dynamic-block-block_1')).toBeVisible();
-    await expect(page.getByTestId('dynamic-block-block_4')).toContainText('محمي للراحة والأسرة');
+    const todayLane = page.getByTestId(`calendar-day-lane-${getCairoDateKey()}`);
+    await expect(todayLane.getByTestId('dynamic-block-block_1')).toBeVisible();
+    await expect(todayLane.getByTestId('dynamic-block-block_4')).toBeVisible();
     await expect(page.getByTestId('calendar-now-line')).toBeVisible();
     // Complete 24-hour calendar timeline includes midnight hour 00:00
     await expect(page.locator('section[aria-label="التقويم التفاعلي"]').getByText('00:00', { exact: true }).first()).toBeAttached();
@@ -1003,6 +1004,10 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     await expect(page.locator('[data-testid^="calendar-day-lane-"]')).toHaveCount(7);
     await page.getByRole('button', { name: 'يوم', exact: true }).click();
     await expect(page.locator('[data-testid^="calendar-day-lane-"]')).toHaveCount(1);
+    // Day view is not compact, so the protected rest band shows its label.
+    await expect(
+      page.getByTestId(`calendar-day-lane-${getCairoDateKey()}`).getByTestId('dynamic-block-block_4')
+    ).toContainText('محمي للراحة والأسرة');
 
     // 4. Live Stopwatch synced directly with planned block -> stays synced across date browsing -> Lap -> Pause + Focus Overlay
     const timerDisplay = page.getByTestId('stopwatch-display');
@@ -1150,6 +1155,8 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     const topWaHref = await page.getByTestId('topbar-whatsapp-report-btn').getAttribute('href');
     expect(topWaHref?.startsWith('https://wa.me/?text=')).toBe(true);
 
+    // Saved WhatsApp friends form lives inside a collapsed <details> panel.
+    await page.locator('summary').filter({ hasText: 'أصدقاء واتساب السريعون' }).click();
     await page.locator('#wa-friend-name').fill('أحمد');
     await page.locator('#wa-friend-phone').fill('01012345678');
     await page.getByTestId('whatsapp-add-friend-btn').click();
@@ -1162,6 +1169,11 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
 
     // Settings save persists and keeps confirmation banner visible; pair token regeneration keeps unsaved edits
+    // Settings editor is a collapsed <details> panel; open it before editing.
+    await page
+      .locator('summary')
+      .filter({ hasText: 'إعدادات الموقع، الصلاة، النوم والتقرير الليلي' })
+      .click();
     await page.locator('#cfg-city').fill('القاهرة، مصر');
     await page.getByRole('button', { name: 'توليد كود حسابي' }).click();
     await expect(page.locator('#cfg-city')).toHaveValue('القاهرة، مصر');
@@ -1268,7 +1280,7 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     await expect(page.getByTestId('block4-gentle-warning')).toBeVisible();
 
     // Create new calendar block via BlockModal using Notion-style quick duration button
-    await page.getByRole('button', { name: '+ إضافة بلوك / درس' }).click();
+    await page.getByRole('button', { name: 'إضافة بلوك أو درس' }).click();
     await page.locator('#block-title').fill('حل نماذج أحياء');
     await page.getByRole('button', { name: '90د', exact: true }).click();
     await expect(page.locator('#block-end')).toHaveValue('10:30');

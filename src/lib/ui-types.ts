@@ -3,7 +3,10 @@ import { addDaysToDateKey, formatMinutesToHHMM } from './time';
 export type BlockCode = 'block_1' | 'block_2' | 'block_3' | 'block_4' | 'block_5';
 export type PrayerName = 'Fajr' | 'Sunrise' | 'Dhuhr' | 'Asr' | 'Maghrib' | 'Isha';
 export type PrayerOffsetsMap = Record<PrayerName, number>;
-export type CalendarBlockKind = 'study_plan' | 'lesson' | 'other';
+export type CalendarBlockKind = 'study_plan' | 'lesson' | 'workout' | 'focus' | 'sleep' | 'other';
+export type BlockingMode = 'auto' | 'none' | 'remind_only' | 'focus' | 'hard_block';
+export type WorkoutType = 'gym' | 'boxing' | 'running' | 'home' | 'mobility' | 'custom';
+export type WorkoutIntensity = 'low' | 'medium' | 'high';
 
 export interface WhatsAppFriendContact {
   id: string;

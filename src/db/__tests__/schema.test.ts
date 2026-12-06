@@ -118,4 +118,42 @@ describe('database schema and defaults', () => {
     await ensureSeeded(flakyDb);
     expect(insertCount).toBe(insertsAfterSuccess);
   });
+
+  it('defines unified mobile bridge, sleep, workout, server XP, and friend approval tables', () => {
+    expect(schema.calendarBlockKindEnum.enumValues).toEqual([
+      'study_plan',
+      'lesson',
+      'other',
+      'workout',
+      'focus',
+      'sleep',
+    ]);
+
+    const calendarCfg = getTableConfig(schema.calendarBlocks);
+    expect(calendarCfg.columns.some((c) => c.name === 'end_day_offset')).toBe(true);
+    expect(calendarCfg.columns.some((c) => c.name === 'blocking_mode')).toBe(true);
+    expect(calendarCfg.columns.some((c) => c.name === 'updated_at')).toBe(true);
+    expect(calendarCfg.columns.some((c) => c.name === 'deleted_at')).toBe(true);
+
+    const unifiedTables = [
+      schema.mobileDevices,
+      schema.mobilePairingCodes,
+      schema.mobileDailyTelemetry,
+      schema.mobileAppliedOps,
+      schema.sleepLogs,
+      schema.workoutSessions,
+      schema.xpLedger,
+      schema.xpState,
+      schema.friendApprovalRequests,
+    ];
+    expect(unifiedTables).toHaveLength(9);
+
+    const telemetryCfg = getTableConfig(schema.mobileDailyTelemetry);
+    expect(telemetryCfg.columns.some((c) => c.name === 'package_name')).toBe(false);
+    expect(telemetryCfg.columns.some((c) => c.name === 'selected_packages')).toBe(false);
+
+    const xpLedgerCfg = getTableConfig(schema.xpLedger);
+    const idempotencyCol = xpLedgerCfg.columns.find((c) => c.name === 'idempotency_key');
+    expect(idempotencyCol?.isUnique).toBe(true);
+  });
 });

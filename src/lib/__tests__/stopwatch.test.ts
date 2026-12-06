@@ -960,9 +960,13 @@ describe('stopwatch cloud session lifecycle', () => {
           subjectId: SUBJECT_CHEM_ID,
           startMin: 540, // 09:00
           endMin: 660,   // 11:00
+          endDayOffset: 0,
+          blockingMode: 'auto',
           suppressesMonitoring: false,
           notes: null,
           createdAt: new Date('2026-11-29T00:00:00Z'),
+          updatedAt: new Date('2026-11-29T00:00:00Z'),
+          deletedAt: null,
         },
         {
           id: physBlockId,
@@ -973,9 +977,13 @@ describe('stopwatch cloud session lifecycle', () => {
           subjectId: SUBJECT_PHYS_ID,
           startMin: 600, // 10:00
           endMin: 720,   // 12:00
+          endDayOffset: 0,
+          blockingMode: 'auto',
           suppressesMonitoring: false,
           notes: null,
           createdAt: new Date('2026-11-29T00:00:00Z'),
+          updatedAt: new Date('2026-11-29T00:00:00Z'),
+          deletedAt: null,
         },
         {
           id: lessonBlockId,
@@ -986,9 +994,13 @@ describe('stopwatch cloud session lifecycle', () => {
           subjectId: SUBJECT_PHYS_ID,
           startMin: 540,
           endMin: 600,
+          endDayOffset: 0,
+          blockingMode: 'auto',
           suppressesMonitoring: true,
           notes: null,
           createdAt: new Date('2026-11-29T00:00:00Z'),
+          updatedAt: new Date('2026-11-29T00:00:00Z'),
+          deletedAt: null,
         },
       ],
     });
@@ -1042,9 +1054,13 @@ describe('stopwatch cloud session lifecycle', () => {
           subjectId: SUBJECT_CHEM_ID,
           startMin: 540,
           endMin: 600,
+          endDayOffset: 0,
+          blockingMode: 'auto',
           suppressesMonitoring: false,
           notes: null,
           createdAt: new Date('2026-11-28T00:00:00Z'),
+          updatedAt: new Date('2026-11-28T00:00:00Z'),
+          deletedAt: null,
         },
         {
           id: mondayOnlyBlockId,
@@ -1055,9 +1071,13 @@ describe('stopwatch cloud session lifecycle', () => {
           subjectId: SUBJECT_CHEM_ID,
           startMin: 540,
           endMin: 600,
+          endDayOffset: 0,
+          blockingMode: 'auto',
           suppressesMonitoring: false,
           notes: null,
           createdAt: new Date('2026-11-28T00:00:00Z'),
+          updatedAt: new Date('2026-11-28T00:00:00Z'),
+          deletedAt: null,
         },
       ],
     });

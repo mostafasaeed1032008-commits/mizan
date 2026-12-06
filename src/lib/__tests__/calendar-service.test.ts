@@ -107,17 +107,18 @@ function createInMemoryCalendarDb(seed?: {
         return [...subjectRows].sort((a, b) => a.sortOrder - b.sortOrder);
       }
       if (table === calendarBlocks) {
+        const active = blockRows.filter((b) => !b.deletedAt);
         if (whereValues.length === 1 && !/^\d{4}-\d{2}-\d{2}$/.test(whereValues[0])) {
-          return blockRows.filter((b) => b.id === whereValues[0]);
+          return active.filter((b) => b.id === whereValues[0]);
         }
         const dates = whereValues.filter((v) => /^\d{4}-\d{2}-\d{2}$/.test(v)).sort();
         if (dates.length === 2) {
           const [start, end] = dates;
-          return blockRows.filter(
+          return active.filter(
             (b) => b.date === null || (b.date >= start && b.date <= end)
           );
         }
-        return [...blockRows];
+        return [...active];
       }
       if (table === studySessions) {
         const dates = whereValues.filter((v) => /^\d{4}-\d{2}-\d{2}$/.test(v)).sort();
@@ -200,7 +201,7 @@ function createInMemoryCalendarDb(seed?: {
             }
             if (table === calendarBlocks) {
               const targetId = vals[0];
-              const idx = blockRows.findIndex((b) => b.id === targetId);
+              const idx = blockRows.findIndex((b) => b.id === targetId && !b.deletedAt);
               if (idx === -1) return [];
               blockRows[idx] = { ...blockRows[idx], ...patch } as CalendarBlockRow;
               return [blockRows[idx]];
@@ -591,5 +592,30 @@ describe('getCalendarRangePayload day/week merging', () => {
     await expect(
       getCalendarRangePayload('2026-01-01', '2026-02-15', { db })
     ).rejects.toThrow(CalendarValidationError);
+  });
+
+  it('supports workout/focus/sleep kinds, overnight endDayOffset=1, blockingMode, and soft-delete tombstones', async () => {
+    const db = createInMemoryCalendarDb();
+    const created = await createCalendarBlock(
+      {
+        date: '2026-12-06',
+        title: 'نوم وتركيز ليلي',
+        kind: 'focus',
+        startMin: 23 * 60,
+        endMin: 6 * 60,
+        endDayOffset: 1,
+        blockingMode: 'hard_block',
+      },
+      { db }
+    );
+    expect(created.endDayOffset).toBe(1);
+    expect(created.blockingMode).toBe('hard_block');
+    expect(created.deletedAt).toBeFalsy();
+
+    // Soft-deleting sets deletedAt and hides block from expandRecurringBlocksForDate
+    expect(await deleteCalendarBlock(created.id, { db })).toBe(true);
+    expect(db.blockRows[0].deletedAt).toBeTruthy();
+    expect(expandRecurringBlocksForDate(db.blockRows, '2026-12-06')).toHaveLength(0);
+    expect(await deleteCalendarBlock(created.id, { db })).toBe(false);
   });
 });

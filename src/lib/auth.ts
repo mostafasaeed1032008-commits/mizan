@@ -1,11 +1,39 @@
 import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { cookies } from 'next/headers';
+import { isMizanOwnerEmail, isSupabaseAuthEnabled, normalizeEmail } from './supabase/config';
+import { createSupabaseServerClient } from './supabase/server';
 
 export const SESSION_COOKIE_NAME = 'mizan_session';
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 export interface CookieStoreLike {
   get(name: string): { value: string } | undefined;
+}
+
+export interface MizanAuthenticatedUser {
+  id: string;
+  email: string;
+}
+
+export async function getSupabaseAuthenticatedUser(): Promise<MizanAuthenticatedUser | null> {
+  if (!isSupabaseAuthEnabled()) {
+    return null;
+  }
+
+  const supabase = await createSupabaseServerClient();
+  const { data, error } = await supabase.auth.getClaims();
+  const claims = data?.claims;
+  if (
+    error ||
+    !claims ||
+    typeof claims.sub !== 'string' ||
+    typeof claims.email !== 'string' ||
+    !isMizanOwnerEmail(claims.email)
+  ) {
+    return null;
+  }
+
+  return { id: claims.sub, email: normalizeEmail(claims.email) };
 }
 
 /** Hashes a passcode with a random 16-byte salt using Node scrypt. */
@@ -100,6 +128,10 @@ export function verifySessionToken(
 export async function isAuthenticatedRequest(
   cookieStore?: CookieStoreLike
 ): Promise<boolean> {
+  if (isSupabaseAuthEnabled()) {
+    return (await getSupabaseAuthenticatedUser()) !== null;
+  }
+
   const secret = process.env.AUTH_SECRET;
   if (!secret) {
     return false;

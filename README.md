@@ -25,9 +25,15 @@ cp .env.example .env.local
 | Variable | Purpose |
 | --- | --- |
 | `DATABASE_URL` | Neon Postgres connection string (`?sslmode=require`) |
-| `APP_PASSCODE_HASH` | Production scrypt hash (`scrypt$<salt>$<hash>`); generate with snippet below |
-| `APP_PASSCODE` | Plain passcode convenience fallback for local dev/testing only |
-| `AUTH_SECRET` | Random secret (>= 32 chars) for HMAC-SHA256 session cookies (`mizan_session`) |
+| `APP_PASSCODE_HASH` | Legacy production scrypt hash (`scrypt$<salt>$<hash>`); used only while `MIZAN_AUTH_PROVIDER=legacy` |
+| `APP_PASSCODE` | Legacy plain passcode convenience fallback for local dev/testing only |
+| `AUTH_SECRET` | Random secret (>= 32 chars) for legacy HMAC-SHA256 session cookies (`mizan_session`) |
+| `MIZAN_AUTH_PROVIDER` | `legacy` by default; set to `supabase` only after staging Supabase Auth is configured |
+| `MIZAN_OWNER_EMAIL` | The single existing owner account allowed to use Supabase OTP during the staged migration |
+| `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Supabase publishable key; never put a service-role key in the browser or Android app |
+| `NEXT_PUBLIC_SUPABASE_AUTH_ENABLED` | Set to `true` with `MIZAN_AUTH_PROVIDER=supabase` to show email OTP login |
+| `SUPABASE_SERVICE_ROLE_KEY` | Server-only key used by `/api/v1/sync/push` and `/api/v1/sync/ack`; never expose it to the browser or APK |
 | `CRON_SECRET` | Secret token verified via `Authorization: Bearer <CRON_SECRET>` on `/api/cron/monitor` |
 | `TELEGRAM_BOT_TOKEN` | Bot token from `@BotFather` |
 | `TELEGRAM_WEBHOOK_SECRET` | Secret verified via `X-Telegram-Bot-Api-Secret-Token` header on `/api/telegram/webhook` |
@@ -49,6 +55,16 @@ npx web-push generate-vapid-keys
 
 Use the public and private keys from the same generated pair in the matching environment variables. Web Push requires HTTPS in production; after changing Vercel environment variables, redeploy the app.
 The authenticated push-status endpoint checks that the public/private keys match and reports missing, invalid, or mismatched configuration without exposing the private key. The dashboard separately shows whether the current browser is subscribed; the device count is the total saved subscriptions.
+
+### Staged Supabase email OTP
+
+The Supabase login path is restricted to `MIZAN_OWNER_EMAIL`; the app can create that first Auth user through an emailed OTP, but rejects every other email. Configure the staging email template to include the numeric `{{ .Token }}` value, then set the Supabase URL, publishable key, `MIZAN_OWNER_EMAIL`, `MIZAN_AUTH_PROVIDER=supabase`, and `NEXT_PUBLIC_SUPABASE_AUTH_ENABLED=true` together. The old passcode login is disabled when Supabase mode is active. Do not enable this on production until the owner OTP flow, database migration, RLS policies, backup, and restore procedure have been verified; the current Neon tables are still single-user and have not yet been migrated to RLS.
+
+The additive Supabase staging schema for owner profiles, device registration,
+and opt-in daily category totals is documented in
+[`docs/supabase-sync-foundation.md`](docs/supabase-sync-foundation.md). It is
+not applied by the existing Neon/Drizzle setup and does not change the active
+database connection.
 
 ---
 

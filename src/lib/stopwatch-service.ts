@@ -13,6 +13,7 @@ import { ensureSeeded } from '@/db/seed';
 import { expandRecurringBlocksForDate } from './calendar-service';
 import { selectMatchingStudyPlanBlockId } from './calendar-sync';
 import { ensurePrayerDay, type PrayerDayResult } from './prayer-day-service';
+import { runXpHookBestEffort, syncStudyDayXp } from './xp-engine';
 import {
   addDaysToDateKey,
   cairoDateTimeToUtc,
@@ -601,7 +602,11 @@ export async function pauseStopwatch(
     .set({ endedAt: effectiveEnd, lastHeartbeatAt: effectiveEnd })
     .where(and(eq(studySessions.id, openRow.id), isNull(studySessions.endedAt)));
 
-  return getStopwatchSnapshot(openRow.date, { ...options, db, now });
+  const snapshot = await getStopwatchSnapshot(openRow.date, { ...options, db, now });
+  await runXpHookBestEffort(() =>
+    syncStudyDayXp(snapshot.dateKey, snapshot.todayXpSeconds, snapshot.dailyXpTargetMin, db)
+  );
+  return snapshot;
 }
 
 /**
@@ -710,7 +715,11 @@ export async function lapStopwatch(
     throw new ConflictError('Active stopwatch session was closed concurrently');
   }
 
-  return getStopwatchSnapshot(openRow.date, { ...options, db, now: effectiveNow });
+  const snapshot = await getStopwatchSnapshot(openRow.date, { ...options, db, now: effectiveNow });
+  await runXpHookBestEffort(() =>
+    syncStudyDayXp(snapshot.dateKey, snapshot.todayXpSeconds, snapshot.dailyXpTargetMin, db)
+  );
+  return snapshot;
 }
 
 /**
@@ -779,7 +788,11 @@ export async function addManualAdjustment(
     lastHeartbeatAt: endedAt,
   });
 
-  return getStopwatchSnapshot(dateKey, { ...options, db, now });
+  const snapshot = await getStopwatchSnapshot(dateKey, { ...options, db, now });
+  await runXpHookBestEffort(() =>
+    syncStudyDayXp(snapshot.dateKey, snapshot.todayXpSeconds, snapshot.dailyXpTargetMin, db)
+  );
+  return snapshot;
 }
 
 /** Updates `lastHeartbeatAt = now` on the currently open session (if any). */

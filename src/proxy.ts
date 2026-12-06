@@ -1,12 +1,17 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
-import { SESSION_COOKIE_NAME, verifySessionToken } from '@/lib/auth';
+import {
+  SESSION_COOKIE_NAME,
+  getConfiguredAuthSecret,
+  verifySessionToken,
+} from '@/lib/auth';
 
 const PUBLIC_EXACT_PATHS = new Set([
   '/login',
   '/api/telegram/webhook',
   '/api/cron/monitor',
   '/api/cron/catchup',
+  '/api/push/public-key',
   '/sw.js',
   '/favicon.ico',
   '/logo.png',
@@ -35,7 +40,7 @@ export function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
-  const secret = process.env.AUTH_SECRET;
+  const secret = getConfiguredAuthSecret();
   const token = request.cookies.get(SESSION_COOKIE_NAME)?.value;
   const isAuthenticated = Boolean(token && secret && verifySessionToken(token, secret));
 

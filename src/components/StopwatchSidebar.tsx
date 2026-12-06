@@ -388,8 +388,8 @@ export function StopwatchSidebar({
             </p>
           </div>
           {isRunning && (
-            <span className="px-2.5 py-0.5 rounded-full border tone-emerald text-[11px] font-bold animate-pulse">
-              نشط
+            <span className="px-2 py-0.5 rounded-md border tone-emerald text-[11px] font-bold">
+              نشط الآن
             </span>
           )}
         </div>
@@ -422,10 +422,23 @@ export function StopwatchSidebar({
         <div
           className={`rounded-2xl border py-4 px-4 text-center space-y-1.5 transition-colors ${
             isRunning
-              ? 'border-[var(--tone-emerald-border)]/75 bg-[var(--tone-emerald-bg)]/35'
-              : 'border-[var(--border-subtle)]/75 bg-[var(--bg-surface-elevated)]/55'
+              ? 'border-[var(--tone-emerald-border)]/75 bg-[var(--tone-emerald-bg)]/30'
+              : 'border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/45'
           }`}
         >
+          <div className="text-[11px] font-bold text-[var(--text-muted)]">
+            {currentSubject ? (
+              <span className="inline-flex items-center gap-1.5">
+                <span
+                  className="h-2 w-2 rounded-full"
+                  style={{ backgroundColor: currentSubject.color }}
+                />
+                <span>{currentSubject.name}</span>
+              </span>
+            ) : (
+              'مذاكرة عامة'
+            )}
+          </div>
           <div
             data-testid="stopwatch-display"
             className="text-4xl sm:text-5xl font-extrabold tracking-tight tabular-nums text-[var(--text-primary)]"
@@ -433,9 +446,6 @@ export function StopwatchSidebar({
             {formatSecondsToHHMMSS(liveXpSeconds)}
           </div>
           <div className="text-xs text-[var(--text-muted)] tabular-nums flex items-center justify-center gap-1.5">
-            {isRunning && (
-              <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
-            )}
             <span>الجلسة الحالية:</span>
             <span className="font-bold text-[var(--tone-emerald-strong)]">
               {formatSecondsToHHMMSS(liveLapSeconds)}
@@ -447,7 +457,7 @@ export function StopwatchSidebar({
         {activeSyncedBlock && (
           <div
             data-testid="stopwatch-block-sync-card"
-            className="rounded-xl border border-[var(--border-subtle)]/80 bg-[var(--bg-surface-elevated)]/60 px-3 py-2.5 space-y-1.5 text-xs"
+            className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/55 px-3 py-2.5 space-y-1.5 text-xs"
           >
             <div className="flex items-center justify-between gap-2">
               <span className="font-bold truncate text-[var(--text-primary)]">
@@ -472,28 +482,28 @@ export function StopwatchSidebar({
               <span>
                 {activeSyncedBlock.isCompleted
                   ? activeSyncedBlock.overtimeSeconds > 0
-                    ? `✨ تجاوز +${formatSecondsToHHMMSS(activeSyncedBlock.overtimeSeconds)}`
-                    : '✓ مكتمل'
+                    ? `تجاوز +${formatSecondsToHHMMSS(activeSyncedBlock.overtimeSeconds)}`
+                    : 'مكتمل'
                   : `متبقي ${formatSecondsToHHMMSS(activeSyncedBlock.remainingSeconds)}`}
               </span>
             </div>
           </div>
         )}
 
-        {/* Subject Selector */}
-        <div className="space-y-1.5">
+        {/* Subject Selector + Quick Subject Switcher */}
+        <div className="space-y-2">
           <label
             htmlFor={`stopwatch-subject-select-${variant}`}
             className="block text-xs font-semibold text-[var(--text-secondary)]"
           >
-            المادة الحالية (أو المادة عند اللفة التالية)
+            المادة الحالية {isRunning ? '(تغيير المادة عبر «لفة»)' : ''}
           </label>
           <select
             id={`stopwatch-subject-select-${variant}`}
             value={selectedSubjectId}
             disabled={isLocked || busy}
             onChange={(e) => onSelectSubject(e.target.value)}
-            className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2.5 text-sm disabled:opacity-50"
+            className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm disabled:opacity-50"
           >
             <option value="">بدون مادة محددة</option>
             {selectableSubjects.map((subject) => (
@@ -502,6 +512,33 @@ export function StopwatchSidebar({
               </option>
             ))}
           </select>
+
+          {activeSubjects.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {activeSubjects.slice(0, 6).map((subject) => {
+                const isSelected = selectedSubjectId === subject.id;
+                return (
+                  <button
+                    key={subject.id}
+                    type="button"
+                    disabled={isLocked || busy}
+                    onClick={() => onSelectSubject(subject.id)}
+                    className={`px-2 py-1 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 transition cursor-pointer disabled:opacity-45 ${
+                      isSelected
+                        ? 'border-emerald-500/70 bg-emerald-500/15 text-[var(--text-primary)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/65 text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <span
+                      className="h-2 w-2 rounded-full shrink-0"
+                      style={{ backgroundColor: subject.color }}
+                    />
+                    <span>{subject.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {errorMsg && (

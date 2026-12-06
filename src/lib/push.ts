@@ -1,3 +1,4 @@
+import { createECDH } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { sendNotification } from 'web-push';
 import { getDb, pushSubscriptions, type Database } from '@/db';
@@ -23,6 +24,12 @@ export interface VapidConfig {
   privateKey: string;
 }
 
+export interface VapidDiagnostics {
+  configured: boolean;
+  publicKey: string | null;
+  issue: 'missing' | 'invalid' | 'mismatch' | null;
+}
+
 export interface WebPushClientLike {
   sendNotification: typeof sendNotification;
 }
@@ -37,8 +44,7 @@ export class PushValidationError extends Error {
   }
 }
 
-/** Reads VAPID configuration from env lazily; returns null when Web Push is unconfigured. */
-export function getVapidConfig(): VapidConfig | null {
+function readVapidConfig(): VapidConfig | null {
   const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY?.trim();
   const privateKey = process.env.VAPID_PRIVATE_KEY?.trim();
   if (!publicKey || !privateKey) {
@@ -46,6 +52,53 @@ export function getVapidConfig(): VapidConfig | null {
   }
   const subject = process.env.VAPID_SUBJECT?.trim() || 'mailto:admin@example.com';
   return { subject, publicKey, privateKey };
+}
+
+function decodeVapidKey(value: string, expectedLength: number): Buffer {
+  const normalized = value.replace(/=+$/, '');
+  if (!/^[A-Za-z0-9_-]+$/.test(normalized)) {
+    throw new Error('VAPID key contains invalid characters');
+  }
+
+  const decoded = Buffer.from(normalized, 'base64url');
+  if (decoded.length !== expectedLength || decoded.toString('base64url') !== normalized) {
+    throw new Error('VAPID key has an invalid length or encoding');
+  }
+  return decoded;
+}
+
+/** Validates the VAPID key pair without returning or logging the private key. */
+export function getVapidDiagnostics(): VapidDiagnostics {
+  const config = readVapidConfig();
+  if (!config) {
+    return { configured: false, publicKey: null, issue: 'missing' };
+  }
+
+  try {
+    const publicKey = decodeVapidKey(config.publicKey, 65);
+    if (publicKey[0] !== 4) {
+      return { configured: false, publicKey: null, issue: 'invalid' };
+    }
+
+    const privateKey = decodeVapidKey(config.privateKey, 32);
+    const ecdh = createECDH('prime256v1');
+    ecdh.setPrivateKey(privateKey);
+    const derivedPublicKey = ecdh.getPublicKey(undefined, 'uncompressed');
+
+    if (!derivedPublicKey.equals(publicKey)) {
+      return { configured: false, publicKey: null, issue: 'mismatch' };
+    }
+
+    return { configured: true, publicKey: config.publicKey, issue: null };
+  } catch {
+    return { configured: false, publicKey: null, issue: 'invalid' };
+  }
+}
+
+/** Returns a usable VAPID config only when its public/private keys form a valid pair. */
+export function getVapidConfig(): VapidConfig | null {
+  const config = readVapidConfig();
+  return config && getVapidDiagnostics().configured ? config : null;
 }
 
 /** Validates a browser PushSubscription JSON payload and returns normalized fields. */
@@ -151,16 +204,21 @@ export async function sendWebPushToAll(
     webPushClient?: WebPushClientLike;
     vapidConfig?: VapidConfig | null;
   } = {}
-): Promise<{ sent: number; failed: number; removedExpired: number }> {
+): Promise<{
+  sent: number;
+  failed: number;
+  removedExpired: number;
+  failureStatusCounts: Record<string, number>;
+}> {
   const vapid = options.vapidConfig !== undefined ? options.vapidConfig : getVapidConfig();
   if (!vapid) {
-    return { sent: 0, failed: 0, removedExpired: 0 };
+    return { sent: 0, failed: 0, removedExpired: 0, failureStatusCounts: {} };
   }
 
   const db = options.db ?? getDb();
   const rows = await db.select().from(pushSubscriptions);
   if (rows.length === 0) {
-    return { sent: 0, failed: 0, removedExpired: 0 };
+    return { sent: 0, failed: 0, removedExpired: 0, failureStatusCounts: {} };
   }
 
   const client = options.webPushClient ?? { sendNotification };
@@ -168,6 +226,7 @@ export async function sendWebPushToAll(
   let sent = 0;
   let failed = 0;
   let removedExpired = 0;
+  const failureStatusCounts: Record<string, number> = {};
 
   await Promise.all(
     rows.map(async (sub) => {
@@ -190,17 +249,25 @@ export async function sendWebPushToAll(
           error && typeof error === 'object' && 'statusCode' in error
             ? (error as { statusCode?: unknown }).statusCode
             : null;
+        const statusKey =
+          typeof statusCode === 'number' && Number.isInteger(statusCode)
+            ? String(statusCode)
+            : 'unknown';
+        failureStatusCounts[statusKey] = (failureStatusCounts[statusKey] ?? 0) + 1;
         if (statusCode === 404 || statusCode === 410) {
           await db
             .delete(pushSubscriptions)
             .where(eq(pushSubscriptions.endpoint, sub.endpoint));
           removedExpired++;
         } else {
-          console.error('Web Push delivery failed:', error);
+          console.error('Web Push delivery failed:', {
+            statusCode: statusKey,
+            errorName: error instanceof Error ? error.name : 'UnknownError',
+          });
         }
       }
     })
   );
 
-  return { sent, failed, removedExpired };
+  return { sent, failed, removedExpired, failureStatusCounts };
 }

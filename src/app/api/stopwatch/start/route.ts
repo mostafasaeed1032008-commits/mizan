@@ -1,4 +1,6 @@
 import { NextResponse } from 'next/server';
+import { isDatabaseConfigured } from '@/db';
+import { stopCurrentActivity } from '@/lib/activity-service';
 import { isAuthenticatedRequest } from '@/lib/auth';
 import { handleStopwatchError, parseOptionalJsonObject } from '@/lib/stopwatch-http';
 import { startStopwatch, type StopwatchSessionInput } from '@/lib/stopwatch-service';
@@ -14,6 +16,9 @@ export async function POST(request: Request) {
   }
 
   try {
+    if (isDatabaseConfigured()) {
+      await stopCurrentActivity();
+    }
     const snapshot = await startStopwatch(parsed as StopwatchSessionInput);
     return NextResponse.json(snapshot);
   } catch (error) {

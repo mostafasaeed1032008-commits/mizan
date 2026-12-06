@@ -34,6 +34,7 @@ export const habitCategoryEnum = pgEnum('habit_category', [
 export type PrayerName = 'Fajr' | 'Sunrise' | 'Dhuhr' | 'Asr' | 'Maghrib' | 'Isha';
 export type PrayerOffsetsMap = Record<PrayerName, number>;
 export type BlockCode = 'block_1' | 'block_2' | 'block_3' | 'block_4' | 'block_5';
+export type ActivityKind = 'meal' | 'prayer' | 'side_task' | 'break' | 'lesson';
 
 export interface WhatsAppFriendContact {
   id: string;
@@ -66,6 +67,10 @@ export const appSettings = pgTable('app_settings', {
   sleepTargetMin: integer('sleep_target_min').notNull().default(450),
   morningGraceMin: integer('morning_grace_min').notNull().default(50),
   dailyXpTargetMin: integer('daily_xp_target_min').notNull().default(360),
+  maxDailyMeals: integer('max_daily_meals').notNull().default(3),
+  idlePingMinutes: integer('idle_ping_minutes').notNull().default(5),
+  friendAlertAllBlocks: boolean('friend_alert_all_blocks').notNull().default(true),
+  monitorBlock2Always: boolean('monitor_block2_always').notNull().default(true),
   reportMode: text('report_mode').$type<'before_sleep' | 'fixed'>().notNull().default('before_sleep'),
   reportFixedTime: text('report_fixed_time').notNull().default('21:00'),
   theme: text('theme').$type<'dark' | 'light'>().notNull().default('dark'),
@@ -149,6 +154,27 @@ export const studySessions = pgTable(
       .on(sql`(1)`)
       .where(sql`${table.endedAt} IS NULL`),
     index('study_sessions_date_idx').on(table.date),
+  ],
+);
+
+/** Tracked legitimate non-study activities (up to 3 meals/day, prayers, family/side tasks, breaks). */
+export const dailyActivities = pgTable(
+  'daily_activities',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    date: text('date').notNull(),
+    kind: text('kind').$type<ActivityKind>().notNull(),
+    title: text('title').notNull(),
+    note: text('note'),
+    durationMin: integer('duration_min').notNull(),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
+    plannedEndAt: timestamp('planned_end_at', { withTimezone: true }).notNull(),
+    endedAt: timestamp('ended_at', { withTimezone: true }),
+    source: text('source').$type<'web' | 'telegram'>().notNull().default('web'),
+  },
+  (table) => [
+    index('daily_activities_date_idx').on(table.date),
+    index('daily_activities_open_idx').on(table.endedAt),
   ],
 );
 

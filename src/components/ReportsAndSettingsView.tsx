@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   AlertOctagon,
   Archive,
@@ -10,29 +10,39 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  CircleCheck,
+  Clock,
   Copy,
   Download,
   Image as ImageIcon,
   KeyRound,
+  LoaderCircle,
   Lock,
   MessageCircle,
   Palette,
   Plus,
+  RefreshCw,
   RotateCcw,
   Send,
   Settings2,
+  ShieldAlert,
   ShieldCheck,
+  Smartphone,
   Trash2,
+  UserRoundCheck,
+  UserRoundX,
 } from 'lucide-react';
 import type { ReportSubjectBreakdownItem } from '@/lib/report-image';
 import { addDaysToDateKey, formatMinutesToHHMM } from '@/lib/time';
 import { buildWhatsAppShareUrl, normalizeWhatsAppPhone } from '@/lib/whatsapp';
 import {
   BLOCK_ARABIC_NAMES,
+  apiJson,
   formatSecondsToHHMM,
   getWeekdayNameArabic,
   type AppSettingsData,
   type DailyHabitItem,
+  type MonitoringClientStatus,
   type NightlyReportPreviewPayload,
   type PrayerName,
   type PrayerOffsetsMap,
@@ -40,8 +50,35 @@ import {
   type ReportArchiveItem,
   type SubjectItem,
   type WhatsAppFriendContact,
+  describeMonitoringAction,
+  monitoringActionTone,
 } from '@/lib/ui-types';
 import { ReportShareCard } from './ReportShareCard';
+
+interface ReadinessApiPayload {
+  readiness: {
+    databaseConfigured: boolean;
+    passcodeConfigured: boolean;
+    authSecretConfigured: boolean;
+    cronSecretConfigured: boolean;
+    telegramBotConfigured: boolean;
+    telegramWebhookSecretConfigured: boolean;
+    vapidConfigured: boolean;
+    vapidIssue: 'missing' | 'invalid' | 'mismatch' | null;
+    sharedAppUrl: string;
+    recommendedWebhookUrl: string;
+    recommendedCronUrl: string;
+  };
+  webhookInfo: {
+    ok: boolean;
+    configured: boolean;
+    urlHost: string | null;
+    urlPath: string | null;
+    hasCustomCertificate: boolean;
+    pendingUpdateCount: number;
+    lastErrorMessage: string | null;
+  };
+}
 
 export interface ReportsAndSettingsViewProps {
   reportPreview: NightlyReportPreviewPayload | null;
@@ -54,9 +91,17 @@ export interface ReportsAndSettingsViewProps {
   subjects: SubjectItem[];
   allHabits: DailyHabitItem[];
   pushStatus: PushStatusPayload | null;
+  monitoringStatus: MonitoringClientStatus;
   loading: boolean;
   onChangeReportDate?: (dateKey: string) => void;
   onRefreshArchive?: () => Promise<void> | void;
+  onRunMonitoringTick: () => Promise<unknown>;
+  onSendTestWebPush: () => Promise<{
+    ok: boolean;
+    sent: number;
+    failed: number;
+    removedExpired: number;
+  }>;
   onSentToTelegram?: () => Promise<void> | void;
   onOpenReportScreenshotForDate?: (dateKey: string) => void;
   onSaveSettings: (patch: Record<string, unknown>) => Promise<AppSettingsData>;
@@ -70,6 +115,36 @@ export interface ReportsAndSettingsViewProps {
   onUpdateHabit: (id: string, patch: { title?: string; isActive?: boolean }) => Promise<void>;
   onEnableWebPush: () => Promise<void>;
   onDisableWebPush: () => Promise<void>;
+}
+
+function formatMonitoringTime(iso: string | null): string {
+  if (!iso) return 'لم يتم بعد';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return 'غير معروف';
+
+  try {
+    return new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Africa/Cairo',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(date);
+  } catch {
+    return date.toLocaleTimeString();
+  }
+}
+
+function monitoringToneClass(tone: ReturnType<typeof monitoringActionTone>): string {
+  switch (tone) {
+    case 'success':
+      return 'tone-emerald';
+    case 'warning':
+      return 'tone-amber';
+    case 'danger':
+      return 'tone-red';
+    default:
+      return 'border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]';
+  }
 }
 
 const PRAYER_OFFSET_LABELS: ReadonlyArray<{ key: PrayerName; label: string }> = [
@@ -101,6 +176,10 @@ interface SettingsDraft {
   sleepTargetMin?: string;
   morningGraceMin?: string;
   dailyXpTargetMin?: string;
+  maxDailyMeals?: string;
+  idlePingMinutes?: string;
+  friendAlertAllBlocks?: boolean;
+  monitorBlock2Always?: boolean;
   reportMode?: 'before_sleep' | 'fixed';
   reportFixedTime?: string;
   theme?: 'dark' | 'light';
@@ -128,6 +207,12 @@ function SettingsEditorForm({
   const sleepTargetMin = draft.sleepTargetMin ?? String(settings?.sleepTargetMin ?? 450);
   const morningGraceMin = draft.morningGraceMin ?? String(settings?.morningGraceMin ?? 50);
   const dailyXpTargetMin = draft.dailyXpTargetMin ?? String(settings?.dailyXpTargetMin ?? 360);
+  const maxDailyMeals = draft.maxDailyMeals ?? String(settings?.maxDailyMeals ?? 3);
+  const idlePingMinutes = draft.idlePingMinutes ?? String(settings?.idlePingMinutes ?? 5);
+  const friendAlertAllBlocks =
+    draft.friendAlertAllBlocks ?? (settings?.friendAlertAllBlocks ?? true);
+  const monitorBlock2Always =
+    draft.monitorBlock2Always ?? (settings?.monitorBlock2Always ?? true);
   const reportMode = draft.reportMode ?? (settings?.reportMode ?? 'before_sleep');
   const reportFixedTime = draft.reportFixedTime ?? (settings?.reportFixedTime ?? '21:00');
   const theme = draft.theme ?? (settings?.theme ?? 'dark');
@@ -157,12 +242,16 @@ function SettingsEditorForm({
         sleepTargetMin: Math.trunc(Number(sleepTargetMin)),
         morningGraceMin: Math.trunc(Number(morningGraceMin)),
         dailyXpTargetMin: Math.trunc(Number(dailyXpTargetMin)),
+        maxDailyMeals: Math.trunc(Number(maxDailyMeals)),
+        idlePingMinutes: Math.trunc(Number(idlePingMinutes)),
+        friendAlertAllBlocks,
+        monitorBlock2Always,
         reportMode,
         reportFixedTime,
         theme,
       });
       setDraft({});
-      setSettingsMsg('تم حفظ الإعدادات وإعادة حساب جدول الصلوات بنجاح');
+      setSettingsMsg('تم حفظ الإعدادات وإعادة حساب جدول الصلوات والمراقبة بنجاح');
     } catch (error) {
       setSettingsErr(error instanceof Error ? error.message : 'تعذر حفظ الإعدادات');
     } finally {
@@ -389,6 +478,78 @@ function SettingsEditorForm({
         </div>
       </div>
 
+      {/* Smart Accountability & Friend Alert Controls */}
+      <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
+        <div className="text-xs font-extrabold text-[var(--text-primary)]">
+          إعدادات التنبيهات والمحاسبة الذكية
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="space-y-1">
+            <label htmlFor="cfg-idle-ping" className="block text-xs font-semibold">
+              التنبيه بعد توقف المذاكرة (دقيقة)
+            </label>
+            <input
+              id="cfg-idle-ping"
+              type="number"
+              min={1}
+              max={60}
+              value={idlePingMinutes}
+              onChange={(e) =>
+                setDraft((prev) => ({ ...prev, idlePingMinutes: e.target.value }))
+              }
+              className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm tabular-nums"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor="cfg-max-meals" className="block text-xs font-semibold">
+              حد الوجبات المسموح يومياً
+            </label>
+            <input
+              id="cfg-max-meals"
+              type="number"
+              min={1}
+              max={6}
+              value={maxDailyMeals}
+              onChange={(e) =>
+                setDraft((prev) => ({ ...prev, maxDailyMeals: e.target.value }))
+              }
+              className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-3 py-2 text-sm tabular-nums"
+            />
+          </div>
+
+          <label className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/65 px-3 py-2 flex items-center justify-between gap-2 text-xs cursor-pointer">
+            <span className="font-semibold">تنبيه الصديق في كل البلوكات (1–3)</span>
+            <input
+              type="checkbox"
+              checked={friendAlertAllBlocks}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  friendAlertAllBlocks: e.target.checked,
+                }))
+              }
+              className="h-4 w-4 accent-emerald-600"
+            />
+          </label>
+
+          <label className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/65 px-3 py-2 flex items-center justify-between gap-2 text-xs cursor-pointer">
+            <span className="font-semibold">مراقبة دائمة في البلوك 2 (الظهر)</span>
+            <input
+              type="checkbox"
+              checked={monitorBlock2Always}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  monitorBlock2Always: e.target.checked,
+                }))
+              }
+              className="h-4 w-4 accent-emerald-600"
+            />
+          </label>
+        </div>
+      </div>
+
       {settingsErr && (
         <div role="alert" className="rounded-xl border tone-red px-3 py-2 text-xs">
           {settingsErr}
@@ -428,9 +589,12 @@ export function ReportsAndSettingsView({
   subjects,
   allHabits,
   pushStatus,
+  monitoringStatus,
   loading,
   onChangeReportDate,
   onRefreshArchive,
+  onRunMonitoringTick,
+  onSendTestWebPush,
   onSentToTelegram,
   onOpenReportScreenshotForDate,
   onSaveSettings,
@@ -447,7 +611,13 @@ export function ReportsAndSettingsView({
 
   // Web push feedback
   const [pushBusy, setPushBusy] = useState(false);
-  const [pushMsg, setPushMsg] = useState<string | null>(null);
+  const [pushMsg, setPushMsg] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
+  const [testPushBusy, setTestPushBusy] = useState(false);
+  const [testPushMsg, setTestPushMsg] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const [monitoringBusy, setMonitoringBusy] = useState(false);
 
   // Subject creator state
   const [newSubjectName, setNewSubjectName] = useState('');
@@ -460,6 +630,67 @@ export function ReportsAndSettingsView({
   const [waPhone, setWaPhone] = useState('');
   const [waBusy, setWaBusy] = useState(false);
   const [waErr, setWaErr] = useState<string | null>(null);
+
+  // Publish & Telegram webhook readiness state (non-secret booleans + host status only)
+  const [readinessData, setReadinessData] = useState<ReadinessApiPayload | null>(null);
+  const [webhookBusy, setWebhookBusy] = useState(false);
+  const [webhookFeedback, setWebhookFeedback] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  const loadReadiness = useCallback(async () => {
+    try {
+      const payload = await apiJson<ReadinessApiPayload>('/api/telegram/register-webhook');
+      setReadinessData(payload);
+    } catch {
+      // Non-blocking diagnostic check (ignore when offline or inside pure UI unit tests)
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void apiJson<ReadinessApiPayload>('/api/telegram/register-webhook')
+      .then((payload) => {
+        if (active) setReadinessData(payload);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function handleRegisterWebhook(targetMode: 'shared' | 'current') {
+    setWebhookBusy(true);
+    setWebhookFeedback(null);
+    try {
+      const res = await apiJson<
+        ReadinessApiPayload & {
+          ok: boolean;
+          commandsRegistered?: boolean;
+          targetWebhookUrl?: string;
+        }
+      >('/api/telegram/register-webhook', {
+        method: 'POST',
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        body: JSON.stringify({ targetMode }),
+      });
+      setReadinessData({ readiness: res.readiness, webhookInfo: res.webhookInfo });
+      setWebhookFeedback({
+        kind: 'success',
+        text: res.commandsRegistered
+          ? 'تم تسجيل رابط Webhook وتحديث قائمة أوامر البوت في تيليجرام بنجاح.'
+          : 'تم تسجيل رابط Webhook في تيليجرام بنجاح.',
+      });
+    } catch (error) {
+      setWebhookFeedback({
+        kind: 'error',
+        text: error instanceof Error ? error.message : 'تعذر تسجيل Webhook تيليجرام',
+      });
+    } finally {
+      setWebhookBusy(false);
+    }
+  }
 
   const whatsappFriends = settings?.whatsappFriendsJson ?? [];
 
@@ -566,9 +797,12 @@ export function ReportsAndSettingsView({
     setPushBusy(true);
     try {
       await onEnableWebPush();
-      setPushMsg('تم تفعيل إشعارات المتصفح لهذا الجهاز');
+      setPushMsg({ kind: 'success', text: 'تم تفعيل إشعارات المتصفح لهذا الجهاز' });
     } catch (error) {
-      setPushMsg(error instanceof Error ? error.message : 'تعذر تفعيل الإشعارات');
+      setPushMsg({
+        kind: 'error',
+        text: error instanceof Error ? error.message : 'تعذر تفعيل الإشعارات',
+      });
     } finally {
       setPushBusy(false);
     }
@@ -579,11 +813,52 @@ export function ReportsAndSettingsView({
     setPushBusy(true);
     try {
       await onDisableWebPush();
-      setPushMsg('تم إلغاء اشتراك إشعارات هذا الجهاز');
+      setPushMsg({ kind: 'success', text: 'تم إلغاء اشتراك إشعارات هذا الجهاز' });
     } catch (error) {
-      setPushMsg(error instanceof Error ? error.message : 'تعذر إلغاء الإشعارات');
+      setPushMsg({
+        kind: 'error',
+        text: error instanceof Error ? error.message : 'تعذر إلغاء الإشعارات',
+      });
     } finally {
       setPushBusy(false);
+    }
+  }
+
+  async function handleTestPushClick() {
+    setTestPushMsg(null);
+    setTestPushBusy(true);
+    try {
+      const result = await onSendTestWebPush();
+      if (result.sent > 0) {
+        setTestPushMsg({
+          kind: 'success',
+          text:
+            result.failed > 0
+              ? `تم الإرسال إلى ${result.sent} جهاز، وتعذر الوصول إلى ${result.failed} جهاز.`
+              : `تم إرسال الإشعار التجريبي إلى ${result.sent} جهاز.`,
+        });
+      } else {
+        setTestPushMsg({
+          kind: 'error',
+          text: 'لم يُرسل الإشعار لأي جهاز. أعد تفعيل تنبيهات هذا الجهاز أولًا.',
+        });
+      }
+    } catch (error) {
+      setTestPushMsg({
+        kind: 'error',
+        text: error instanceof Error ? error.message : 'تعذر إرسال الإشعار التجريبي',
+      });
+    } finally {
+      setTestPushBusy(false);
+    }
+  }
+
+  async function handleMonitoringCheckClick() {
+    setMonitoringBusy(true);
+    try {
+      await onRunMonitoringTick();
+    } finally {
+      setMonitoringBusy(false);
     }
   }
 
@@ -604,9 +879,259 @@ export function ReportsAndSettingsView({
     3600,
     ...weeklyDays.map((d) => Math.max(d.soloXpSeconds, d.targetMinutes * 60))
   );
+  const userPaired = Boolean(settings?.userTelegramChatId);
+  const friendPaired = Boolean(settings?.friendTelegramChatId);
+  const pushDeviceCount = pushStatus?.subscriptionCount ?? 0;
+  const channelReady = userPaired || pushDeviceCount > 0;
+  const monitoringTone = monitoringStatus.lastError
+    ? 'danger'
+    : monitoringActionTone(monitoringStatus.lastAction);
+  const monitoringLabel = monitoringStatus.lastError
+    ? 'تعذر إكمال الفحص'
+    : describeMonitoringAction(monitoringStatus.lastAction);
 
   return (
     <div className="space-y-6">
+      {/* 0. Accountability & Monitoring Control Center */}
+      <section className="rounded-2xl mizan-card p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <h2 className="text-base font-extrabold flex items-center gap-2">
+              <ShieldCheck className="h-5 w-5 text-[var(--tone-emerald-strong)]" />
+              <span>مركز المتابعة والمحاسبة</span>
+            </h2>
+            <p className="text-xs text-[var(--text-muted)] leading-relaxed max-w-2xl">
+              إذا توقفت عن المذاكرة دون اختيار نشاط واضح (وجبة من حد {settings?.maxDailyMeals ?? 3} يومياً، صلاة، درس، أو مساعدة الأهل)، يرسل الميزان تنبيهاً لك بعد {settings?.idlePingMinutes ?? 5} دقائق ثم يُبلغك ويُبلغ صديقك على تيليجرام عند استمرار الغفلة في أي بلوك نشط.
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="monitoring-check-now-btn"
+            disabled={monitoringBusy || monitoringStatus.running}
+            onClick={() => void handleMonitoringCheckClick()}
+            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+          >
+            {monitoringBusy || monitoringStatus.running ? (
+              <LoaderCircle className="h-4 w-4 animate-spin" />
+            ) : (
+              <RefreshCw className="h-4 w-4" />
+            )}
+            <span>{monitoringBusy || monitoringStatus.running ? 'جارٍ الفحص...' : 'فحص الآن'}</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+          <div className={`rounded-xl p-4 space-y-2 ${monitoringToneClass(monitoringTone)}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-extrabold">نتيجة آخر فحص</span>
+              <span className="text-[11px] opacity-80 tabular-nums flex items-center gap-1">
+                <Clock className="h-3 w-3" />
+                {formatMonitoringTime(monitoringStatus.lastCheckedAt)}
+              </span>
+            </div>
+            <p className="text-sm font-bold flex items-center gap-1.5">
+              {monitoringTone === 'success' ? (
+                <CircleCheck className="h-4 w-4 shrink-0" />
+              ) : (
+                <ShieldAlert className="h-4 w-4 shrink-0" />
+              )}
+              <span>{monitoringLabel}</span>
+            </p>
+            {monitoringStatus.lastError ? (
+              <p className="text-xs leading-relaxed">{monitoringStatus.lastError}</p>
+            ) : (
+              <p className="text-[11px] leading-relaxed opacity-85">
+                {monitoringStatus.lastCheckedAt
+                  ? 'الفحص القادم سيتم تلقائيًا خلال 5 دقائق. يمكنك الضغط على «فحص الآن» في أي وقت.'
+                  : 'اضغط «فحص الآن» لتشغيل أول فحص فوري.'}
+              </p>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-4 space-y-2.5">
+            <p className="text-xs font-extrabold">قنوات الوصول والتصعيد</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+              <span
+                className={`rounded-lg px-2.5 py-2 flex items-center gap-1.5 font-semibold ${
+                  userPaired ? 'tone-emerald' : 'tone-amber'
+                }`}
+              >
+                {userPaired ? (
+                  <UserRoundCheck className="h-3.5 w-3.5" />
+                ) : (
+                  <UserRoundX className="h-3.5 w-3.5" />
+                )}
+                <span>حسابك على تيليجرام: {userPaired ? 'مربوط' : 'غير مربوط'}</span>
+              </span>
+
+              <span
+                className={`rounded-lg px-2.5 py-2 flex items-center gap-1.5 font-semibold ${
+                  friendPaired ? 'tone-emerald' : 'tone-amber'
+                }`}
+              >
+                {friendPaired ? (
+                  <UserRoundCheck className="h-3.5 w-3.5" />
+                ) : (
+                  <UserRoundX className="h-3.5 w-3.5" />
+                )}
+                <span>صديق التصعيد: {friendPaired ? 'مربوط' : 'غير مربوط'}</span>
+              </span>
+
+              <span
+                className={`rounded-lg px-2.5 py-2 flex items-center gap-1.5 font-semibold ${
+                  pushDeviceCount > 0 ? 'tone-emerald' : 'tone-amber'
+                }`}
+              >
+                <Smartphone className="h-3.5 w-3.5" />
+                <span>أجهزة الإشعارات: {pushDeviceCount}</span>
+              </span>
+
+              <span
+                className={`rounded-lg px-2.5 py-2 flex items-center gap-1.5 font-semibold ${
+                  pushStatus?.currentDeviceSubscribed === true
+                    ? 'tone-emerald'
+                    : pushStatus?.currentDeviceSubscribed === false
+                      ? 'tone-amber'
+                      : 'border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]'
+                }`}
+              >
+                <Bell className="h-3.5 w-3.5" />
+                <span>
+                  هذا الجهاز:{' '}
+                  {pushStatus?.currentDeviceSubscribed === true
+                    ? 'مفعّل'
+                    : pushStatus?.currentDeviceSubscribed === false
+                      ? 'غير مفعّل'
+                      : 'غير معروف'}
+                </span>
+              </span>
+            </div>
+
+            {!channelReady && (
+              <p className="rounded-lg border tone-red px-3 py-2 text-[11px] leading-relaxed">
+                لا توجد قناة تنبيه جاهزة. اربط تيليجرام أو فعّل تنبيهات هذا الجهاز من
+                بطاقة «تنبيهات هذا الجهاز» بالأسفل، وإلا لن تصلك أي متابعة.
+              </p>
+            )}
+            {channelReady && !friendPaired && (
+              <p className="rounded-lg border tone-amber px-3 py-2 text-[11px] leading-relaxed">
+                تنبيهاتك الشخصية تعمل، لكن التصعيد لن يصل لصديقك قبل ربط حسابه من بطاقة تيليجرام بالأسفل.
+              </p>
+            )}
+          </div>
+        </div>
+
+        {/* 24/7 Background Cron Guide + Bot Commands */}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-1">
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/70 p-3.5 space-y-2 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <p className="font-bold text-[var(--text-primary)]">
+                تشغيل التنبيهات 24/7 حتى لو المتصفح مقفول
+              </p>
+              <button
+                type="button"
+                onClick={() =>
+                  void copyText(
+                    'cron-url',
+                    readinessData?.readiness.recommendedCronUrl ||
+                      (typeof window !== 'undefined'
+                        ? `${window.location.origin}/api/cron/monitor`
+                        : '/api/cron/monitor')
+                  )
+                }
+                className="px-2.5 py-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)] text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {copiedKey === 'cron-url' ? (
+                  <Check className="h-3 w-3 text-[var(--tone-emerald-strong)]" />
+                ) : (
+                  <Copy className="h-3 w-3" />
+                )}
+                <span>{copiedKey === 'cron-url' ? 'تم النسخ' : 'نسخ الرابط'}</span>
+              </button>
+            </div>
+            <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+              أنشئ على <span className="font-mono font-semibold" dir="ltr">cron-job.org</span>{' '}
+              مهمة بعنوان <span className="font-semibold text-[var(--text-primary)]">ميزان - متابعة كل 5 دقائق</span>،
+              واختر GET وجدولة كل 5 دقائق على الرابط الثابت:
+            </p>
+            <div
+              className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-2.5 py-1.5 font-mono text-[11px] overflow-x-auto tabular-nums"
+              dir="ltr"
+            >
+              GET{' '}
+              {readinessData?.readiness.recommendedCronUrl ||
+                (typeof window !== 'undefined'
+                  ? `${window.location.origin}/api/cron/monitor`
+                  : '/api/cron/monitor')}
+              <br />
+              Header: Authorization: Bearer &lt;CRON_SECRET&gt; (من Vercel → Settings → Environment Variables)
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/70 p-3.5 space-y-2 text-xs">
+            <p className="font-bold text-[var(--text-primary)]">أوامر سريعة في بوت تيليجرام</p>
+            <div className="grid grid-cols-2 gap-1.5 text-[11px] text-[var(--text-muted)]">
+              <span><code className="font-mono text-[var(--tone-emerald-strong)]" dir="ltr">/study</code> بدء المذاكرة</span>
+              <span><code className="font-mono text-[var(--tone-emerald-strong)]" dir="ltr">/subject</code> اختيار المادة</span>
+              <span><code className="font-mono text-[var(--tone-amber-strong)]" dir="ltr">/meal</code> تسجيل وجبة (3/يوم)</span>
+              <span><code className="font-mono text-[var(--tone-teal-strong)]" dir="ltr">/family</code> مساعدة الأهل</span>
+              <span><code className="font-mono text-[var(--tone-blue-strong)]" dir="ltr">/prayer</code> وقت صلاة</span>
+              <span><code className="font-mono text-[var(--text-primary)]" dir="ltr">/status</code> أين ذهب يومي</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Secrets & Publish Readiness Checklist */}
+        {readinessData && (
+          <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-extrabold text-[var(--text-primary)]">
+                جاهزية متغيرات التشغيل (Secrets)
+              </span>
+              <button
+                type="button"
+                onClick={() => void loadReadiness()}
+                className="text-[11px] font-semibold text-[var(--tone-blue-strong)] hover:underline flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <RefreshCw className="h-3 w-3" />
+                <span>تحديث الحالة</span>
+              </button>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-x-4 gap-y-1.5 text-[11px]">
+              {[
+                { label: 'Neon DB', ok: readinessData.readiness.databaseConfigured },
+                { label: 'Passcode', ok: readinessData.readiness.passcodeConfigured },
+                { label: 'Auth Secret', ok: readinessData.readiness.authSecretConfigured },
+                { label: 'Cron Secret', ok: readinessData.readiness.cronSecretConfigured },
+                {
+                  label: 'Telegram Bot',
+                  ok:
+                    readinessData.readiness.telegramBotConfigured &&
+                    readinessData.readiness.telegramWebhookSecretConfigured,
+                },
+                { label: 'Web Push', ok: readinessData.readiness.vapidConfigured },
+              ].map((item) => (
+                <div
+                  key={item.label}
+                  className="flex items-center justify-between gap-2 py-1 border-b border-[var(--border-subtle)]/60"
+                >
+                  <span className="text-[var(--text-muted)] truncate">{item.label}</span>
+                  <span
+                    className={`font-bold whitespace-nowrap shrink-0 ${
+                      item.ok
+                        ? 'text-[var(--tone-emerald-strong)]'
+                        : 'text-[var(--tone-amber-strong)]'
+                    }`}
+                  >
+                    {item.ok ? 'جاهز ✓' : 'ناقص'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
+
       {/* 1. Weekly Solo XP Analytics + Day Navigator */}
       <section className="rounded-2xl mizan-card p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -1033,7 +1558,7 @@ export function ReportsAndSettingsView({
       </section>
 
       {/* 3. Telegram Pairing & Web Push */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+      <div className="grid grid-cols-1 lg:grid-cols-2 items-start gap-5">
         {/* Telegram Pairing */}
         <section className="rounded-2xl mizan-card p-5 space-y-4">
           <div className="flex items-center justify-between gap-2">
@@ -1145,9 +1670,81 @@ export function ReportsAndSettingsView({
               {pairErr && <p className="text-xs text-[var(--tone-red-text)]">{pairErr}</p>}
             </div>
 
+            {/* Server-side Webhook & Bot Command Menu Sync */}
+            <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-sm">حالة Webhook وأوامر البوت</span>
+                {readinessData && (
+                  <span
+                    className={`text-xs font-bold tabular-nums ${
+                      readinessData.webhookInfo.configured
+                        ? 'text-[var(--tone-emerald-strong)]'
+                        : 'text-[var(--tone-amber-strong)]'
+                    }`}
+                  >
+                    {readinessData.webhookInfo.configured
+                      ? `مربوط (${readinessData.webhookInfo.urlHost ?? 'HTTPS'})`
+                      : 'غير مسجّل بعد'}
+                  </span>
+                )}
+              </div>
+
+              {readinessData?.webhookInfo.configured && (
+                <div className="text-[11px] text-[var(--text-muted)] flex flex-wrap items-center gap-2 tabular-nums">
+                  <span>التحديثات المعلقة: {readinessData.webhookInfo.pendingUpdateCount}</span>
+                  {readinessData.webhookInfo.lastErrorMessage && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-[var(--tone-amber-strong)]">
+                        آخر ملاحظة: {readinessData.webhookInfo.lastErrorMessage}
+                      </span>
+                    </>
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={webhookBusy}
+                  data-testid="register-telegram-webhook-shared-btn"
+                  onClick={() => void handleRegisterWebhook('shared')}
+                  className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {webhookBusy ? (
+                    <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  )}
+                  <span>تفعيل Webhook على رابط النشر الثابت</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={webhookBusy}
+                  onClick={() => void handleRegisterWebhook('current')}
+                  className="px-3 py-2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] text-xs font-semibold disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  ربط بالرابط الحالي
+                </button>
+              </div>
+
+              {webhookFeedback && (
+                <p
+                  role={webhookFeedback.kind === 'error' ? 'alert' : 'status'}
+                  className={`text-xs font-semibold ${
+                    webhookFeedback.kind === 'error'
+                      ? 'text-[var(--tone-red-text)]'
+                      : 'text-[var(--tone-emerald-strong)]'
+                  }`}
+                >
+                  {webhookFeedback.text}
+                </p>
+              )}
+            </div>
+
             {/* Saved WhatsApp Friends (Optional 1-Click Direct Send) */}
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
+            <details className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3.5">
+              <summary className="font-bold text-sm flex items-center justify-between gap-2 cursor-pointer">
                 <span className="font-bold text-sm flex items-center gap-1.5">
                   <MessageCircle className="h-4 w-4 text-[var(--tone-emerald-strong)]" />
                   <span>أصدقاء واتساب السريعون (اختياري)</span>
@@ -1155,129 +1752,210 @@ export function ReportsAndSettingsView({
                 <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
                   {whatsappFriends.length} أصدقاء
                 </span>
-              </div>
+              </summary>
 
-              {whatsappFriends.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {whatsappFriends.map((friend) => (
-                    <div
-                      key={friend.id}
-                      className="inline-flex items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs"
-                    >
-                      <span className="font-bold">{friend.name}</span>
-                      <span className="text-[11px] text-[var(--text-muted)] tabular-nums" dir="ltr">
-                        +{friend.phone}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={waBusy}
-                        onClick={() => void handleRemoveWhatsAppFriend(friend.id)}
-                        aria-label={`حذف ${friend.name}`}
-                        className="text-[var(--tone-red-strong)] hover:opacity-80 cursor-pointer disabled:opacity-45"
+              <div className="pt-3 space-y-2.5">
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  هذه الأرقام للمشاركة اليدوية من التقرير فقط؛ التنبيهات التلقائية تصل عبر تيليجرام.
+                </p>
+                {whatsappFriends.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {whatsappFriends.map((friend) => (
+                      <div
+                        key={friend.id}
+                        className="inline-flex items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
+                        <span className="font-bold">{friend.name}</span>
+                        <span className="text-[11px] text-[var(--text-muted)] tabular-nums" dir="ltr">
+                          +{friend.phone}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={waBusy}
+                          onClick={() => void handleRemoveWhatsAppFriend(friend.id)}
+                          aria-label={`حذف ${friend.name}`}
+                          className="text-[var(--tone-red-strong)] hover:opacity-80 cursor-pointer disabled:opacity-45"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
 
-              <form onSubmit={handleAddWhatsAppFriend} className="flex flex-wrap items-center gap-2">
-                <input
-                  id="wa-friend-name"
-                  type="text"
-                  value={waName}
-                  onChange={(e) => setWaName(e.target.value)}
-                  placeholder="اسم الصديق (مثل أحمد)"
-                  className="flex-1 min-w-[120px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs"
-                />
-                <input
-                  id="wa-friend-phone"
-                  type="text"
-                  dir="ltr"
-                  value={waPhone}
-                  onChange={(e) => setWaPhone(e.target.value)}
-                  placeholder="01012345678"
-                  className="flex-1 min-w-[130px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs tabular-nums"
-                />
-                <button
-                  type="submit"
-                  disabled={waBusy}
-                  data-testid="whatsapp-add-friend-btn"
-                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
-                >
-                  {waBusy ? 'جارٍ الحفظ...' : 'إضافة رقم واتساب'}
-                </button>
-              </form>
-              {waErr && <p className="text-xs text-[var(--tone-red-text)]">{waErr}</p>}
-            </div>
+                <form onSubmit={handleAddWhatsAppFriend} className="flex flex-wrap items-center gap-2">
+                  <input
+                    id="wa-friend-name"
+                    type="text"
+                    value={waName}
+                    onChange={(e) => setWaName(e.target.value)}
+                    placeholder="اسم الصديق (مثل أحمد)"
+                    className="flex-1 min-w-[120px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs"
+                  />
+                  <input
+                    id="wa-friend-phone"
+                    type="text"
+                    dir="ltr"
+                    value={waPhone}
+                    onChange={(e) => setWaPhone(e.target.value)}
+                    placeholder="01012345678"
+                    className="flex-1 min-w-[130px] rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs tabular-nums"
+                  />
+                  <button
+                    type="submit"
+                    disabled={waBusy}
+                    data-testid="whatsapp-add-friend-btn"
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                  >
+                    {waBusy ? 'جارٍ الحفظ...' : 'إضافة رقم واتساب'}
+                  </button>
+                </form>
+                {waErr && <p className="text-xs text-[var(--tone-red-text)]">{waErr}</p>}
+              </div>
+            </details>
           </div>
         </section>
 
         {/* Web Push Opt-In */}
-        <section className="rounded-2xl mizan-card p-5 space-y-4">
+        <section className="rounded-2xl mizan-card p-5 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-base font-extrabold flex items-center gap-2">
               <Bell className="h-5 w-5 text-[var(--tone-amber-strong)]" />
-              <span>إشعارات المتصفح الفورية (Web Push)</span>
+              <span>تنبيهات هذا الجهاز</span>
             </h2>
             <span className="text-xs font-bold tabular-nums text-[var(--text-muted)]">
-              الأجهزة المسجلة: {pushStatus?.subscriptionCount ?? 0}
+              إجمالي الأجهزة: {pushStatus?.subscriptionCount ?? 0}
             </span>
           </div>
 
-          <p className="text-xs sm:text-sm text-[var(--text-muted)] leading-relaxed">
-            تصلك إشعارات المتابعة على المتصفح أو الهاتف بالتوازي مع تيليجرام إذا تأخر بدء المذاكرة داخل البلوكات النشطة.
+          <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+            المتابعة تتكرر كل 5 دقائق ما دامت لوحة التحكم مفتوحة؛ إغلاقها يوقف المتابعة. فعّل Web Push مرة واحدة ليصل التنبيه لهذا الجهاز.
           </p>
 
-          {!pushStatus?.configured ? (
+          {!pushStatus ? (
+            <div className="rounded-xl border border-[var(--border-subtle)] p-3 text-xs text-[var(--text-muted)]">
+              جارٍ التحقق من إعدادات التنبيهات...
+            </div>
+          ) : !pushStatus.configured ? (
             <div className="rounded-xl border tone-amber p-3 text-xs">
-              مفاتيح VAPID غير مفعّلة بعد في ملف البيئة (.env). أضف NEXT_PUBLIC_VAPID_PUBLIC_KEY و VAPID_PRIVATE_KEY لتفعيل الإشعارات.
+              {pushStatus.configurationIssue === 'mismatch'
+                ? 'مفتاحا VAPID العام والخاص غير متطابقين على الخادم؛ صحّح الزوج في إعدادات Secrets أو Vercel ثم أعد النشر.'
+                : pushStatus.configurationIssue === 'invalid'
+                  ? 'صيغة مفاتيح VAPID على الخادم غير صالحة؛ أنشئ زوج مفاتيح صحيحًا في Secrets أو Vercel ثم أعد النشر.'
+                  : 'مفاتيح VAPID غير موجودة على الخادم؛ أضفها إلى إعدادات Secrets أو Vercel ثم أعد النشر.'}
             </div>
           ) : (
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span
+                className={`text-xs font-bold ${
+                  pushStatus.currentDeviceSubscribed === true
+                    ? 'text-[var(--tone-emerald-strong)]'
+                    : 'text-[var(--text-muted)]'
+                }`}
+              >
+                {pushStatus.currentDeviceSubscribed === true
+                  ? 'هذا الجهاز مفعّل'
+                  : pushStatus.currentDeviceSubscribed === false
+                    ? 'هذا الجهاز غير مفعّل'
+                    : 'تعذر التحقق من حالة هذا الجهاز'}
+              </span>
               <button
                 type="button"
                 disabled={pushBusy}
-                onClick={() => void handleEnablePushClick()}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-bold flex items-center gap-1.5 cursor-pointer"
+                onClick={() =>
+                  void (pushStatus.currentDeviceSubscribed
+                    ? handleDisablePushClick()
+                    : handleEnablePushClick())
+                }
+                className={`px-4 py-2 rounded-xl text-sm font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+                  pushStatus.currentDeviceSubscribed
+                    ? 'border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)]'
+                    : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                }`}
               >
-                <Bell className="h-4 w-4" />
-                <span>تفعيل إشعارات هذا الجهاز</span>
+                {pushStatus.currentDeviceSubscribed ? (
+                  <>
+                    <BellOff className="h-4 w-4" />
+                    <span>إيقاف تنبيهات هذا الجهاز</span>
+                  </>
+                ) : (
+                  <>
+                    <Bell className="h-4 w-4" />
+                    <span>تفعيل تنبيهات هذا الجهاز</span>
+                  </>
+                )}
               </button>
-
-              {(pushStatus?.subscriptionCount ?? 0) > 0 && (
-                <button
-                  type="button"
-                  disabled={pushBusy}
-                  onClick={() => void handleDisablePushClick()}
-                  className="px-4 py-2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] text-sm font-semibold flex items-center gap-1.5 cursor-pointer"
-                >
-                  <BellOff className="h-4 w-4" />
-                  <span>إلغاء الاشتراك</span>
-                </button>
-              )}
             </div>
           )}
 
           {pushMsg && (
-            <p className="text-xs font-semibold text-[var(--tone-emerald-strong)]">{pushMsg}</p>
+            <p
+              role={pushMsg.kind === 'error' ? 'alert' : 'status'}
+              className={`text-xs font-semibold ${
+                pushMsg.kind === 'error'
+                  ? 'text-[var(--tone-red-text)]'
+                  : 'text-[var(--tone-emerald-strong)]'
+              }`}
+            >
+              {pushMsg.text}
+            </p>
+          )}
+
+          {pushStatus?.configured && pushStatus.currentDeviceSubscribed && (
+            <div className="pt-2 border-t border-[var(--border-subtle)] space-y-2">
+              <button
+                type="button"
+                disabled={testPushBusy}
+                onClick={() => void handleTestPushClick()}
+                data-testid="send-test-push-btn"
+                className="px-3.5 py-2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+              >
+                {testPushBusy ? (
+                  <LoaderCircle className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Send className="h-4 w-4" />
+                )}
+                <span>{testPushBusy ? 'جارٍ الإرسال...' : 'إرسال إشعار تجريبي'}</span>
+              </button>
+              {testPushMsg && (
+                <p
+                  role={testPushMsg.kind === 'error' ? 'alert' : 'status'}
+                  className={`text-xs font-semibold ${
+                    testPushMsg.kind === 'error'
+                      ? 'text-[var(--tone-red-text)]'
+                      : 'text-[var(--tone-emerald-strong)]'
+                  }`}
+                >
+                  {testPushMsg.text}
+                </p>
+              )}
+              <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                الإشعار التجريبي يُرسل لكل الأجهزة المسجلة. لو ظهر فشل متكرر فالأفضل
+                الاعتماد على تيليجرام كقناة أساسية للمتابعة.
+              </p>
+            </div>
           )}
         </section>
       </div>
 
       {/* 4. Settings Editor */}
-      <section className="rounded-2xl mizan-card p-5 space-y-4">
-        <h2 className="text-base font-extrabold flex items-center gap-2">
+      <details className="rounded-2xl mizan-card overflow-hidden">
+        <summary className="p-5 text-base font-extrabold flex items-center gap-2 cursor-pointer">
           <Settings2 className="h-5 w-5 text-[var(--tone-emerald-strong)]" />
           <span>إعدادات الموقع، الصلاة، النوم والتقرير الليلي</span>
-        </h2>
-
-        <SettingsEditorForm settings={settings} onSaveSettings={onSaveSettings} />
-      </section>
+        </summary>
+        <div className="px-5 pb-5">
+          <SettingsEditorForm settings={settings} onSaveSettings={onSaveSettings} />
+        </div>
+      </details>
 
       {/* 5. Subjects & Habits Management */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+      <details className="space-y-4">
+        <summary className="rounded-2xl mizan-card p-5 text-base font-extrabold flex items-center gap-2 cursor-pointer">
+          <Palette className="h-5 w-5 text-[var(--tone-purple-strong)]" />
+          <span>إدارة المواد والعادات</span>
+        </summary>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* Subjects Manager */}
         <section className="rounded-2xl mizan-card p-5 space-y-4">
           <h2 className="text-base font-extrabold flex items-center gap-2">
@@ -1372,7 +2050,8 @@ export function ReportsAndSettingsView({
             ))}
           </div>
         </section>
-      </div>
+        </div>
+      </details>
     </div>
   );
 }

@@ -13,6 +13,7 @@ import {
   MessageCircle,
   Moon,
   ShieldAlert,
+  ShieldCheck,
   Sun,
   X,
 } from 'lucide-react';
@@ -40,7 +41,11 @@ export interface TopStatusBarProps {
   theme: 'dark' | 'light';
   activeTab: ActiveTab;
   reportPreviewText?: string | null;
+  monitoringTone?: 'success' | 'warning' | 'danger' | 'neutral';
+  monitoringLabel?: string;
+  monitoringDetail?: string;
   onChangeTab: (tab: ActiveTab) => void;
+  onOpenMonitoring?: () => void;
   onOpenReportScreenshot?: () => void;
   onToggleTheme: () => void;
   onLogout: () => void;
@@ -112,7 +117,11 @@ export const TopStatusBar = memo(function TopStatusBar({
   theme,
   activeTab,
   reportPreviewText = null,
+  monitoringTone = 'neutral',
+  monitoringLabel = 'المتابعة',
+  monitoringDetail,
   onChangeTab,
+  onOpenMonitoring,
   onOpenReportScreenshot,
   onToggleTheme,
   onLogout,
@@ -218,57 +227,83 @@ export const TopStatusBar = memo(function TopStatusBar({
             {/* Desktop Minimal Navigation */}
             <nav
               aria-label="التنقل الرئيسي"
-              className="hidden md:flex items-center gap-1 rounded-xl bg-[var(--bg-surface-elevated)]/70 p-0.5 border border-[var(--border-subtle)]/70"
+              className="hidden md:flex items-center gap-1 rounded-xl bg-[var(--bg-surface-elevated)]/80 p-1 border border-[var(--border-subtle)]"
             >
               <button
                 type="button"
                 onClick={() => onChangeTab('calendar')}
-                className={`px-3 py-1 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
+                className={`px-3 py-1 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer ${
                   activeTab === 'calendar' || activeTab === 'focus'
-                    ? 'bg-emerald-600 text-white shadow-xs'
+                    ? 'bg-emerald-600 text-white'
                     : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                <CalendarDays className="h-3.5 w-3.5" />
+                <CalendarDays className="h-3.5 w-3.5 shrink-0" />
                 <span>الكالندر</span>
               </button>
               <button
                 type="button"
                 onClick={() => onChangeTab('habits')}
-                className={`px-3 py-1 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
+                className={`px-3 py-1 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer ${
                   activeTab === 'habits'
-                    ? 'bg-emerald-600 text-white shadow-xs'
+                    ? 'bg-emerald-600 text-white'
                     : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                <CheckSquare className="h-3.5 w-3.5" />
+                <CheckSquare className="h-3.5 w-3.5 shrink-0" />
                 <span>العادات والمهام</span>
               </button>
               <button
                 type="button"
                 onClick={() => onChangeTab('reports')}
-                className={`px-3 py-1 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
+                className={`px-3 py-1 rounded-lg text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer ${
                   activeTab === 'reports'
-                    ? 'bg-emerald-600 text-white shadow-xs'
+                    ? 'bg-emerald-600 text-white'
                     : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                 }`}
               >
-                <BarChart3 className="h-3.5 w-3.5" />
+                <BarChart3 className="h-3.5 w-3.5 shrink-0" />
                 <span>التقارير والإعدادات</span>
               </button>
             </nav>
 
             {/* Quiet Utility Cluster */}
             <div className="flex items-center gap-1.5 flex-wrap">
+              {onOpenMonitoring && (
+                <button
+                  type="button"
+                  onClick={onOpenMonitoring}
+                  title={monitoringDetail ?? monitoringLabel}
+                  aria-label={`حالة المتابعة: ${monitoringLabel}`}
+                  data-testid="topbar-monitoring-status"
+                  className={`px-2.5 py-1.5 rounded-xl text-xs font-bold border transition flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
+                    monitoringTone === 'success'
+                      ? 'tone-emerald'
+                      : monitoringTone === 'warning'
+                        ? 'tone-amber'
+                        : monitoringTone === 'danger'
+                          ? 'tone-red'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/80 text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {monitoringTone === 'success' ? (
+                    <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                  ) : (
+                    <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                  )}
+                  <span className="hidden sm:inline">{monitoringLabel}</span>
+                </button>
+              )}
+
               {reportPreviewText && onOpenReportScreenshot && (
                 <button
                   type="button"
                   onClick={onOpenReportScreenshot}
                   data-testid="topbar-screenshot-report-btn"
                   title="فتح كارت التقرير المينيمال ومشاركته كصورة"
-                  className="px-2.5 py-1.5 rounded-xl text-xs font-semibold border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/80 hover:bg-[var(--bg-surface-hover)] text-[var(--text-secondary)] transition flex items-center gap-1 cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-xl text-xs font-semibold border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/80 hover:bg-[var(--bg-surface-hover)] text-[var(--text-secondary)] transition flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <ImageIcon className="h-3.5 w-3.5 text-[var(--tone-blue-strong)]" />
+                  <ImageIcon className="h-3.5 w-3.5 text-[var(--tone-blue-strong)] shrink-0" />
                   <span>اسكرين</span>
                 </button>
               )}
@@ -280,9 +315,9 @@ export const TopStatusBar = memo(function TopStatusBar({
                   rel="noopener noreferrer"
                   data-testid="topbar-whatsapp-report-btn"
                   title="إرسال التقرير اليومي على واتساب لصحابك بضغطة واحدة"
-                  className="px-2.5 py-1.5 rounded-xl text-xs font-semibold border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/80 hover:bg-emerald-500/10 text-[var(--tone-emerald-strong)] transition flex items-center gap-1"
+                  className="px-2.5 py-1.5 rounded-xl text-xs font-semibold border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/80 hover:bg-emerald-500/10 text-[var(--tone-emerald-strong)] transition flex items-center gap-1 whitespace-nowrap shrink-0"
                 >
-                  <MessageCircle className="h-3.5 w-3.5" />
+                  <MessageCircle className="h-3.5 w-3.5 shrink-0" />
                   <span>واتساب</span>
                 </a>
               )}
@@ -291,13 +326,13 @@ export const TopStatusBar = memo(function TopStatusBar({
                 type="button"
                 onClick={openExcuseModal}
                 data-testid="excuse-day-button"
-                className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer flex items-center gap-1 ${
+                className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 ${
                   prayerDay?.isExcused
                     ? 'tone-amber'
                     : 'border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/80 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]'
                 }`}
               >
-                <ShieldAlert className="h-3.5 w-3.5" />
+                <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
                 <span>{prayerDay?.isExcused ? 'يوم عذر مفعل' : 'يوم عذر'}</span>
               </button>
 
@@ -305,9 +340,9 @@ export const TopStatusBar = memo(function TopStatusBar({
                 type="button"
                 onClick={onToggleTheme}
                 aria-label={theme === 'dark' ? 'التبديل إلى الوضع النهاري' : 'التبديل إلى الوضع الليلي'}
-                title={theme === 'dark' ? 'الوضع النهاري ☀️' : 'الوضع الليلي 🌙'}
+                title={theme === 'dark' ? 'الوضع النهاري' : 'الوضع الليلي'}
                 data-testid="theme-toggle-button"
-                className="h-8 w-8 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/80 hover:bg-[var(--bg-surface-hover)] flex items-center justify-center transition cursor-pointer"
+                className="h-8 w-8 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/80 hover:bg-[var(--bg-surface-hover)] flex items-center justify-center shrink-0 transition cursor-pointer"
               >
                 {theme === 'dark' ? (
                   <Sun className="h-3.5 w-3.5 text-amber-400" />
@@ -321,7 +356,7 @@ export const TopStatusBar = memo(function TopStatusBar({
                 onClick={onLogout}
                 title="تسجيل الخروج"
                 aria-label="تسجيل الخروج"
-                className="h-8 w-8 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/80 hover:bg-red-500/15 text-[var(--text-muted)] hover:text-[var(--tone-red-strong)] flex items-center justify-center transition cursor-pointer"
+                className="h-8 w-8 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/80 hover:bg-red-500/15 text-[var(--text-muted)] hover:text-[var(--tone-red-strong)] flex items-center justify-center shrink-0 transition cursor-pointer"
               >
                 <LogOut className="h-3.5 w-3.5" />
               </button>

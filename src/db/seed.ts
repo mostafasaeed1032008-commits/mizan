@@ -1,4 +1,5 @@
 import { DEFAULT_PRAYER_OFFSETS, appSettings, habits, subjects } from './schema';
+import { ensureExtendedSchema } from './schema-sync';
 import type { Database } from './index';
 
 export const PRESERVED_DUA_TEXT =
@@ -162,35 +163,38 @@ export async function ensureSeeded(db: Database): Promise<void> {
     return existing;
   }
 
-  const runSeed = Promise.all([
-    db
-      .insert(appSettings)
-      .values({
-        id: 1,
-        cityName: 'المحمودية، البحيرة، مصر',
-        lat: 31.1839,
-        lng: 30.5242,
-        prayerMethod: 5,
-        globalOffsetMin: 0,
-        prayerOffsetsJson: { ...DEFAULT_PRAYER_OFFSETS },
-        wakeOffsetMin: 20,
-        sleepTargetMin: 450,
-        morningGraceMin: 50,
-        dailyXpTargetMin: 360,
-        reportMode: 'before_sleep',
-        reportFixedTime: '21:00',
-        theme: 'dark',
-      })
-      .onConflictDoNothing({ target: appSettings.id }),
-    db
-      .insert(subjects)
-      .values([...PRESEEDED_SUBJECTS])
-      .onConflictDoNothing({ target: subjects.key }),
-    db
-      .insert(habits)
-      .values([...PRESEEDED_HABITS])
-      .onConflictDoNothing({ target: habits.key }),
-  ])
+  const runSeed = ensureExtendedSchema(db)
+    .then(() =>
+      Promise.all([
+        db
+          .insert(appSettings)
+          .values({
+            id: 1,
+            cityName: 'المحمودية، البحيرة، مصر',
+            lat: 31.1839,
+            lng: 30.5242,
+            prayerMethod: 5,
+            globalOffsetMin: 0,
+            prayerOffsetsJson: { ...DEFAULT_PRAYER_OFFSETS },
+            wakeOffsetMin: 20,
+            sleepTargetMin: 450,
+            morningGraceMin: 50,
+            dailyXpTargetMin: 360,
+            reportMode: 'before_sleep',
+            reportFixedTime: '21:00',
+            theme: 'dark',
+          })
+          .onConflictDoNothing({ target: appSettings.id }),
+        db
+          .insert(subjects)
+          .values([...PRESEEDED_SUBJECTS])
+          .onConflictDoNothing({ target: subjects.key }),
+        db
+          .insert(habits)
+          .values([...PRESEEDED_HABITS])
+          .onConflictDoNothing({ target: habits.key }),
+      ])
+    )
     .then(() => undefined)
     .catch((err) => {
       seededByDb.delete(db);

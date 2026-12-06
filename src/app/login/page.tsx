@@ -1,9 +1,9 @@
 'use client';
 
 import Image from 'next/image';
-import { Suspense, useState, type FormEvent } from 'react';
+import { Suspense, useEffect, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { Lock } from 'lucide-react';
+import { ExternalLink, Eye, EyeOff, Lock } from 'lucide-react';
 
 function resolveSafeNextPath(rawNext: string | null): string {
   if (!rawNext || !rawNext.startsWith('/') || rawNext.startsWith('//')) {
@@ -15,12 +15,39 @@ function resolveSafeNextPath(rawNext: string | null): string {
 function LoginForm() {
   const searchParams = useSearchParams();
   const [passcode, setPasscode] = useState('');
+  const [showPasscode, setShowPasscode] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [serverConfigured, setServerConfigured] = useState<boolean | null>(null);
+  const [iframeCookieBlocked, setIframeCookieBlocked] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void fetch('/api/auth/session', { credentials: 'same-origin', cache: 'no-store' })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return (await res.json()) as { authenticated?: boolean; configured?: boolean };
+      })
+      .then((data) => {
+        if (!active || !data) return;
+        if (typeof data.configured === 'boolean') {
+          setServerConfigured(data.configured);
+        }
+        if (data.authenticated) {
+          const nextPath = resolveSafeNextPath(searchParams.get('next'));
+          window.location.assign(nextPath);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [searchParams]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setErrorMsg(null);
+    setIframeCookieBlocked(false);
 
     if (passcode.trim().length === 0) {
       setErrorMsg('يرجى إدخال رمز الدخول');
@@ -33,12 +60,18 @@ function LoginForm() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
+        cache: 'no-store',
         body: JSON.stringify({ passcode }),
       });
 
       if (!response.ok) {
         if (response.status === 401) {
           setErrorMsg('رمز الدخول غير صحيح');
+        } else if (response.status === 500) {
+          setServerConfigured(false);
+          setErrorMsg(
+            'متغيرات الدخول (AUTH_SECRET و APP_PASSCODE_HASH) غير مفعّلة في Secrets على الخادم بعد. أضفها في إعدادات Secrets ثم أعد تشغيل المعاينة أو النشر.'
+          );
         } else {
           const data = (await response.json().catch(() => null)) as { error?: string } | null;
           setErrorMsg(data?.error || 'تعذر تسجيل الدخول، حاول مرة أخرى');
@@ -47,6 +80,21 @@ function LoginForm() {
       }
 
       const nextPath = resolveSafeNextPath(searchParams.get('next'));
+      const verifySession = await fetch('/api/auth/session', {
+        credentials: 'same-origin',
+        cache: 'no-store',
+      })
+        .then((r) => (r.ok ? (r.json() as Promise<{ authenticated?: boolean }>) : null))
+        .catch(() => null);
+
+      if (verifySession && verifySession.authenticated === false) {
+        setIframeCookieBlocked(true);
+        setErrorMsg(
+          'رمز الدخول صحيح، لكن المتصفح حظر حفظ جلسة الدخول داخل نافذة المعاينة المضمّنة. افتح التطبيق في نافذة مستقلة للدخول مباشرة.'
+        );
+        return;
+      }
+
       window.location.assign(nextPath);
     } catch {
       setErrorMsg('تعذر الاتصال بالخادم، تحقق من الشبكة');
@@ -75,6 +123,14 @@ function LoginForm() {
           </div>
         </div>
 
+        {serverConfigured === false && !errorMsg && (
+          <div role="status" className="rounded-xl border tone-amber px-3.5 py-2.5 text-xs leading-relaxed">
+            تنبيه: متغيرات الدخول السرية غير مضبوطة في <strong>Secrets</strong> على الخادم حالياً. أضف{' '}
+            <code className="font-mono" dir="ltr">AUTH_SECRET</code> و{' '}
+            <code className="font-mono" dir="ltr">APP_PASSCODE_HASH</code> ثم أعد التشغيل.
+          </div>
+        )}
+
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-2">
             <label
@@ -87,24 +143,44 @@ function LoginForm() {
               <input
                 id="passcode"
                 name="passcode"
-                type="password"
+                type={showPasscode ? 'text' : 'password'}
+                dir="ltr"
                 autoFocus
                 autoComplete="current-password"
                 placeholder="أدخل رمز الدخول"
                 value={passcode}
                 onChange={(e) => setPasscode(e.target.value)}
-                className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-4 py-3 pe-11 text-base text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-emerald-500/60"
+                className="w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] px-11 py-3 text-base text-[var(--text-primary)] text-center placeholder:text-[var(--text-muted)] focus:outline-none focus:ring-2 focus:ring-emerald-500/60"
               />
-              <Lock className="h-4 w-4 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 end-3.5 pointer-events-none" />
+              <Lock className="h-4 w-4 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 start-3.5 pointer-events-none" />
+              <button
+                type="button"
+                onClick={() => setShowPasscode((prev) => !prev)}
+                aria-label={showPasscode ? 'إخفاء الرمز' : 'إظهار الرمز'}
+                className="absolute top-1/2 -translate-y-1/2 end-3 p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                {showPasscode ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
             </div>
           </div>
 
           {errorMsg && (
             <div
               role="alert"
-              className="rounded-xl border tone-red px-3.5 py-2.5 text-sm"
+              className="rounded-xl border tone-red px-3.5 py-2.5 text-xs sm:text-sm space-y-2 leading-relaxed"
             >
-              {errorMsg}
+              <p>{errorMsg}</p>
+              {iframeCookieBlocked && (
+                <a
+                  href="/login"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-xs font-bold text-white"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>فتح في نافذة جديدة</span>
+                </a>
+              )}
             </div>
           )}
 

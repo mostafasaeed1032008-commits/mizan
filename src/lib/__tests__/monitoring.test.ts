@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createECDH } from 'node:crypto';
 import type { Database } from '@/db';
 import { DayLockedError } from '../stopwatch-service';
 import { ExcuseLockedError } from '../habits-service';
 import {
   PushValidationError,
+  getVapidDiagnostics,
   sendWebPushToAll,
   validatePushSubscriptionInput,
 } from '../push';
@@ -22,6 +24,60 @@ import {
 } from '../monitoring-engine';
 
 describe('monitoring state machine & endpoint guards', () => {
+  it('validates VAPID keys without exposing the private key', () => {
+    const publicEnv = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
+    const privateEnv = process.env.VAPID_PRIVATE_KEY;
+    const subjectEnv = process.env.VAPID_SUBJECT;
+
+    try {
+      delete process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
+      delete process.env.VAPID_PRIVATE_KEY;
+      expect(getVapidDiagnostics()).toEqual({
+        configured: false,
+        publicKey: null,
+        issue: 'missing',
+      });
+
+      const privateKey = Buffer.alloc(32);
+      privateKey[31] = 1;
+      const ecdh = createECDH('prime256v1');
+      ecdh.setPrivateKey(privateKey);
+      const publicKey = ecdh.getPublicKey(undefined, 'uncompressed').toString('base64url');
+      process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY = publicKey;
+      process.env.VAPID_PRIVATE_KEY = privateKey.toString('base64url');
+      process.env.VAPID_SUBJECT = 'mailto:test@example.com';
+
+      expect(getVapidDiagnostics()).toEqual({
+        configured: true,
+        publicKey,
+        issue: null,
+      });
+
+      const otherPrivateKey = Buffer.alloc(32);
+      otherPrivateKey[31] = 2;
+      process.env.VAPID_PRIVATE_KEY = otherPrivateKey.toString('base64url');
+      expect(getVapidDiagnostics()).toEqual({
+        configured: false,
+        publicKey: null,
+        issue: 'mismatch',
+      });
+
+      process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY = 'not-a-vapid-key';
+      expect(getVapidDiagnostics()).toEqual({
+        configured: false,
+        publicKey: null,
+        issue: 'invalid',
+      });
+    } finally {
+      if (publicEnv === undefined) delete process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
+      else process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY = publicEnv;
+      if (privateEnv === undefined) delete process.env.VAPID_PRIVATE_KEY;
+      else process.env.VAPID_PRIVATE_KEY = privateEnv;
+      if (subjectEnv === undefined) delete process.env.VAPID_SUBJECT;
+      else process.env.VAPID_SUBJECT = subjectEnv;
+    }
+  });
+
   it('rejects missing CRON_SECRET and invalid Telegram webhook secret (Review Focus #5)', () => {
     expect(verifyCronAuthorization(null, 'secret-123')).toBe(false);
     expect(verifyCronAuthorization('Bearer secret-123', '')).toBe(false);
@@ -485,7 +541,12 @@ describe('monitoring state machine & endpoint guards', () => {
       }
     );
 
-    expect(res).toEqual({ sent: 1, failed: 1, removedExpired: 1 });
+    expect(res).toEqual({
+      sent: 1,
+      failed: 1,
+      removedExpired: 1,
+      failureStatusCounts: { '410': 1 },
+    });
     expect(deletedEndpoints).toHaveLength(1);
   });
 
@@ -809,5 +870,180 @@ describe('monitoring state machine & endpoint guards', () => {
       new Date('2026-12-02T00:10:00+02:00')
     );
     expect(replyStatusSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('suppresses alerts during active meal/side-task, enforces 3-meal cap, and alerts friend on all active blocks when enabled', async () => {
+    // 1. Active meal suppresses strict idle ping
+    const duringMeal = createTestMonitoringDeps({
+      strictWindow: { blockCode: 'block_2', startMin: 710, endMin: 895 },
+      pingSentAt: new Date('2026-11-29T10:00:00Z'),
+      pingBlockCode: 'block_2',
+      activeActivity: {
+        id: 'act-1',
+        kind: 'meal',
+        title: 'وجبة الغداء',
+        plannedEndAt: new Date('2026-11-29T10:30:00Z'),
+      },
+    });
+    const mealRes = await evaluateMonitoringTick(new Date('2026-11-29T10:15:00Z'), duringMeal.deps);
+    expect(mealRes.action).toBe('activity_active');
+    expect(mealRes.activityTitle).toBe('وجبة الغداء');
+    expect(duringMeal.spies.clearPendingPing).toHaveBeenCalledTimes(1);
+    expect(duringMeal.spies.sendUser).not.toHaveBeenCalled();
+
+    // 2. Configurable 5m idle ping & friend alerts on Block 2 / Block 3
+    const smartBlock3 = createTestMonitoringDeps({
+      strictWindow: { blockCode: 'block_3', startMin: 895, endMin: 1120 },
+      idlePingThresholdMin: 5,
+      friendAlertAllBlocks: true,
+      lastSubjectId: 'sub-phys',
+      lastSubjectName: 'الفيزياء',
+      lastActivityAt: new Date('2026-11-29T13:00:00Z'),
+    });
+    const ping5 = await evaluateMonitoringTick(new Date('2026-11-29T13:05:30Z'), smartBlock3.deps);
+    expect(ping5.action).toBe('ping_sent');
+    expect(smartBlock3.spies.sendUser).toHaveBeenCalledWith(
+      expect.stringContaining('الفيزياء'),
+      expect.anything()
+    );
+
+    // Escalate 15m later -> notifies BOTH friend and user
+    const esc3 = await evaluateMonitoringTick(new Date('2026-11-29T13:21:00Z'), smartBlock3.deps);
+    expect(esc3.action).toBe('escalated');
+    expect(esc3.friendAlerted).toBe(true);
+    expect(smartBlock3.spies.sendFriend).toHaveBeenCalledWith(
+      expect.stringContaining('الفيزياء')
+    );
+    expect(smartBlock3.spies.sendUser).toHaveBeenLastCalledWith(
+      expect.stringContaining('تنبيه متابعة لصديقك'),
+      expect.anything()
+    );
+  });
+
+  it('handles Telegram subject selection, 3-meal cap, /family, /prayer, /study, and /stop commands', async () => {
+    const { deps, spies, state } = createTestMonitoringDeps({
+      userChatId: '1001',
+      friendChatId: '2002',
+      availableSubjects: [
+        { id: 'sub-math', name: 'الرياضيات' },
+        { id: 'sub-chem', name: 'الكيمياء' },
+      ],
+      mealsUsedToday: 2,
+      maxDailyMeals: 3,
+    });
+    const now = new Date('2026-12-02T10:00:00Z');
+
+    // pick_subject opens subject buttons, subj:sub-chem starts stopwatch with الكيمياء
+    await handleTelegramUpdate(
+      {
+        update_id: 201,
+        callback_query: {
+          id: 'cb-pick',
+          from: { id: 1001 },
+          message: { message_id: 1, chat: { id: 1001 } },
+          data: 'pick_subject',
+        },
+      },
+      deps,
+      now
+    );
+    expect(spies.sendUser).toHaveBeenLastCalledWith(
+      expect.stringContaining('اختر المادة'),
+      expect.anything()
+    );
+
+    await handleTelegramUpdate(
+      {
+        update_id: 202,
+        callback_query: {
+          id: 'cb-subj',
+          from: { id: 1001 },
+          message: { message_id: 2, chat: { id: 1001 } },
+          data: 'subj:sub-chem',
+        },
+      },
+      deps,
+      now
+    );
+    expect(spies.startStopwatchFromBot).toHaveBeenCalledWith(now, 'sub-chem');
+    expect(state.lastSubjectName).toBe('الكيمياء');
+    expect(state.isStopwatchRunning).toBe(true);
+
+    // 3rd meal succeeds; 4th meal is rejected by MealLimitError
+    await handleTelegramUpdate(
+      {
+        update_id: 203,
+        callback_query: {
+          id: 'cb-meal-3',
+          from: { id: 1001 },
+          message: { message_id: 3, chat: { id: 1001 } },
+          data: 'start_meal',
+        },
+      },
+      deps,
+      now
+    );
+    expect(state.mealsUsedToday).toBe(3);
+    expect(state.isStopwatchRunning).toBe(false);
+
+    await handleTelegramUpdate(
+      {
+        update_id: 204,
+        callback_query: {
+          id: 'cb-meal-4',
+          from: { id: 1001 },
+          message: { message_id: 4, chat: { id: 1001 } },
+          data: 'start_meal',
+        },
+      },
+      deps,
+      now
+    );
+    expect(state.mealsUsedToday).toBe(3);
+    expect(spies.answerCallback).toHaveBeenLastCalledWith(
+      'cb-meal-4',
+      expect.stringContaining('3 وجبات')
+    );
+
+    // /family custom reason & /study & /stop
+    await handleTelegramUpdate(
+      {
+        update_id: 205,
+        message: { message_id: 5, chat: { id: 1001 }, text: '/family شراء طلبات للبيت' },
+      },
+      deps,
+      now
+    );
+    expect(spies.startActivityFromBot).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: 'side_task',
+        title: 'شراء طلبات للبيت',
+      })
+    );
+
+    await handleTelegramUpdate(
+      {
+        update_id: 206,
+        message: { message_id: 6, chat: { id: 1001 }, text: '/study' },
+      },
+      deps,
+      now
+    );
+    expect(state.isStopwatchRunning).toBe(true);
+
+    await handleTelegramUpdate(
+      {
+        update_id: 207,
+        message: { message_id: 7, chat: { id: 1001 }, text: '/stop' },
+      },
+      deps,
+      now
+    );
+    expect(state.isStopwatchRunning).toBe(false);
+    expect(spies.sendDirectMessage).toHaveBeenLastCalledWith(
+      '1001',
+      expect.stringContaining('إيقاف عداد المذاكرة'),
+      expect.anything()
+    );
   });
 });

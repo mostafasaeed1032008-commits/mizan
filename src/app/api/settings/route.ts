@@ -177,6 +177,31 @@ function parseSettingsPatch(
     }
   }
 
+  if (raw.maxDailyMeals !== undefined) {
+    patch.maxDailyMeals = assertIntInRange(raw.maxDailyMeals, 'maxDailyMeals', 1, 6);
+  }
+
+  if (raw.idlePingMinutes !== undefined) {
+    patch.idlePingMinutes = assertIntInRange(raw.idlePingMinutes, 'idlePingMinutes', 1, 60);
+  }
+
+  if (raw.friendAlertAllBlocks !== undefined) {
+    if (typeof raw.friendAlertAllBlocks !== 'boolean') {
+      throw new SettingsValidationError('friendAlertAllBlocks must be a boolean');
+    }
+    patch.friendAlertAllBlocks = raw.friendAlertAllBlocks;
+  }
+
+  if (raw.monitorBlock2Always !== undefined) {
+    if (typeof raw.monitorBlock2Always !== 'boolean') {
+      throw new SettingsValidationError('monitorBlock2Always must be a boolean');
+    }
+    patch.monitorBlock2Always = raw.monitorBlock2Always;
+    if (raw.monitorBlock2Always !== current.monitorBlock2Always) {
+      scheduleChanged = true;
+    }
+  }
+
   return { patch, scheduleChanged };
 }
 

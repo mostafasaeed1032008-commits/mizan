@@ -33,16 +33,34 @@ export function verifyPasscode(passcode: string, storedHash: string): boolean {
   return timingSafeEqual(actualBuf, expectedBuf);
 }
 
+/** Strips accidental matching wrapping quotes from pasted env secrets. */
+export function stripWrappingQuotes(value: string | undefined): string {
+  const trimmed = value?.trim() ?? '';
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+/** Returns the configured AUTH_SECRET (with optional wrapping quotes stripped). */
+export function getConfiguredAuthSecret(): string {
+  return stripWrappingQuotes(process.env.AUTH_SECRET);
+}
+
 /** Verifies a passcode against APP_PASSCODE_HASH (preferred) or APP_PASSCODE env fallback. */
 export function verifyConfiguredPasscode(passcode: string): boolean {
   if (!passcode) {
     return false;
   }
-  const storedHash = process.env.APP_PASSCODE_HASH;
+  const storedHash = stripWrappingQuotes(process.env.APP_PASSCODE_HASH);
   if (storedHash) {
     return verifyPasscode(passcode, storedHash);
   }
-  const plainPasscode = process.env.APP_PASSCODE;
+  const plainPasscode = stripWrappingQuotes(process.env.APP_PASSCODE);
   if (plainPasscode) {
     const providedDigest = createHash('sha256').update(passcode).digest();
     const expectedDigest = createHash('sha256').update(plainPasscode).digest();
@@ -100,7 +118,7 @@ export function verifySessionToken(
 export async function isAuthenticatedRequest(
   cookieStore?: CookieStoreLike
 ): Promise<boolean> {
-  const secret = process.env.AUTH_SECRET;
+  const secret = getConfiguredAuthSecret();
   if (!secret) {
     return false;
   }

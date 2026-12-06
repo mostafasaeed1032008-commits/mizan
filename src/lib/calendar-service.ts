@@ -11,7 +11,7 @@ import { ensureSeeded } from '@/db/seed';
 import { ensurePrayerDaysBatch, type PrayerDayResult } from './prayer-day-service';
 import { addDaysToDateKey, getCairoDateKey, getCairoMinutes } from './time';
 
-export const MAX_CALENDAR_RANGE_DAYS = 14;
+export const MAX_CALENDAR_RANGE_DAYS = 42;
 
 export type CalendarBlockKind = 'study_plan' | 'lesson' | 'other';
 
@@ -281,7 +281,7 @@ function mapStudySessionToCalendar(
 }
 
 /**
- * Loads the merged day/week calendar payload across `[startDate..endDate]` (max 14 days),
+ * Loads the merged day/week/month calendar payload across `[startDate..endDate]` (max 42 days),
  * combining 5-Block prayer schedules, expanded calendar blocks, Cairo-time study sessions,
  * and ordered study subjects.
  */

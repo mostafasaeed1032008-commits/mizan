@@ -12,6 +12,7 @@ describe('database schema and defaults', () => {
       schema.subjects,
       schema.calendarBlocks,
       schema.studySessions,
+      schema.dailyActivities,
       schema.habits,
       schema.habitLogs,
       schema.dailyTopTasks,
@@ -22,7 +23,7 @@ describe('database schema and defaults', () => {
       schema.milestoneRuns,
       schema.earnedStickers,
     ];
-    expect(tables).toHaveLength(14);
+    expect(tables).toHaveLength(15);
 
     const sessionCfg = getTableConfig(schema.studySessions);
     expect(

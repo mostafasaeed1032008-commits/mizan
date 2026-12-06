@@ -1,18 +1,28 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { and, eq, isNull, lte, or } from 'drizzle-orm';
+import { and, asc, eq, isNull, lte, or } from 'drizzle-orm';
 import {
   appSettings,
   calendarBlocks,
+  dailyActivities,
   dailyReports,
   getDb,
   monitoringState,
   neglectLogs,
   prayerDays,
   studySessions,
+  subjects,
+  type ActivityKind,
   type BlockCode,
   type Database,
 } from '@/db';
 import { ensureSeeded } from '@/db/seed';
+import {
+  MealLimitError,
+  closeExpiredActivities,
+  getDailyActivitiesSnapshot,
+  startDailyActivity,
+  stopCurrentActivity,
+} from './activity-service';
 import { createCalendarBlock, expandRecurringBlocksForDate } from './calendar-service';
 import { ExcuseLockedError, setDayExcuse } from './habits-service';
 import { ensurePrayerDay } from './prayer-day-service';
@@ -40,6 +50,7 @@ import {
   answerTelegramCallbackQuery,
   buildRunawayPingKeyboard,
   buildStrictPingKeyboard,
+  buildSubjectPickerKeyboard,
   sendTelegramMessage,
   sendTelegramPhoto,
   type TelegramInlineKeyboardMarkup,
@@ -54,13 +65,19 @@ import {
 } from './time';
 import type { NightlyReportPreviewPayload } from './ui-types';
 
-const IDLE_PING_THRESHOLD_MS = 10 * 60_000;
 const ESCALATION_THRESHOLD_MS = 15 * 60_000;
 const EXCUSE_PROMPT_TIMEOUT_MS = 10 * 60_000;
 const ESCALATION_COOLDOWN_MS = 30 * 60_000;
 const BREAK_DURATION_MS = 15 * 60_000;
 const RUNAWAY_THRESHOLD_MS = 180 * 60_000;
 const RUNAWAY_COOLDOWN_MS = 60 * 60_000;
+
+export interface ActiveMonitoringActivity {
+  id: string;
+  kind: ActivityKind;
+  title: string;
+  plannedEndAt: Date;
+}
 
 export interface MonitoringContext {
   dateKey: string;
@@ -83,6 +100,14 @@ export interface MonitoringContext {
   friendTelegramChatId: string | null;
   pairTokenUser: string | null;
   pairTokenFriend: string | null;
+  idlePingThresholdMin?: number;
+  friendAlertAllBlocks?: boolean;
+  activeActivity?: ActiveMonitoringActivity | null;
+  mealsUsedToday?: number;
+  maxDailyMeals?: number;
+  lastSubjectId?: string | null;
+  lastSubjectName?: string | null;
+  availableSubjects?: Array<{ id: string; name: string }>;
 }
 
 export interface InsertNeglectInput {
@@ -127,10 +152,16 @@ export interface MonitoringDeps {
   }): Promise<boolean>;
   saveReportTelegramMessageId(input: { dateKey: string; messageId: number }): Promise<void>;
   answerCallback(callbackQueryId: string, text?: string): Promise<void>;
-  startStopwatchFromBot(now: Date): Promise<void>;
+  startStopwatchFromBot(now: Date, subjectId?: string | null): Promise<string | null>;
   pauseStopwatchFromBot(now: Date): Promise<void>;
   heartbeatStopwatchFromBot(now: Date): Promise<void>;
   setBreakUntil(until: Date): Promise<void>;
+  startActivityFromBot?: (input: {
+    kind: ActivityKind;
+    title?: string;
+    durationMin?: number;
+    now: Date;
+  }) => Promise<{ title: string; mealsUsedToday: number; maxDailyMeals: number }>;
   createQuickLessonBlock(input: {
     dateKey: string;
     startMin: number;
@@ -162,6 +193,7 @@ export type MonitorTickAction =
   | 'nightly_report_sent'
   | 'excused_day'
   | 'stopwatch_running'
+  | 'activity_active'
   | 'runaway_ping_sent'
   | 'ping_cancelled_boundary'
   | 'outside_strict_window'
@@ -179,6 +211,7 @@ export interface MonitorTickOutcome {
   friendAlerted?: boolean;
   autoPaused?: boolean;
   idleMinutes?: number;
+  activityTitle?: string;
 }
 
 export interface ProductionMonitoringOptions {
@@ -210,6 +243,14 @@ export interface TestMonitoringOverrides {
   friendChatId?: string | null;
   pairTokenUser?: string | null;
   pairTokenFriend?: string | null;
+  idlePingThresholdMin?: number;
+  friendAlertAllBlocks?: boolean;
+  activeActivity?: ActiveMonitoringActivity | null;
+  mealsUsedToday?: number;
+  maxDailyMeals?: number;
+  lastSubjectId?: string | null;
+  lastSubjectName?: string | null;
+  availableSubjects?: Array<{ id: string; name: string }>;
 }
 
 function constantTimeCompare(a: string, b: string): boolean {
@@ -248,13 +289,17 @@ function buildFriendNeglectAlertText(params: {
   timeLabel: string;
   blockCode: BlockCode;
   minutesMissed: number;
+  lastSubjectName?: string | null;
 }): string {
-  return [
-    '🚨 تنبيه فوري من الميزان (البلوك 1 - حرج)',
+  const lines = [
+    `🚨 تنبيه فوري من الميزان (${formatBlockCodeLabel(params.blockCode)})`,
     `الوقت: ${params.timeLabel}`,
-    `النطاق: ${formatBlockCodeLabel(params.blockCode)}`,
-    `تم تجاهل متابعة المذاكرة لمدة ${params.minutesMissed} دقيقة بدون تشغيل العداد أو تسجيل عذر.`,
-  ].join('\n');
+    `مرّ ${params.minutesMissed} دقيقة بدون مذاكرة أو تسجيل نشاط محدد (وجبة / صلاة / مهمة جانبية).`,
+  ];
+  if (params.lastSubjectName) {
+    lines.push(`آخر مادة محددة: ${params.lastSubjectName}`);
+  }
+  return lines.join('\n');
 }
 
 /**
@@ -362,6 +407,21 @@ export async function evaluateMonitoringTick(
     return { action: 'stopwatch_running', dateKey };
   }
 
+  // 4b. Active tracked activity (meal / prayer / family side_task / break): suppress idle alerts
+  if (ctx.activeActivity && now.getTime() < ctx.activeActivity.plannedEndAt.getTime()) {
+    if (ctx.pingSentAt !== null) {
+      await deps.clearPendingPing();
+    }
+    if (ctx.awaitingExcuseReason) {
+      await deps.clearExpiredExcusePrompt();
+    }
+    return {
+      action: 'activity_active',
+      dateKey,
+      activityTitle: ctx.activeActivity.title,
+    };
+  }
+
   // 5. Outside strict window (or active break): silently cancel any pending ping
   const isBreakActive = Boolean(ctx.breakUntil && now.getTime() < ctx.breakUntil.getTime());
   const effectiveWindow = isBreakActive ? null : ctx.strictWindow;
@@ -406,15 +466,14 @@ export async function evaluateMonitoringTick(
     const elapsedPingMs = now.getTime() - ctx.pingSentAt.getTime();
     if (elapsedPingMs >= ESCALATION_THRESHOLD_MS) {
       const escalatedBlockCode = ctx.pingBlockCode ?? effectiveWindow.blockCode;
-      const friendAlerted = escalatedBlockCode === 'block_1';
+      const friendAlerted = Boolean(ctx.friendAlertAllBlocks) || escalatedBlockCode === 'block_1';
       const minutesMissed = Math.max(15, Math.floor(elapsedPingMs / 60_000));
-
       await deps.insertNeglect({
         dateKey,
         blockCode: escalatedBlockCode,
         detectedAt: now,
         minutesMissed,
-        reason: 'تجاهل متابعة 15 دقيقة',
+        reason: 'تجاهل متابعة بدون مذاكرة أو نشاط محدد',
         friendAlerted,
       });
 
@@ -424,8 +483,20 @@ export async function evaluateMonitoringTick(
             timeLabel: formatMinutesToHHMM(nowMinutes),
             blockCode: escalatedBlockCode,
             minutesMissed,
+            lastSubjectName: ctx.lastSubjectName,
           })
         );
+        if (ctx.friendAlertAllBlocks) {
+          const mealsRemaining = Math.max(0, (ctx.maxDailyMeals ?? 3) - (ctx.mealsUsedToday ?? 0));
+          await deps.sendUser(
+            `🚨 تم إرسال تنبيه متابعة لصديقك بسبب مرور ${minutesMissed} دقيقة بدون مذاكرة أو نشاط محدد. حدّد حالتك الآن:`,
+            buildStrictPingKeyboard({
+              mealsRemaining,
+              maxDailyMeals: ctx.maxDailyMeals ?? 3,
+              lastSubjectName: ctx.lastSubjectName,
+            })
+          );
+        }
       }
 
       await deps.setCooldownUntil(new Date(now.getTime() + ESCALATION_COOLDOWN_MS));
@@ -460,18 +531,35 @@ export async function evaluateMonitoringTick(
   const idleSinceMs = Math.max(...idleCandidates);
   const elapsedIdleMs = Math.max(0, now.getTime() - idleSinceMs);
   const idleMinutes = Math.floor(elapsedIdleMs / 60_000);
+  const idleThresholdMs =
+    (ctx.idlePingThresholdMin && ctx.idlePingThresholdMin > 0
+      ? ctx.idlePingThresholdMin
+      : 10) * 60_000;
 
-  if (elapsedIdleMs >= IDLE_PING_THRESHOLD_MS) {
+  if (elapsedIdleMs >= idleThresholdMs && idleThresholdMs > 0) {
+    const mealsUsed = ctx.mealsUsedToday ?? 0;
+    const maxMeals = ctx.maxDailyMeals ?? 3;
+    const mealsRemaining = Math.max(0, maxMeals - mealsUsed);
+    const subjectNote = ctx.lastSubjectName
+      ? `\nآخر مادة محددة: ${ctx.lastSubjectName}`
+      : '';
     const pingText = [
       `⏰ متابعة الميزان (${formatBlockCodeLabel(effectiveWindow.blockCode)})`,
-      `مرّ ${idleMinutes} دقيقة بدون تشغيل عداد المذاكرة داخل وقت الالتزام.`,
-      'اختر حالتك الآن:',
+      `مرّ ${idleMinutes} دقيقة بدون تشغيل المذاكرة أو تسجيل نشاط محدد (وجبة / صلاة / مهمة جانبية).${subjectNote}`,
+      'بتعمل إيه دلوقتي؟',
     ].join('\n');
 
-    const telegramMsgId = await deps.sendUser(pingText, buildStrictPingKeyboard());
+    const telegramMsgId = await deps.sendUser(
+      pingText,
+      buildStrictPingKeyboard({
+        mealsRemaining,
+        maxDailyMeals: maxMeals,
+        lastSubjectName: ctx.lastSubjectName,
+      })
+    );
     await deps.sendPush({
       title: 'تنبيه الميزان',
-      body: `مرّ ${idleMinutes} دقيقة بدون تشغيل عداد المذاكرة (${formatBlockCodeLabel(effectiveWindow.blockCode)})`,
+      body: `مرّ ${idleMinutes} دقيقة بدون مذاكرة أو نشاط محدد (${formatBlockCodeLabel(effectiveWindow.blockCode)})`,
       tag: 'mizan-strict-ping',
       url: '/',
     });
@@ -518,12 +606,36 @@ export async function handleTelegramUpdate(
     }
 
     const action = query.data ?? '';
+    if (action.startsWith('subj:')) {
+      const subjectId = action.slice('subj:'.length).trim() || null;
+      try {
+        const subjectName = await deps.startStopwatchFromBot(now, subjectId);
+        await deps.answerCallback(query.id, '▶ تم تشغيل العداد!');
+        await deps.sendUser(
+          subjectName
+            ? `▶ تمام! بدأت المذاكرة الآن في مادة: ${subjectName}. بالتوفيق!`
+            : '▶ تمام! تم تشغيل عداد المذاكرة الآن. بالتوفيق!'
+        );
+      } catch (error) {
+        if (error instanceof DayLockedError) {
+          await deps.answerCallback(query.id, '🔒 اليوم مغلق بعد التقرير.');
+        } else {
+          throw error;
+        }
+      }
+      return;
+    }
+
     switch (action) {
       case 'start_study': {
         try {
-          await deps.startStopwatchFromBot(now);
+          const subjectName = await deps.startStopwatchFromBot(now, ctx.lastSubjectId ?? null);
           await deps.answerCallback(query.id, '▶ تم تشغيل العداد!');
-          await deps.sendUser('▶ تمام! تم تشغيل عداد المذاكرة الآن. بالتوفيق!');
+          await deps.sendUser(
+            subjectName
+              ? `▶ تمام! تم تشغيل عداد المذاكرة (${subjectName}). بالتوفيق!`
+              : '▶ تمام! تم تشغيل عداد المذاكرة الآن. بالتوفيق!'
+          );
         } catch (error) {
           if (error instanceof DayLockedError) {
             await deps.answerCallback(query.id, '🔒 اليوم مغلق بعد التقرير.');
@@ -533,8 +645,86 @@ export async function handleTelegramUpdate(
         }
         return;
       }
+      case 'pick_subject': {
+        await deps.answerCallback(query.id, 'اختر المادة');
+        await deps.sendUser(
+          '📘 اختر المادة اللي هتبدأ تذاكرها دلوقتي:',
+          buildSubjectPickerKeyboard(ctx.availableSubjects ?? [])
+        );
+        return;
+      }
+      case 'start_meal': {
+        if (deps.startActivityFromBot) {
+          try {
+            const res = await deps.startActivityFromBot({
+              kind: 'meal',
+              durationMin: 25,
+              now,
+            });
+            await deps.answerCallback(query.id, `🍽️ ${res.title}`);
+            await deps.sendUser(
+              `🍽️ صحة وهنا! تم تسجيل «${res.title}» (${res.mealsUsedToday}/${res.maxDailyMeals}) لمدة 25 دقيقة. هتتوقف التنبيهات خلالها وترجع تلقائياً بعدها.`
+            );
+          } catch (error) {
+            if (error instanceof MealLimitError) {
+              await deps.answerCallback(query.id, '⚠️ استهلكت الـ 3 وجبات اليوم');
+              await deps.sendUser(
+                '⚠️ تم استهلاك الـ 3 وجبات المحددة لليوم بالفعل. ارجع للمذاكرة أو سجّل مهمة جانبية لو في ظرف.'
+              );
+            } else {
+              throw error;
+            }
+          }
+        } else {
+          const breakUntil = new Date(now.getTime() + 25 * 60_000);
+          await deps.setBreakUntil(breakUntil);
+          await deps.answerCallback(query.id, '🍽️ تم تسجيل وجبة');
+        }
+        return;
+      }
+      case 'start_side_30': {
+        if (deps.startActivityFromBot) {
+          const res = await deps.startActivityFromBot({
+            kind: 'side_task',
+            title: 'مساعدة الأهل / مهمة جانبية',
+            durationMin: 30,
+            now,
+          });
+          await deps.answerCallback(query.id, '🤝 تم تسجيل المهمة');
+          await deps.sendUser(
+            `🤝 ربنا يباركلك! تم تسجيل «${res.title}» لمدة 30 دقيقة وإيقاف تنبيهات الغفلة خلالها.`
+          );
+        } else {
+          await deps.setBreakUntil(new Date(now.getTime() + 30 * 60_000));
+          await deps.answerCallback(query.id, '🤝 مساعدة الأهل 30د');
+        }
+        return;
+      }
+      case 'start_prayer_15': {
+        if (deps.startActivityFromBot) {
+          await deps.startActivityFromBot({
+            kind: 'prayer',
+            title: 'وقت صلاة',
+            durationMin: 15,
+            now,
+          });
+        } else {
+          await deps.setBreakUntil(new Date(now.getTime() + 15 * 60_000));
+        }
+        await deps.answerCallback(query.id, '🕌 تقبل الله');
+        await deps.sendUser('🕌 تقبل الله! تم تسجيل وقت صلاة (15 دقيقة).');
+        return;
+      }
       case 'break_15': {
         const breakUntil = new Date(now.getTime() + BREAK_DURATION_MS);
+        if (deps.startActivityFromBot) {
+          await deps.startActivityFromBot({
+            kind: 'break',
+            title: 'استراحة قصيرة',
+            durationMin: 15,
+            now,
+          });
+        }
         await deps.setBreakUntil(breakUntil);
         await deps.answerCallback(query.id, '☕ استراحة 15 دقيقة');
         await deps.sendUser(
@@ -637,7 +827,7 @@ export async function handleTelegramUpdate(
         if (alreadyUser || alreadyFriend) {
           await deps.sendDirectMessage(
             chatId,
-            '👋 أهلاً بك في بوت ميزان! الحساب مربوط ويعمل بنجاح.\n\nالأوامر المتاحة:\n• /today أو /report — إرسال اسكرين وتقرير اليوم\n• /yesterday — إرسال اسكرين وتقرير الأمس\n• /status — ملخص ساعات اليوم الحالي'
+            '👋 أهلاً بك في بوت ميزان! الحساب مربوط ويعمل بنجاح.\n\nالأوامر المتاحة:\n• /study أو /subject — بدء المذاكرة أو اختيار المادة\n• /meal — تسجيل وجبة (بحد أقصى 3 يومياً)\n• /family — تسجيل مساعدة الأهل / مهمة جانبية\n• /prayer — تسجيل وقت صلاة\n• /status — ملخص ساعات اليوم وأين ذهب يومي\n• /today أو /yesterday — اسكرين وتقرير اليوم/الأمس'
           );
         } else {
           await deps.sendDirectMessage(
@@ -652,7 +842,7 @@ export async function handleTelegramUpdate(
         await deps.bindTelegramChat({ role: 'user', chatId });
         await deps.sendDirectMessage(
           chatId,
-          '✅ تم ربط حسابك الشخصي بنجاح! ستصلك تنبيهات المذاكرة واسكرينات التقارير التلقائية هنا.\n\nيمكنك أيضاً استخدام: /today ، /yesterday ، /status'
+          '✅ تم ربط حسابك الشخصي بنجاح! ستصلك تنبيهات المذاكرة واسكرينات التقارير التلقائية هنا.\n\nجرب: /status أو /subject أو /meal أو /family'
         );
         return;
       }
@@ -672,6 +862,7 @@ export async function handleTelegramUpdate(
     const isPairedUser = Boolean(ctx.userTelegramChatId && chatId === ctx.userTelegramChatId);
     const isPairedFriend = Boolean(ctx.friendTelegramChatId && chatId === ctx.friendTelegramChatId);
     const lowerCmd = text.split(/\s+/)[0]?.toLowerCase().replace(/@\S+$/, '') ?? '';
+    const cmdArg = text.slice(text.split(/\s+/)[0]?.length ?? 0).trim();
 
     // Both paired user & paired friend may request today's / yesterday's privacy-safe report card
     if ((isPairedUser || isPairedFriend) && (lowerCmd === '/today' || lowerCmd === '/report')) {
@@ -703,10 +894,143 @@ export async function handleTelegramUpdate(
       return;
     }
 
+    if (lowerCmd === '/subject') {
+      await deps.sendDirectMessage(
+        chatId,
+        '📘 اختر المادة التي تذاكرها الآن:',
+        buildSubjectPickerKeyboard(ctx.availableSubjects ?? [])
+      );
+      return;
+    }
+
+    if (lowerCmd === '/study') {
+      try {
+        const subjectName = await deps.startStopwatchFromBot(now, ctx.lastSubjectId ?? null);
+        await deps.sendDirectMessage(
+          chatId,
+          subjectName
+            ? `▶ تم تشغيل عداد المذاكرة (${subjectName}). بالتوفيق!`
+            : '▶ تم تشغيل عداد المذاكرة الآن. بالتوفيق!'
+        );
+      } catch (error) {
+        if (error instanceof DayLockedError) {
+          await deps.sendDirectMessage(chatId, '🔒 اليوم مغلق بعد إرسال التقرير.');
+        } else {
+          throw error;
+        }
+      }
+      return;
+    }
+
+    if (lowerCmd === '/stop') {
+      try {
+        await deps.pauseStopwatchFromBot(now);
+        const mealsRemaining = Math.max(0, (ctx.maxDailyMeals ?? 3) - (ctx.mealsUsedToday ?? 0));
+        await deps.sendDirectMessage(
+          chatId,
+          '⏸ تم إيقاف عداد المذاكرة. لو وقفت عشان وجبة أو مساعدة أهلك أو صلاة حدّد حالتك من هنا عشان متاخدش تنبيه غفلة:',
+          buildStrictPingKeyboard({
+            mealsRemaining,
+            maxDailyMeals: ctx.maxDailyMeals ?? 3,
+            lastSubjectName: ctx.lastSubjectName,
+          })
+        );
+      } catch (error) {
+        if (error instanceof DayLockedError) {
+          await deps.sendDirectMessage(chatId, '🔒 اليوم مغلق بعد إرسال التقرير.');
+        } else {
+          throw error;
+        }
+      }
+      return;
+    }
+
+    if (lowerCmd === '/meal') {
+      if (deps.startActivityFromBot) {
+        try {
+          const res = await deps.startActivityFromBot({
+            kind: 'meal',
+            title: cmdArg || undefined,
+            durationMin: 25,
+            now,
+          });
+          await deps.sendDirectMessage(
+            chatId,
+            `🍽️ صحة وهنا! تم تسجيل «${res.title}» (${res.mealsUsedToday}/${res.maxDailyMeals}) لمدة 25 دقيقة.`
+          );
+        } catch (error) {
+          if (error instanceof MealLimitError) {
+            await deps.sendDirectMessage(
+              chatId,
+              '⚠️ استهلكت الـ 3 وجبات المسموح بها اليوم بالفعل.'
+            );
+          } else {
+            throw error;
+          }
+        }
+      }
+      return;
+    }
+
+    if (lowerCmd === '/family' || lowerCmd === '/side') {
+      if (deps.startActivityFromBot) {
+        const res = await deps.startActivityFromBot({
+          kind: 'side_task',
+          title: cmdArg || 'مساعدة الأهل / مهمة جانبية',
+          durationMin: 30,
+          now,
+        });
+        await deps.sendDirectMessage(
+          chatId,
+          `🤝 تم تسجيل «${res.title}» لمدة 30 دقيقة وإيقاف التنبيهات خلالها.`
+        );
+      }
+      return;
+    }
+
+    if (lowerCmd === '/prayer') {
+      if (deps.startActivityFromBot) {
+        await deps.startActivityFromBot({
+          kind: 'prayer',
+          title: 'وقت صلاة',
+          durationMin: 15,
+          now,
+        });
+        await deps.sendDirectMessage(chatId, '🕌 تقبل الله! تم تسجيل وقت صلاة (15 دقيقة).');
+      }
+      return;
+    }
+
+    if (lowerCmd === '/break') {
+      if (deps.startActivityFromBot) {
+        await deps.startActivityFromBot({
+          kind: 'break',
+          title: 'استراحة قصيرة',
+          durationMin: 15,
+          now,
+        });
+      } else {
+        await deps.setBreakUntil(new Date(now.getTime() + BREAK_DURATION_MS));
+      }
+      await deps.sendDirectMessage(chatId, '☕ تم تفعيل استراحة 15 دقيقة.');
+      return;
+    }
+
     if (lowerCmd === '/help') {
       await deps.sendDirectMessage(
         chatId,
-        'الأوامر المتاحة في بوت ميزان:\n• /today أو /report — إرسال اسكرين وتقرير اليوم\n• /yesterday — إرسال اسكرين وتقرير الأمس\n• /status — عرض وضع العداد وساعات اليوم'
+        [
+          'الأوامر المتاحة في بوت ميزان:',
+          '• /study — تشغيل عداد المذاكرة فوراً',
+          '• /subject — اختيار المادة التي تذاكرها الآن',
+          '• /stop — إيقاف المذاكرة وتحديد النشاط التالي',
+          '• /meal — تسجيل وجبة (حد أقصى 3 يومياً)',
+          '• /family [السبب] — مساعدة الأهل / مهمة جانبية (30د)',
+          '• /prayer — تسجيل وقت صلاة (15د)',
+          '• /break — استراحة 15 دقيقة',
+          '• /status — عرض وضع العداد وأين ذهب يومك',
+          '• /today أو /yesterday — اسكرين وتقرير اليوم/الأمس',
+        ].join('\n')
       );
       return;
     }
@@ -816,6 +1140,7 @@ export function createProductionMonitoringDeps(
       const nowMinutes = getCairoMinutes(now);
 
       await ensureSeeded(db);
+      await closeExpiredActivities(db, now);
 
       const prayerDay = await ensurePrayerDay(dateKey, {
         db,
@@ -834,6 +1159,8 @@ export function createProductionMonitoringDeps(
         openRows,
         daySessions,
         rawBlocks,
+        dayActivities,
+        subjectRows,
       ] = await Promise.all([
         db.select().from(appSettings).where(eq(appSettings.id, 1)).limit(1),
         db
@@ -852,6 +1179,16 @@ export function createProductionMonitoringDeps(
           .select()
           .from(calendarBlocks)
           .where(or(eq(calendarBlocks.date, dateKey), isNull(calendarBlocks.date))),
+        db
+          .select()
+          .from(dailyActivities)
+          .where(eq(dailyActivities.date, dateKey))
+          .orderBy(asc(dailyActivities.startedAt)),
+        db
+          .select({ id: subjects.id, name: subjects.name })
+          .from(subjects)
+          .where(eq(subjects.isArchived, false))
+          .orderBy(asc(subjects.name)),
       ]);
 
       const settings = settingsRows[0];
@@ -884,7 +1221,10 @@ export function createProductionMonitoringDeps(
         prayerDay,
         studySubBlocks,
         lessons,
-        { morningGraceMin: settings.morningGraceMin }
+        {
+          morningGraceMin: settings.morningGraceMin,
+          monitorBlock2Always: settings.monitorBlock2Always ?? true,
+        }
       );
 
       const strictWindow =
@@ -900,6 +1240,12 @@ export function createProductionMonitoringDeps(
           }
         }
       }
+      for (const act of dayActivities) {
+        const endMs = act.endedAt ? act.endedAt.getTime() : act.plannedEndAt.getTime();
+        if (endMs <= nowMs && (lastActivityMs === null || endMs > lastActivityMs)) {
+          lastActivityMs = endMs;
+        }
+      }
       for (const lesson of lessons) {
         if (lesson.endMin <= nowMinutes) {
           const lessonEndMs = cairoDateTimeToUtc(dateKey, lesson.endMin).getTime();
@@ -908,6 +1254,23 @@ export function createProductionMonitoringDeps(
           }
         }
       }
+
+      const activeActivityRow =
+        dayActivities.find(
+          (a) => a.endedAt === null && a.plannedEndAt.getTime() > nowMs
+        ) ?? null;
+      const mealsUsedToday = dayActivities.filter((a) => a.kind === 'meal').length;
+
+      const latestSessionWithSubject = [...daySessions]
+        .reverse()
+        .find((s) => Boolean(s.subjectId));
+      const lastSubjectId =
+        todayOpenSession?.subjectId ??
+        latestSessionWithSubject?.subjectId ??
+        subjectRows[0]?.id ??
+        null;
+      const lastSubjectName =
+        subjectRows.find((s) => s.id === lastSubjectId)?.name ?? null;
 
       const resolvedReportMin = resolveNightlyReportMinutes(
         settings.reportMode,
@@ -938,6 +1301,21 @@ export function createProductionMonitoringDeps(
         friendTelegramChatId: settings.friendTelegramChatId,
         pairTokenUser: settings.pairTokenUser,
         pairTokenFriend: settings.pairTokenFriend,
+        idlePingThresholdMin: settings.idlePingMinutes ?? 5,
+        friendAlertAllBlocks: settings.friendAlertAllBlocks ?? true,
+        activeActivity: activeActivityRow
+          ? {
+              id: activeActivityRow.id,
+              kind: activeActivityRow.kind,
+              title: activeActivityRow.title,
+              plannedEndAt: activeActivityRow.plannedEndAt,
+            }
+          : null,
+        mealsUsedToday,
+        maxDailyMeals: settings.maxDailyMeals ?? 3,
+        lastSubjectId,
+        lastSubjectName,
+        availableSubjects: subjectRows,
       };
     },
 
@@ -1085,8 +1463,13 @@ export function createProductionMonitoringDeps(
       });
     },
 
-    async startStopwatchFromBot(now) {
-      await startStopwatch({}, now, { db, fetchImpl: options.fetchImpl });
+    async startStopwatchFromBot(now, subjectId) {
+      await stopCurrentActivity({ db, now, fetchImpl: options.fetchImpl });
+      const snap = await startStopwatch(
+        subjectId ? { subjectId } : {},
+        now,
+        { db, fetchImpl: options.fetchImpl }
+      );
       await db
         .update(monitoringState)
         .set({
@@ -1098,6 +1481,7 @@ export function createProductionMonitoringDeps(
           breakUntil: null,
         })
         .where(eq(monitoringState.date, getCairoDateKey(now)));
+      return snap.activeSession?.subjectName ?? null;
     },
 
     async pauseStopwatchFromBot(now) {
@@ -1124,6 +1508,23 @@ export function createProductionMonitoringDeps(
           excusePromptSentAt: null,
         })
         .where(eq(monitoringState.date, currentDateKey));
+    },
+
+    async startActivityFromBot({ kind, title, durationMin, now }) {
+      const snapshot = await startDailyActivity(
+        {
+          kind,
+          title,
+          durationMin,
+          source: 'telegram',
+        },
+        { db, now, fetchImpl: options.fetchImpl }
+      );
+      return {
+        title: snapshot.activeActivity?.title ?? title ?? 'نشاط محدد',
+        mealsUsedToday: snapshot.mealsUsedToday,
+        maxDailyMeals: snapshot.maxDailyMeals,
+      };
     },
 
     async createQuickLessonBlock({ dateKey, startMin, endMin }) {
@@ -1230,28 +1631,47 @@ export function createProductionMonitoringDeps(
     },
 
     async replyWithStatusSummary({ chatId, now }) {
-      const snap = await getStopwatchSnapshot(getCairoDateKey(now), {
-        db,
-        now,
-        fetchImpl: options.fetchImpl,
-      });
+      const dateKey = getCairoDateKey(now);
+      const [snap, activitySnap] = await Promise.all([
+        getStopwatchSnapshot(dateKey, {
+          db,
+          now,
+          fetchImpl: options.fetchImpl,
+        }),
+        getDailyActivitiesSnapshot(dateKey, {
+          db,
+          now,
+          fetchImpl: options.fetchImpl,
+        }),
+      ]);
       const pct = computeStudyCompletionPercent(snap.todayXpSeconds, snap.dailyXpTargetMin);
       const studiedLabel = formatSecondsToHHMM(snap.todayXpSeconds);
       const targetLabel = formatMinutesToHHMM(snap.dailyXpTargetMin);
       const statusLine = snap.activeSession
         ? `▶️ العداد يعمل الآن (${snap.activeSession.subjectName ?? 'مذاكرة عامة'})`
-        : snap.isLocked
-          ? '🔒 تم إغلاق اليوم وإصدار التقرير'
-          : '⏸ العداد متوقف حالياً';
+        : activitySnap.activeActivity
+          ? `📌 نشاط مسجّل الآن: ${activitySnap.activeActivity.title}`
+          : snap.isLocked
+            ? '🔒 تم إغلاق اليوم وإصدار التقرير'
+            : '⏸ العداد متوقف حالياً (بدون نشاط محدد)';
 
-      await sendTelegramMessage(
-        chatId,
-        `📊 ملخص اليوم (${snap.dateKey})\n⏱️ المذاكرة الفردية: ${studiedLabel} / ${targetLabel} (${pct}%)\n${statusLine}`,
-        {
-          token: options.botToken,
-          fetchImpl: options.fetchImpl,
-        }
-      );
+      const ledger = activitySnap.ledger;
+      const lines = [
+        `📊 ملخص اليوم (${snap.dateKey})`,
+        `⏱️ المذاكرة الفردية: ${studiedLabel} / ${targetLabel} (${pct}%)`,
+        statusLine,
+        '',
+        '🧭 أين ذهب يومك حتى الآن:',
+        `• مذاكرة: ${ledger.studyMinutes} د | دروس: ${ledger.lessonMinutes} د`,
+        `• وجبات: ${ledger.mealMinutes} د (${activitySnap.mealsUsedToday}/${activitySnap.maxDailyMeals}) | صلاة: ${ledger.prayerMinutes} د`,
+        `• مهام جانبية/أهل: ${ledger.sideTaskMinutes} د | استراحة: ${ledger.breakMinutes} د`,
+        `• وقت غير مفسّر: ${ledger.unaccountedMinutes} د`,
+      ];
+
+      await sendTelegramMessage(chatId, lines.join('\n'), {
+        token: options.botToken,
+        fetchImpl: options.fetchImpl,
+      });
     },
   };
 }
@@ -1688,6 +2108,14 @@ export function createTestMonitoringDeps(overrides: TestMonitoringOverrides = {}
       overrides.friendChatId !== undefined ? overrides.friendChatId : 'friend-chat-1',
     pairTokenUser: overrides.pairTokenUser ?? null,
     pairTokenFriend: overrides.pairTokenFriend ?? null,
+    idlePingThresholdMin: overrides.idlePingThresholdMin ?? 10,
+    friendAlertAllBlocks: overrides.friendAlertAllBlocks ?? false,
+    activeActivity: overrides.activeActivity ?? null,
+    mealsUsedToday: overrides.mealsUsedToday ?? 0,
+    maxDailyMeals: overrides.maxDailyMeals ?? 3,
+    lastSubjectId: overrides.lastSubjectId ?? null,
+    lastSubjectName: overrides.lastSubjectName ?? null,
+    availableSubjects: overrides.availableSubjects ?? [],
   };
 
   let msgSeq = 100;
@@ -1744,14 +2172,25 @@ export function createTestMonitoringDeps(overrides: TestMonitoringOverrides = {}
       async () => {}
     ),
     answerCallback: spyFactory.fn<MonitoringDeps['answerCallback']>(async () => {}),
-    startStopwatchFromBot: spyFactory.fn<MonitoringDeps['startStopwatchFromBot']>(async () => {
-      state.isStopwatchRunning = true;
-      state.pingSentAt = null;
-      state.pingBlockCode = null;
-      state.awaitingExcuseReason = false;
-      state.excusePromptSentAt = null;
-      state.breakUntil = null;
-    }),
+    startStopwatchFromBot: spyFactory.fn<MonitoringDeps['startStopwatchFromBot']>(
+      async (_now, subjectId) => {
+        state.isStopwatchRunning = true;
+        state.activeActivity = null;
+        state.pingSentAt = null;
+        state.pingBlockCode = null;
+        state.awaitingExcuseReason = false;
+        state.excusePromptSentAt = null;
+        state.breakUntil = null;
+        const resolvedId = subjectId ?? state.lastSubjectId;
+        const found = state.availableSubjects.find((s) => s.id === resolvedId);
+        if (found) {
+          state.lastSubjectId = found.id;
+          state.lastSubjectName = found.name;
+          return found.name;
+        }
+        return state.lastSubjectName;
+      }
+    ),
     pauseStopwatchFromBot: spyFactory.fn<MonitoringDeps['pauseStopwatchFromBot']>(async (now) => {
       state.isStopwatchRunning = false;
       state.lastActivityAt = now;
@@ -1769,6 +2208,43 @@ export function createTestMonitoringDeps(overrides: TestMonitoringOverrides = {}
       state.awaitingExcuseReason = false;
       state.excusePromptSentAt = null;
     }),
+    startActivityFromBot: spyFactory.fn<NonNullable<MonitoringDeps['startActivityFromBot']>>(
+      async ({ kind, title, durationMin = 25, now }) => {
+        if (kind === 'meal' && state.mealsUsedToday >= state.maxDailyMeals) {
+          throw new MealLimitError();
+        }
+        if (kind === 'meal') {
+          state.mealsUsedToday += 1;
+        }
+        state.isStopwatchRunning = false;
+        const actTitle =
+          title ??
+          (kind === 'meal'
+            ? 'وجبة'
+            : kind === 'side_task'
+              ? 'مساعدة الأهل / مهمة جانبية'
+              : kind === 'prayer'
+                ? 'وقت صلاة'
+                : 'استراحة قصيرة');
+        state.activeActivity = {
+          id: `act-${Date.now()}`,
+          kind,
+          title: actTitle,
+          plannedEndAt: new Date(now.getTime() + durationMin * 60_000),
+        };
+        state.breakUntil =
+          kind === 'break' ? new Date(now.getTime() + durationMin * 60_000) : null;
+        state.pingSentAt = null;
+        state.pingBlockCode = null;
+        state.awaitingExcuseReason = false;
+        state.excusePromptSentAt = null;
+        return {
+          title: actTitle,
+          mealsUsedToday: state.mealsUsedToday,
+          maxDailyMeals: state.maxDailyMeals,
+        };
+      }
+    ),
     createQuickLessonBlock: spyFactory.fn<MonitoringDeps['createQuickLessonBlock']>(async () => {
       state.pingSentAt = null;
       state.pingBlockCode = null;
@@ -1822,6 +2298,14 @@ export function createTestMonitoringDeps(overrides: TestMonitoringOverrides = {}
         friendTelegramChatId: state.friendTelegramChatId,
         pairTokenUser: state.pairTokenUser,
         pairTokenFriend: state.pairTokenFriend,
+        idlePingThresholdMin: state.idlePingThresholdMin,
+        friendAlertAllBlocks: state.friendAlertAllBlocks,
+        activeActivity: state.activeActivity,
+        mealsUsedToday: state.mealsUsedToday,
+        maxDailyMeals: state.maxDailyMeals,
+        lastSubjectId: state.lastSubjectId,
+        lastSubjectName: state.lastSubjectName,
+        availableSubjects: state.availableSubjects,
       };
     },
     ...spies,

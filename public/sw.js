@@ -6,6 +6,47 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim());
 });
 
+self.addEventListener('pushsubscriptionchange', (event) => {
+  event.waitUntil((async () => {
+    try {
+      const keyResponse = await fetch('/api/push/public-key', {
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+      if (!keyResponse.ok) return;
+
+      const keyData = await keyResponse.json();
+      if (!keyData.configured || typeof keyData.publicKey !== 'string') return;
+
+      const normalized = keyData.publicKey.replace(/=+$/, '');
+      if (!/^[A-Za-z0-9_-]+$/.test(normalized)) return;
+
+      const binary = atob(normalized.replace(/-/g, '+').replace(/_/g, '/'));
+      const applicationServerKey = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index++) {
+        applicationServerKey[index] = binary.charCodeAt(index);
+      }
+
+      const registration = await self.registration;
+      const subscription =
+        (await registration.pushManager.getSubscription()) ??
+        (await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey,
+        }));
+
+      await fetch('/api/push/subscribe', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(subscription.toJSON()),
+      });
+    } catch (error) {
+      console.warn('Unable to renew Web Push subscription:', error);
+    }
+  })());
+});
+
 self.addEventListener('push', (event) => {
   let payload = {
     title: 'ميزان — تنبيه المتابعة',

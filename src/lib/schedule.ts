@@ -194,7 +194,7 @@ export function computeActiveStrictWindows(
   schedule: ScheduleResult,
   studySubBlocks: Interval[],
   lessons: Interval[],
-  cfg: { morningGraceMin: number }
+  cfg: { morningGraceMin: number; monitorBlock2Always?: boolean }
 ): StrictWindow[] {
   const blockByCode = new Map(schedule.blocks.map((b) => [b.code, b]));
   const bufferByName = new Map(
@@ -226,16 +226,24 @@ export function computeActiveStrictWindows(
   }
 
   const block2 = blockByCode.get('block_2');
-  if (block2 && studySubBlocks.length > 0) {
-    const overlapping = studySubBlocks
-      .map((sub) => intersectInterval(sub, block2))
-      .filter((item): item is Interval => item !== null);
+  if (block2) {
     const dhuhrBuffer = bufferByName.get('dhuhr');
-    appendFiltered(
-      'block_2',
-      mergeIntervals(overlapping),
-      dhuhrBuffer ? [dhuhrBuffer] : []
-    );
+    if (cfg.monitorBlock2Always) {
+      appendFiltered(
+        'block_2',
+        [{ startMin: block2.startMin, endMin: block2.endMin }],
+        dhuhrBuffer ? [dhuhrBuffer] : []
+      );
+    } else if (studySubBlocks.length > 0) {
+      const overlapping = studySubBlocks
+        .map((sub) => intersectInterval(sub, block2))
+        .filter((item): item is Interval => item !== null);
+      appendFiltered(
+        'block_2',
+        mergeIntervals(overlapping),
+        dhuhrBuffer ? [dhuhrBuffer] : []
+      );
+    }
   }
 
   const block3 = blockByCode.get('block_3');

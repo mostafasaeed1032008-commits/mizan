@@ -12,6 +12,7 @@ import {
   type StopwatchSessionItem,
   type SubjectItem,
 } from '@/lib/ui-types';
+import { ScoreRing } from './ScoreRing';
 import { SolveMilestonesStrip } from './SolveMilestonesStrip';
 
 export interface FocusOverlayProps {
@@ -121,7 +122,8 @@ export function FocusOverlay({
       aria-modal="true"
       aria-label="وضع التركيز الكامل"
       data-testid="focus-overlay"
-      className="fixed inset-0 z-50 bg-[#070b12] text-slate-50 flex flex-col justify-between p-5 sm:p-8"
+      data-theme="dark"
+      className="focus-stage fixed inset-0 z-50 overflow-y-auto text-slate-50 flex flex-col justify-between p-5 sm:p-8"
     >
       {/* Top Bar */}
       <div className="flex items-center justify-between gap-4">
@@ -169,12 +171,12 @@ export function FocusOverlay({
           </div>
         )}
 
-        <div
-          data-testid="focus-timer-display"
-          className="text-6xl sm:text-8xl md:text-9xl font-extrabold tracking-tight tabular-nums text-white select-none"
-        >
-          {formatSecondsToHHMMSS(liveXpSeconds)}
-        </div>
+        <ScoreRing
+          realSeconds={liveXpSeconds}
+          running={isRunning}
+          testId="focus-timer-display"
+          className="!max-w-[min(420px,45vh)] shrink-0"
+        />
 
         <div className="text-base sm:text-xl text-slate-400 tabular-nums">
           الجلسة الحالية:{' '}

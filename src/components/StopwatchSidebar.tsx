@@ -29,6 +29,8 @@ import {
   type StopwatchSnapshot,
   type SubjectItem,
 } from '@/lib/ui-types';
+import { toScoreSeconds } from '@/lib/counter';
+import { ScoreRing } from './ScoreRing';
 import { SolveMilestonesStrip } from './SolveMilestonesStrip';
 
 interface DocumentPictureInPictureApi {
@@ -150,7 +152,7 @@ export function StopwatchSidebar({
     const toggleBtn = pipWin.document.getElementById('mizan-pip-toggle') as HTMLButtonElement | null;
     const lapBtn = pipWin.document.getElementById('mizan-pip-lap') as HTMLButtonElement | null;
 
-    if (timerEl) timerEl.textContent = formatSecondsToHHMMSS(liveXpSeconds);
+    if (timerEl) timerEl.textContent = formatSecondsToHHMMSS(toScoreSeconds(liveXpSeconds));
     if (subjEl) subjEl.textContent = currentSubject?.name ?? 'مذاكرة فردية';
     if (toggleBtn) {
       toggleBtn.textContent = isRunning ? '⏸ إيقاف' : '▶ ابدأ';
@@ -206,7 +208,7 @@ export function StopwatchSidebar({
         const toggleBtn = doc.getElementById('mizan-pip-toggle') as HTMLButtonElement | null;
         const lapBtn = doc.getElementById('mizan-pip-lap') as HTMLButtonElement | null;
 
-        if (timerEl) timerEl.textContent = formatSecondsToHHMMSS(liveXpSeconds);
+        if (timerEl) timerEl.textContent = formatSecondsToHHMMSS(toScoreSeconds(liveXpSeconds));
         if (subjEl) subjEl.textContent = currentSubject?.name ?? 'مذاكرة فردية';
         if (toggleBtn) {
           toggleBtn.textContent = isRunning ? '⏸ إيقاف' : '▶ ابدأ';
@@ -322,7 +324,7 @@ export function StopwatchSidebar({
             {currentSubject?.name ?? 'Solo XP'} {isLocked ? '• 🔒 مقفول' : ''}
           </div>
           <div className="text-xl font-extrabold tabular-nums text-[var(--tone-emerald-strong)]">
-            {formatSecondsToHHMMSS(liveXpSeconds)}
+            {formatSecondsToHHMMSS(toScoreSeconds(liveXpSeconds))}
           </div>
         </div>
 
@@ -426,12 +428,7 @@ export function StopwatchSidebar({
               : 'border-[var(--border-subtle)]/75 bg-[var(--bg-surface-elevated)]/55'
           }`}
         >
-          <div
-            data-testid="stopwatch-display"
-            className="text-4xl sm:text-5xl font-extrabold tracking-tight tabular-nums text-[var(--text-primary)]"
-          >
-            {formatSecondsToHHMMSS(liveXpSeconds)}
-          </div>
+          <ScoreRing realSeconds={liveXpSeconds} running={isRunning} testId="stopwatch-display" />
           <div className="text-xs text-[var(--text-muted)] tabular-nums flex items-center justify-center gap-1.5">
             {isRunning && (
               <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />
@@ -791,7 +788,7 @@ export function StopwatchSidebar({
           </div>
 
           <div className="text-2xl font-extrabold tabular-nums text-center text-[var(--tone-emerald-strong)]">
-            {formatSecondsToHHMMSS(liveXpSeconds)}
+            {formatSecondsToHHMMSS(toScoreSeconds(liveXpSeconds))}
           </div>
 
           <div className="flex items-center gap-2">

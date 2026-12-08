@@ -97,7 +97,7 @@ npx playwright test          # E2E smoke suite against production server
    ```bash
    DATABASE_URL="postgres://..." npx drizzle-kit push
    ```
-   *(Initial app settings, 5 default subjects, and 13 private daily habits seed idempotently on first authenticated request.)*
+   *(Initial app settings, 5 default subjects, and 16 private daily habits — including breakfast, lunch, and dinner — seed idempotently on first authenticated request.)*
 
 ### Step B: Vercel Deployment
 1. Import the repository into Vercel (set Root Directory to `accountability-app` if deploying from the parent repository).

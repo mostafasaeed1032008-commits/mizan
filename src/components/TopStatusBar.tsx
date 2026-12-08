@@ -17,6 +17,7 @@ import {
   Sun,
   X,
 } from 'lucide-react';
+import { toScoreSeconds } from '@/lib/counter';
 import { getCairoSecondsOfDay } from '@/lib/time';
 import { buildWhatsAppShareUrl } from '@/lib/whatsapp';
 import {
@@ -197,7 +198,7 @@ export const TopStatusBar = memo(function TopStatusBar({
 
   return (
     <>
-      <header className="border-b border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/90 backdrop-blur-md md:sticky md:top-0 z-30">
+      <header className="app-header border-b border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/90 backdrop-blur-md md:sticky md:top-0 z-30">
         <div className="max-w-[1600px] mx-auto px-3 sm:px-5 py-2 space-y-1.5">
           {/* Row 1: Brand + Clean Nav + Compact Actions */}
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -227,14 +228,14 @@ export const TopStatusBar = memo(function TopStatusBar({
             {/* Desktop Minimal Navigation */}
             <nav
               aria-label="التنقل الرئيسي"
-              className="hidden md:flex items-center gap-1 rounded-xl bg-[var(--bg-surface-elevated)]/70 p-0.5 border border-[var(--border-subtle)]/70"
+              className="hidden md:flex items-center gap-1 rounded-full bg-[var(--bg-surface-elevated)]/70 p-1 border border-[var(--border-subtle)]/70"
             >
               <button
                 type="button"
                 onClick={() => onChangeTab('calendar')}
-                className={`px-3 py-1 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
+                className={`px-4 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
                   activeTab === 'calendar' || activeTab === 'focus'
-                    ? 'bg-emerald-600 text-white shadow-xs'
+                    ? 'nav-active'
                     : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                 }`}
               >
@@ -244,9 +245,9 @@ export const TopStatusBar = memo(function TopStatusBar({
               <button
                 type="button"
                 onClick={() => onChangeTab('habits')}
-                className={`px-3 py-1 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
+                className={`px-4 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
                   activeTab === 'habits'
-                    ? 'bg-emerald-600 text-white shadow-xs'
+                    ? 'nav-active'
                     : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                 }`}
               >
@@ -256,9 +257,9 @@ export const TopStatusBar = memo(function TopStatusBar({
               <button
                 type="button"
                 onClick={() => onChangeTab('reports')}
-                className={`px-3 py-1 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
+                className={`px-4 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
                   activeTab === 'reports'
-                    ? 'bg-emerald-600 text-white shadow-xs'
+                    ? 'nav-active'
                     : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                 }`}
               >
@@ -395,7 +396,8 @@ export const TopStatusBar = memo(function TopStatusBar({
                 className="flex items-center gap-2 tabular-nums"
               >
                 <span className="font-semibold text-[var(--tone-emerald-strong)]">
-                  Solo XP {formatSecondsToHHMM(liveXpSeconds)} / {formatMinLabel(dailyXpTargetMin)}
+                  عدّادك {formatSecondsToHHMM(toScoreSeconds(liveXpSeconds))} • فعلي{' '}
+                  {formatSecondsToHHMM(liveXpSeconds)} / {formatMinLabel(dailyXpTargetMin)}
                 </span>
                 <div className="w-16 sm:w-20 h-1.5 rounded-full bg-[var(--bg-surface-elevated)] overflow-hidden">
                   <div

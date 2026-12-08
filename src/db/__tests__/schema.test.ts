@@ -39,7 +39,7 @@ describe('database schema and defaults', () => {
     expect(keyCol?.isUnique).toBe(true);
   });
 
-  it('seeds El Mahmoudia subjects with unique keys, 13 habits (5 prayers), and verbatim Dua text', () => {
+  it('seeds El Mahmoudia subjects with unique keys, 16 habits (5 prayers, 3 meals), and verbatim Dua text', () => {
     expect(PRESEEDED_SUBJECTS.map((s) => s.name)).toEqual([
       'كيمياء',
       'فيزياء',
@@ -53,7 +53,7 @@ describe('database schema and defaults', () => {
     expect(PRESERVED_DUA_TEXT).toBe(
       '«اللهم بارك لي في وقتي، وأعنّي على ذكرك وشكرك وحسن عبادتك، ووفّقني لما تحب وترضى، وانفعني بما علّمتني وعلّمني ما ينفعني، وارزقني الإخلاص والقبول، واجعل علمي نافعًا وعملي صالحًا»',
     );
-    expect(PRESEEDED_HABITS).toHaveLength(13);
+    expect(PRESEEDED_HABITS).toHaveLength(16);
     expect(PRESEEDED_HABITS.filter((h) => h.category === 'prayer')).toHaveLength(5);
     expect(
       PRESEEDED_HABITS.filter((h) => h.category === 'prayer').every((h) => h.tracksMosque),

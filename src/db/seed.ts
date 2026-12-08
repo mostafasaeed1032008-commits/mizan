@@ -147,13 +147,41 @@ export const PRESEEDED_HABITS: readonly SeedHabit[] = [
     tracksMosque: false,
     sortOrder: 13,
   },
+  {
+    key: 'meal_breakfast',
+    title: 'وجبة الفطار',
+    category: 'wellness',
+    targetLabel: null,
+    tracksCount: false,
+    tracksMosque: false,
+    // Far above the old 1..13 range so meals never collide with existing custom habits.
+    sortOrder: 101,
+  },
+  {
+    key: 'meal_lunch',
+    title: 'وجبة الغدا',
+    category: 'wellness',
+    targetLabel: null,
+    tracksCount: false,
+    tracksMosque: false,
+    sortOrder: 102,
+  },
+  {
+    key: 'meal_dinner',
+    title: 'وجبة العشا',
+    category: 'wellness',
+    targetLabel: null,
+    tracksCount: false,
+    tracksMosque: false,
+    sortOrder: 103,
+  },
 ] as const;
 
 const seededByDb = new WeakMap<Database, Promise<void>>();
 
 /**
  * Idempotently inserts the singleton El Mahmoudia app settings row (id = 1),
- * the 5 initial study subjects, and the 13 default private daily habits.
+ * the 5 initial study subjects, and the 16 default private daily habits.
  * Cached per Database instance so warm requests incur zero repeated seeding roundtrips.
  */
 export async function ensureSeeded(db: Database): Promise<void> {

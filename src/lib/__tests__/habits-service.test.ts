@@ -471,7 +471,7 @@ describe('getDailyHabitsAndTasks, toggleHabitLog, and custom habits', () => {
     const initial = await getDailyHabitsAndTasks('2026-11-29', { db });
     expect(initial.dateKey).toBe('2026-11-29');
     expect(initial.preservedDuaText).toBe(PRESERVED_DUA_TEXT);
-    expect(initial.habits).toHaveLength(13);
+    expect(initial.habits).toHaveLength(16);
     expect(initial.todayTasks.map((t) => t.title)).toEqual(['مراجعة كيمياء']);
     expect(initial.tomorrowTasks.map((t) => t.title)).toEqual(['حل امتحان فيزياء']);
 
@@ -534,7 +534,7 @@ describe('getDailyHabitsAndTasks, toggleHabitLog, and custom habits', () => {
     expect(created.category).toBe('custom');
     expect(created.title).toBe('مراجعة الإنجليزية');
     expect(created.targetLabel).toBe('30 دقيقة');
-    expect(created.sortOrder).toBe(14);
+    expect(created.sortOrder).toBe(104);
 
     const archived = await updateHabit(created.id, { isActive: false, title: 'عادة مؤرشفة' }, { db });
     expect(archived.isActive).toBe(false);

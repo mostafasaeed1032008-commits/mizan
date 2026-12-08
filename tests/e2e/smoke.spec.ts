@@ -33,9 +33,13 @@ interface MockStateOptions {
   needsNapWarning?: boolean;
   isBlock4Protected?: boolean;
   archivedActiveSubject?: boolean;
+  prayerGate?: boolean;
 }
 
 async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) {
+  await page.addInitScript((off) => {
+    if (off) window.localStorage.setItem('mizan:prayer-gate', 'off');
+  }, !opts.prayerGate);
   const todayKey = getCairoDateKey();
   const tomorrowKey = addDays(todayKey, 1);
 
@@ -378,7 +382,7 @@ async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) 
   }
 
   await page.route(
-    /\/api\/(calendar|schedule|stopwatch|habits|tasks|day|reports|settings|subjects|push|milestones)(\/|$|\?)/,
+    /\/api\/(calendar|schedule|stopwatch|habits|tasks|day|reports|settings|subjects|push|milestones|xp)(\/|$|\?)/,
     async (route) => {
       const req = route.request();
       const url = new URL(req.url());
@@ -650,6 +654,13 @@ async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) 
         return route.fulfill({ json: buildStopwatchSnapshot() });
       }
 
+      if (pathname === '/api/xp') {
+        return route.fulfill({
+          status: 200,
+          json: { totalXp: 450, level: 4, levelTitle: 'مجتهد', currentLevelXp: 100, nextLevelXp: 250, currentStreakDays: 3, bestStreakDays: 5, todayEarnedXp: 35 },
+        });
+      }
+
       if (pathname === '/api/stopwatch/manual') {
         if (isLocked) {
           return route.fulfill({ status: 403, json: { error: 'Day is locked' } });
@@ -665,7 +676,8 @@ async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) 
         }
         const durationSeconds = Math.max(60, ((body.endMin ?? 570) - (body.startMin ?? 540)) * 60);
         const subj = subjects.find((s) => s.id === body.subjectId) ?? null;
-        const nowIso = new Date().toISOString();
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
         sessions.push({
           id: `eeeeeeee-eeee-4eee-8eee-${String(sessionSeq++).padStart(12, '0')}`,
           date: todayKey,
@@ -674,7 +686,7 @@ async function installStatefulApiMocks(page: Page, opts: MockStateOptions = {}) 
           subjectName: subj?.name ?? null,
           subjectColor: subj?.color ?? null,
           blockCode: 'block_1',
-          startedAt: new Date(Date.now() - durationSeconds * 1000).toISOString(),
+          startedAt: new Date(nowMs - durationSeconds * 1000).toISOString(),
           endedAt: nowIso,
           durationSeconds,
           source: 'manual',
@@ -1011,7 +1023,7 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
 
     // 4. Live Stopwatch synced directly with planned block -> stays synced across date browsing -> Lap -> Pause + Focus Overlay
     const timerDisplay = page.getByTestId('stopwatch-display');
-    await expect(timerDisplay).toHaveText('00:00:00');
+    await expect(timerDisplay).toHaveText('04:00:00');
     await page.getByTestId('calendar-block-play-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa').click();
     await expect(page.getByTestId('stopwatch-pause-btn')).toBeVisible();
     await expect(page.getByTestId('stopwatch-block-sync-card')).toContainText('مراجعة الكيمياء العضوية');
@@ -1063,7 +1075,7 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     // Pause stopwatch
     await page.getByTestId('stopwatch-pause-btn').click();
     await expect(page.getByTestId('stopwatch-start-btn')).toBeVisible();
-    await expect(timerDisplay).not.toHaveText('00:00:00');
+    await expect(timerDisplay).not.toHaveText('04:00:00');
 
     // 5. Excuse Modal Validation (empty blocked, valid saved)
     await page.getByTestId('excuse-day-button').click();
@@ -1293,7 +1305,7 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     await expect(page.getByRole('dialog').getByRole('alert')).toContainText('سبب التعديل اليدوي إلزامي');
     await page.locator('#manual-reason').fill('مذاكرة ورقية بدون إنترنت');
     await page.getByRole('button', { name: 'حفظ التعديل اليدوي' }).click();
-    await expect(page.getByTestId('stopwatch-display')).toHaveText('00:30:00');
+    await expect(page.getByTestId('stopwatch-display')).toHaveText('04:30:00');
 
     // Click actual session bar on 1:1 lane -> inspects manual reason cleanly
     await page.locator('[data-testid^="actual-session-"]').first().click();
@@ -1336,12 +1348,12 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     expect(mobileBarCheck.hitInsideMobileBar).toBe(true);
 
     const mobileNav = page.getByRole('navigation', { name: 'التنقل السفلي للهاتف' });
-    await expect(mobileNav).toContainText('📅 الكالندر');
-    await expect(mobileNav).toContainText('⏱️ التركيز');
-    await expect(mobileNav).toContainText('✅ العادات');
-    await expect(mobileNav).toContainText('📊 التقارير');
+    await expect(mobileNav).toContainText('الكالندر');
+    await expect(mobileNav).toContainText('العدّاد');
+    await expect(mobileNav).toContainText('العادات');
+    await expect(mobileNav).toContainText('التقارير');
 
-    await mobileNav.getByRole('button', { name: /التركيز/ }).click();
+    await mobileNav.getByRole('button', { name: /العدّاد/ }).click();
     await expect(page.getByTestId('mobile-stopwatch-card')).toBeVisible();
   });
 
@@ -1516,4 +1528,17 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     await expect(ishaToggle).toBeDisabled();
     await expect(ishaToggle).toContainText('23:59');
   });
+});
+
+test('prayer lock stays until the prayer is confirmed, then the day strip counts it', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(`${getCairoDateKey()}T08:00:00Z`));
+  await installStatefulApiMocks(page, { prayerGate: true });
+  await loginWithPasscode(page, '1234');
+
+  const gate = page.getByTestId('prayer-gate');
+  await expect(gate).toContainText('الفجر');
+  await gate.getByRole('button', { name: 'صلّيت الحمد لله' }).click();
+  await expect(gate).toBeHidden();
+  await expect(page.getByTestId('day-strip')).toContainText('1/');
+  await expect(page.getByTestId('xp-chip')).toContainText('مستوى 4');
 });

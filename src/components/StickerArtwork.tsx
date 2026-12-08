@@ -8,252 +8,182 @@ export interface StickerArtworkProps {
   className?: string;
 }
 
+const INK = '#1b1233';
+
+type Eyes = 'open' | 'happy' | 'wide' | 'closed' | 'shades' | 'wink';
+type Mouth = 'smile' | 'grin' | 'o' | 'smirk' | 'flat';
+
+function Face({ eyes, mouth, y = 50 }: { eyes: Eyes; mouth: Mouth; y?: number }) {
+  const line = { fill: 'none', stroke: INK, strokeWidth: 3, strokeLinecap: 'round' as const };
+  const eye = (x: number, side: 'l' | 'r') => {
+    if (eyes === 'happy' || (eyes === 'wink' && side === 'r'))
+      return <path d={`M${x - 5} ${y + 2} Q${x} ${y - 5} ${x + 5} ${y + 2}`} {...line} />;
+    if (eyes === 'closed') return <path d={`M${x - 5} ${y} Q${x} ${y + 4} ${x + 5} ${y}`} {...line} />;
+    const r = eyes === 'wide' ? 7 : 4.5;
+    return (
+      <>
+        <circle cx={x} cy={y} r={r} fill={INK} />
+        <circle cx={x + r / 3} cy={y - r / 3} r={r / 3} fill="#fff" />
+      </>
+    );
+  };
+  return (
+    <g>
+      {eyes === 'shades' ? (
+        <path
+          d={`M26 ${y - 6} H74 L71 ${y + 5} Q63 ${y + 9} 56 ${y + 3} L53 ${y - 2} H47 L44 ${y + 3} Q37 ${y + 9} 29 ${y + 5} Z`}
+          fill={INK}
+        />
+      ) : (
+        <>
+          {eye(39, 'l')}
+          {eye(61, 'r')}
+        </>
+      )}
+      <ellipse cx="31" cy={y + 9} rx="4.5" ry="2.8" fill="#ff7aa8" opacity="0.65" />
+      <ellipse cx="69" cy={y + 9} rx="4.5" ry="2.8" fill="#ff7aa8" opacity="0.65" />
+      {mouth === 'smile' && <path d={`M43 ${y + 10} Q50 ${y + 17} 57 ${y + 10}`} {...line} />}
+      {mouth === 'grin' && (
+        <path d={`M41 ${y + 9} Q50 ${y + 24} 59 ${y + 9} Z`} fill="#ff5f7e" stroke={INK} strokeWidth="3" strokeLinejoin="round" />
+      )}
+      {mouth === 'o' && <ellipse cx="50" cy={y + 14} rx="4.5" ry="6" fill="#ff5f7e" stroke={INK} strokeWidth="2.5" />}
+      {mouth === 'smirk' && <path d={`M43 ${y + 13} Q52 ${y + 17} 59 ${y + 9}`} {...line} />}
+      {mouth === 'flat' && <path d={`M43 ${y + 13} H57`} {...line} />}
+    </g>
+  );
+}
+
+const outline = { stroke: INK, strokeWidth: 3.5, strokeLinejoin: 'round' as const, strokeLinecap: 'round' as const };
+
+function Cat({ fur }: { fur: string }) {
+  return (
+    <>
+      <path d="M22 54 L19 17 L39 29 Q50 25 61 29 L81 17 L78 54 Q80 80 50 80 Q20 80 22 54 Z" fill={fur} {...outline} />
+      <path d="M25 27 L26 39 L34 32 Z M75 27 L74 39 L66 32 Z" fill="#ff9dbb" />
+      <path d="M10 55 L23 57 M11 65 L23 63 M90 55 L77 57 M89 65 L77 63" stroke={INK} strokeWidth="2" strokeLinecap="round" />
+    </>
+  );
+}
+
+const sparkle = (x: number, y: number, fill: string) => (
+  <path d={`M${x} ${y - 8} Q${x + 1} ${y - 1} ${x + 8} ${y} Q${x + 1} ${y + 1} ${x} ${y + 8} Q${x - 1} ${y + 1} ${x - 8} ${y} Q${x - 1} ${y - 1} ${x} ${y - 8} Z`} fill={fill} />
+);
+
 function renderSceneSvg(scene: MemeStickerDef['scene'], accentHex: string) {
   switch (scene) {
-    case 'shocked_cat':
-      return (
-        <g>
-          {/* Cat head & ears */}
-          <path
-            d="M28 52 L22 24 L42 36 Q50 33 58 36 L78 24 L72 52 Q76 72 50 76 Q24 72 28 52 Z"
-            fill="#f8fafc"
-            stroke="#0f172a"
-            strokeWidth="3.5"
-            strokeLinejoin="round"
-          />
-          {/* Inner ears */}
-          <polygon points="27,32 30,42 38,38" fill="#fda4af" />
-          <polygon points="73,32 70,42 62,38" fill="#fda4af" />
-          {/* Huge shocked anime eyes */}
-          <circle cx="39" cy="52" r="8.5" fill="#0f172a" />
-          <circle cx="61" cy="52" r="8.5" fill="#0f172a" />
-          <circle cx="41" cy="49" r="3" fill="#ffffff" />
-          <circle cx="63" cy="49" r="3" fill="#ffffff" />
-          <circle cx="36" cy="55" r="1.5" fill="#ffffff" />
-          <circle cx="58" cy="55" r="1.5" fill="#ffffff" />
-          {/* Open O mouth */}
-          <ellipse cx="50" cy="64" rx="4.5" ry="6" fill="#fb7185" stroke="#0f172a" strokeWidth="2.5" />
-          {/* Shock lightning lines */}
-          <path d="M12 34 L19 40 M10 48 L18 48 M88 34 L81 40 M90 48 L82 48" stroke={accentHex} strokeWidth="3.5" strokeLinecap="round" />
-        </g>
-      );
-
-    case 'thug_cat':
-      return (
-        <g>
-          <path
-            d="M28 52 L22 24 L42 36 Q50 33 58 36 L78 24 L72 52 Q76 72 50 76 Q24 72 28 52 Z"
-            fill="#fde68a"
-            stroke="#0f172a"
-            strokeWidth="3.5"
-            strokeLinejoin="round"
-          />
-          {/* Pixel Deal-With-It Shades */}
-          <path d="M27 45 H73 V55 H54 V50 H46 V55 H27 Z" fill="#0f172a" />
-          <rect x="31" y="48" width="5" height="3" fill="#ffffff" />
-          <rect x="58" y="48" width="5" height="3" fill="#ffffff" />
-          {/* Confident smirk */}
-          <path d="M43 63 Q52 67 59 61" fill="none" stroke="#0f172a" strokeWidth="3" strokeLinecap="round" />
-          {/* Sparkle */}
-          <path d="M82 26 L84 32 L90 34 L84 36 L82 42 L80 36 L74 34 L80 32 Z" fill={accentHex} />
-        </g>
-      );
-
-    case 'tea_cup':
-      return (
-        <g>
-          {/* Steam waves */}
-          <path d="M38 22 Q34 15 40 10" fill="none" stroke={accentHex} strokeWidth="3" strokeLinecap="round" />
-          <path d="M50 20 Q46 13 52 8" fill="none" stroke="#ffffff" strokeWidth="3" strokeLinecap="round" />
-          <path d="M62 22 Q58 15 64 10" fill="none" stroke={accentHex} strokeWidth="3" strokeLinecap="round" />
-          {/* Glass body */}
-          <path
-            d="M30 28 H70 L64 74 Q50 78 36 74 Z"
-            fill="#fef3c7"
-            stroke="#0f172a"
-            strokeWidth="3.5"
-            strokeLinejoin="round"
-          />
-          {/* Amber tea liquid */}
-          <path d="M33 40 H67 L63 71 Q50 75 37 71 Z" fill="#b45309" />
-          {/* Fresh mint leaf */}
-          <ellipse cx="48" cy="40" rx="8" ry="4" transform="rotate(-18 48 40)" fill="#22c55e" stroke="#0f172a" strokeWidth="2" />
-          {/* Cool face on mug */}
-          <circle cx="43" cy="54" r="2.5" fill="#ffffff" />
-          <circle cx="57" cy="54" r="2.5" fill="#ffffff" />
-          <path d="M45 60 Q50 64 55 60" fill="none" stroke="#ffffff" strokeWidth="2.5" strokeLinecap="round" />
-        </g>
-      );
-
-    case 'cool_frog':
-      return (
-        <g>
-          {/* Frog face */}
-          <ellipse cx="50" cy="55" rx="28" ry="21" fill="#4ade80" stroke="#0f172a" strokeWidth="3.5" />
-          <circle cx="36" cy="36" r="10" fill="#4ade80" stroke="#0f172a" strokeWidth="3.5" />
-          <circle cx="64" cy="36" r="10" fill="#4ade80" stroke="#0f172a" strokeWidth="3.5" />
-          {/* Cool half-lidded eyes */}
-          <circle cx="36" cy="37" r="5" fill="#ffffff" />
-          <circle cx="64" cy="37" r="5" fill="#ffffff" />
-          <circle cx="37" cy="38" r="2.5" fill="#0f172a" />
-          <circle cx="65" cy="38" r="2.5" fill="#0f172a" />
-          <path d="M27 34 H45 M55 34 H73" stroke="#0f172a" strokeWidth="3" strokeLinecap="round" />
-          {/* Big happy chill smile */}
-          <path d="M36 58 Q50 68 64 58" fill="none" stroke="#0f172a" strokeWidth="3" strokeLinecap="round" />
-          {/* Peace hand */}
-          <circle cx="80" cy="60" r="8" fill="#86efac" stroke="#0f172a" strokeWidth="2.5" />
-          <path d="M78 52 L75 43 M82 52 L85 43" stroke="#0f172a" strokeWidth="3" strokeLinecap="round" />
-        </g>
-      );
-
-    case 'sigma_moai':
-      return (
-        <g>
-          {/* Chiseled stone face */}
-          <path
-            d="M32 20 L66 18 L72 44 L76 58 L64 76 L34 76 L28 52 Z"
-            fill="#94a3b8"
-            stroke="#0f172a"
-            strokeWidth="3.5"
-            strokeLinejoin="round"
-          />
-          {/* Strong brow & nose */}
-          <path d="M32 36 H66 L62 42 H36 Z" fill="#475569" stroke="#0f172a" strokeWidth="2.5" />
-          <path d="M50 40 L58 58 H44 Z" fill="#64748b" stroke="#0f172a" strokeWidth="2.5" strokeLinejoin="round" />
-          {/* Sharp sigma smirk */}
-          <path d="M38 66 H58" stroke="#0f172a" strokeWidth="3.5" strokeLinecap="round" />
-          {/* Glowing sigma aura */}
-          <path d="M18 28 L20 34 L26 36 L20 38 L18 44 L16 38 L10 36 L16 34 Z" fill={accentHex} />
-          <path d="M84 22 L86 27 L91 29 L86 31 L84 36 L82 31 L77 29 L82 27 Z" fill="#fde047" />
-        </g>
-      );
-
-    case 'trophy_crown':
-      return (
-        <g>
-          {/* Radiant Crown */}
-          <path
-            d="M22 66 L18 32 L38 46 L50 22 L62 46 L82 32 L78 66 Z"
-            fill="#facc15"
-            stroke="#0f172a"
-            strokeWidth="3.5"
-            strokeLinejoin="round"
-          />
-          <rect x="22" y="64" width="56" height="10" rx="4" fill="#eab308" stroke="#0f172a" strokeWidth="3" />
-          <circle cx="50" cy="22" r="5" fill="#ffffff" stroke="#0f172a" strokeWidth="2.5" />
-          <circle cx="18" cy="31" r="4.5" fill={accentHex} stroke="#0f172a" strokeWidth="2.5" />
-          <circle cx="82" cy="31" r="4.5" fill={accentHex} stroke="#0f172a" strokeWidth="2.5" />
-          {/* Jewels */}
-          <circle cx="50" cy="52" r="5" fill="#ef4444" stroke="#0f172a" strokeWidth="2" />
-          <circle cx="34" cy="55" r="3.5" fill="#3b82f6" stroke="#0f172a" strokeWidth="2" />
-          <circle cx="66" cy="55" r="3.5" fill="#10b981" stroke="#0f172a" strokeWidth="2" />
-        </g>
-      );
-
-    case 'brain_glow':
-      return (
-        <g>
-          {/* Lightning sparkles */}
-          <path d="M18 26 L26 16 L24 28 L32 28 L22 40 L24 30 Z" fill={accentHex} />
-          <path d="M78 24 L86 16 L84 27 L90 27 L80 38 L82 29 Z" fill="#fde047" />
-          {/* Galaxy glowing brain */}
-          <path
-            d="M34 62 Q22 60 24 46 Q20 32 34 28 Q42 18 54 24 Q68 20 74 34 Q82 44 72 58 Q66 66 52 64 Q42 68 34 62 Z"
-            fill="#f472b6"
-            stroke="#0f172a"
-            strokeWidth="3.5"
-          />
-          <path d="M40 36 Q48 44 42 52 M56 32 Q50 42 60 50 M48 26 V62" fill="none" stroke="#831843" strokeWidth="2.5" strokeLinecap="round" />
-          {/* Glowing bulb aura */}
-          <circle cx="50" cy="45" r="8" fill="#fef08a" opacity="0.65" />
-        </g>
-      );
-
-    case 'flame_rocket':
-      return (
-        <g>
-          {/* Exhaust flames */}
-          <path d="M32 62 L18 78 L36 70 L32 82 L46 68 Z" fill="#f97316" stroke="#0f172a" strokeWidth="2.5" />
-          {/* Tilted rocket */}
-          <g transform="rotate(35 52 48)">
-            <path d="M50 14 Q68 32 64 62 H36 Q32 32 50 14 Z" fill="#f8fafc" stroke="#0f172a" strokeWidth="3.5" />
-            <path d="M50 14 Q59 24 61 32 H39 Q41 24 50 14 Z" fill="#ef4444" stroke="#0f172a" strokeWidth="2.5" />
-            <circle cx="50" cy="44" r="7" fill={accentHex} stroke="#0f172a" strokeWidth="2.5" />
-          </g>
-        </g>
-      );
-
-    case 'detective_cat':
-      return (
-        <g>
-          <path
-            d="M26 52 L20 26 L40 36 Q50 34 60 36 L80 26 L74 52 Q76 72 50 75 Q24 72 26 52 Z"
-            fill="#e2e8f0"
-            stroke="#0f172a"
-            strokeWidth="3.5"
-            strokeLinejoin="round"
-          />
-          {/* Squinting eyes */}
-          <path d="M33 49 L44 47 M56 47 L67 49" stroke="#0f172a" strokeWidth="3.5" strokeLinecap="round" />
-          {/* Magnifier glass */}
-          <circle cx="67" cy="58" r="11" fill={accentHex} fillOpacity="0.45" stroke="#0f172a" strokeWidth="3.5" />
-          <line x1="75" y1="66" x2="86" y2="78" stroke="#0f172a" strokeWidth="4.5" strokeLinecap="round" />
-          <circle cx="63" cy="54" r="3" fill="#ffffff" />
-        </g>
-      );
-
-    case 'chef_kiss':
-      return (
-        <g>
-          <circle cx="48" cy="48" r="24" fill="#fde047" stroke="#0f172a" strokeWidth="3.5" />
-          {/* Closed happy eyes */}
-          <path d="M36 44 Q40 39 44 44" fill="none" stroke="#0f172a" strokeWidth="3" strokeLinecap="round" />
-          <path d="M52 44 Q56 39 60 44" fill="none" stroke="#0f172a" strokeWidth="3" strokeLinecap="round" />
-          {/* Kiss mouth + hand */}
-          <circle cx="51" cy="56" r="3" fill="#e11d48" />
-          <path d="M64 60 Q74 52 78 62 Q74 74 62 72 Z" fill="#fef08a" stroke="#0f172a" strokeWidth="3" />
-          {/* Floating stars/heart */}
-          <path d="M78 30 L80 35 L85 37 L80 39 L78 44 L76 39 L71 37 L76 35 Z" fill={accentHex} />
-        </g>
-      );
-
     case 'flex_cat':
       return (
         <g>
-          {/* Headband */}
-          <path
-            d="M30 50 L24 24 L42 36 Q50 34 58 36 L76 24 L70 50 Q74 68 50 72 Q26 68 30 50 Z"
-            fill="#fed7aa"
-            stroke="#0f172a"
-            strokeWidth="3.5"
-          />
-          <rect x="29" y="34" width="42" height="7" rx="3" fill="#ef4444" stroke="#0f172a" strokeWidth="2.5" />
-          {/* Determined eyes */}
-          <circle cx="41" cy="49" r="3.5" fill="#0f172a" />
-          <circle cx="59" cy="49" r="3.5" fill="#0f172a" />
-          <path d="M44 59 L50 56 L56 59" fill="none" stroke="#0f172a" strokeWidth="2.8" strokeLinecap="round" />
-          {/* Flexed bicep arm */}
-          <path
-            d="M72 60 Q88 58 84 42 Q78 38 74 44 Q70 50 66 56 Z"
-            fill="#fdba74"
-            stroke="#0f172a"
-            strokeWidth="3"
-          />
+          <Cat fur="#ffb45e" />
+          <path d="M24 38 Q50 30 76 38 L76 45 Q50 37 24 45 Z" fill="#ff4d6d" {...outline} strokeWidth="2.5" />
+          <Face eyes="open" mouth="smirk" y={54} />
+          <path d="M72 82 Q95 80 92 60 Q84 53 80 62 Q80 70 68 72 Z" fill="#ffb45e" {...outline} />
         </g>
       );
-
+    case 'shocked_cat':
+      return (
+        <g>
+          <Cat fur="#f4f1ff" />
+          <Face eyes="wide" mouth="o" />
+          <path d="M6 24 L15 31 M94 24 L85 31 M50 8 V18" stroke={accentHex} strokeWidth="4" strokeLinecap="round" />
+        </g>
+      );
+    case 'thug_cat':
+      return (
+        <g>
+          <Cat fur="#8f86b8" />
+          <Face eyes="shades" mouth="smirk" />
+          <path d="M34 76 Q50 90 66 76" fill="none" stroke="#ffc24b" strokeWidth="4" />
+          {sparkle(87, 22, accentHex)}
+        </g>
+      );
+    case 'detective_cat':
+      return (
+        <g>
+          <Cat fur="#ffd9a0" />
+          <Face eyes="open" mouth="flat" />
+          <circle cx="62" cy="50" r="13" fill="#bfe9ff" fillOpacity="0.45" stroke={INK} strokeWidth="4" />
+          <path d="M71 60 L86 78" stroke="#a5651f" strokeWidth="7" strokeLinecap="round" />
+        </g>
+      );
+    case 'tea_cup':
+      return (
+        <g>
+          <path d="M37 22 Q31 14 39 6 M51 22 Q45 14 53 6 M65 22 Q59 14 67 6" fill="none" stroke="#fff" strokeWidth="3.5" strokeLinecap="round" />
+          <path d="M72 42 Q92 42 86 58 Q82 66 68 66" fill="none" stroke={INK} strokeWidth="5" />
+          <path d="M26 28 H74 L68 78 Q50 86 32 78 Z" fill="#ffe9c2" {...outline} />
+          <path d="M29 38 H71 L66 75 Q50 81 34 75 Z" fill="#d9822b" />
+          <ellipse cx="46" cy="38" rx="9" ry="4" transform="rotate(-16 46 38)" fill="#39d98a" stroke={INK} strokeWidth="2" />
+          <Face eyes="happy" mouth="smile" y={54} />
+        </g>
+      );
+    case 'cool_frog':
+      return (
+        <g>
+          <circle cx="33" cy="31" r="14" fill="#5ee08a" {...outline} />
+          <circle cx="67" cy="31" r="14" fill="#5ee08a" {...outline} />
+          <ellipse cx="50" cy="57" rx="35" ry="27" fill="#5ee08a" {...outline} />
+          <Face eyes="shades" mouth="smile" y={45} />
+        </g>
+      );
+    case 'brain_glow':
+      return (
+        <g>
+          <circle cx="50" cy="48" r="40" fill={accentHex} opacity="0.28" />
+          <path d="M30 74 Q12 72 17 56 Q8 40 25 34 Q27 17 46 22 Q56 11 68 22 Q85 20 82 39 Q96 50 83 61 Q86 76 69 74 Q52 85 30 74 Z" fill="#ff9dc4" {...outline} />
+          <path d="M34 30 Q42 36 36 42 M62 27 Q56 34 66 38" fill="none" stroke="#d8578a" strokeWidth="3" strokeLinecap="round" />
+          <Face eyes="wink" mouth="grin" />
+          {sparkle(12, 20, '#fff')}
+          {sparkle(89, 16, '#fff')}
+        </g>
+      );
     case 'cozy_king':
+      return (
+        <g>
+          <circle cx="50" cy="54" r="28" fill="#ffd9a0" {...outline} />
+          <path d="M27 33 L24 10 L39 21 L50 6 L61 21 L76 10 L73 33 Z" fill="#ffc24b" {...outline} />
+          <Face eyes="closed" mouth="smile" />
+          <path d="M16 70 Q50 92 84 70 L88 86 H12 Z" fill="#7c5cff" {...outline} />
+        </g>
+      );
+    case 'chef_kiss':
+      return (
+        <g>
+          <circle cx="50" cy="58" r="26" fill="#ffd9a0" {...outline} />
+          <path d="M30 38 Q14 30 24 18 Q32 9 40 16 Q50 2 60 16 Q68 9 76 18 Q86 30 70 38 Z" fill="#fff" {...outline} />
+          <Face eyes="happy" mouth="o" />
+          <path d="M80 66 C76 58 66 64 80 76 C94 64 84 58 80 66 Z" fill="#ff4d6d" />
+        </g>
+      );
+    case 'flame_rocket':
+      return (
+        <g>
+          <path d="M37 68 Q50 96 63 68 Z" fill="#ff7a2f" {...outline} />
+          <path d="M31 54 L16 74 L35 70 Z M69 54 L84 74 L65 70 Z" fill="#ff4d6d" {...outline} />
+          <path d="M50 4 Q78 28 66 72 H34 Q22 28 50 4 Z" fill="#f4f1ff" {...outline} />
+          <Face eyes="open" mouth="grin" y={36} />
+          {sparkle(14, 24, accentHex)}
+        </g>
+      );
+    case 'sigma_moai':
+      return (
+        <g>
+          <path d="M28 10 H72 L78 78 Q50 90 22 78 Z" fill="#b9b4cc" {...outline} />
+          <path d="M28 32 H72" stroke={INK} strokeWidth="6" strokeLinecap="round" />
+          <path d="M34 43 H44 M56 43 H66 M50 36 L45 62 H55 Z M39 72 H61" fill="#a39dba" stroke={INK} strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" />
+          {sparkle(87, 20, accentHex)}
+        </g>
+      );
+    case 'trophy_crown':
     default:
       return (
         <g>
-          {/* Cozy aura circle + star sunglasses */}
-          <circle cx="50" cy="50" r="24" fill="#bae6fd" stroke="#0f172a" strokeWidth="3.5" />
-          <path d="M32 45 H68" stroke="#0f172a" strokeWidth="3" />
-          <rect x="33" y="42" width="14" height="10" rx="3" fill="#0f172a" />
-          <rect x="53" y="42" width="14" height="10" rx="3" fill="#0f172a" />
-          <path d="M42 60 Q50 66 58 60" fill="none" stroke="#0f172a" strokeWidth="3" strokeLinecap="round" />
-          {/* Mini star badge */}
-          <path d="M50 14 L53 22 L61 23 L55 28 L57 36 L50 32 L43 36 L45 28 L39 23 L47 22 Z" fill={accentHex} stroke="#0f172a" strokeWidth="2" />
+          <path d="M28 24 Q8 22 14 38 Q18 48 32 46 M72 24 Q92 22 86 38 Q82 48 68 46" fill="none" stroke={INK} strokeWidth="5" />
+          <path d="M26 16 H74 Q74 58 50 62 Q26 58 26 16 Z" fill="#ffc24b" {...outline} />
+          <path d="M44 62 H56 L60 76 H40 Z M30 76 H70 V86 H30 Z" fill="#e59a1f" {...outline} />
+          <Face eyes="happy" mouth="grin" y={30} />
+          {sparkle(88, 66, '#fff')}
+          {sparkle(11, 64, accentHex)}
         </g>
       );
   }
@@ -287,7 +217,7 @@ export function StickerArtwork({ sticker, size = 'md', className = '' }: Sticker
             ? `linear-gradient(145deg, ${sticker.bgHex}, #0f172a)`
             : sticker.bgHex,
       }}
-      className={`relative select-none rounded-[22px] border-[3px] border-white shadow-[0_10px_22px_rgba(0,0,0,0.45)] flex flex-col items-center gap-1.5 text-center ${dims} ${className}`}
+      className={`sticker-card relative select-none rounded-[22px] border-[3px] border-white shadow-[0_10px_22px_rgba(0,0,0,0.45)] flex flex-col items-center gap-1.5 text-center ${dims} ${className}`}
     >
       {isLegendary && (
         <span className="absolute -top-2.5 -end-2 rounded-full border-2 border-white bg-amber-400 px-2 py-0.5 text-[9px] font-black text-slate-950 shadow-sm">

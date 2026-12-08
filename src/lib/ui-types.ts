@@ -650,3 +650,25 @@ export interface MilestonesStatePayload {
   catalogTotal: number;
   uniqueUnlockedCount: number;
 }
+
+export interface SleepLogItem {
+  id: string;
+  date: string;
+  bedtimeAt: string;
+  wakeAt: string;
+  durationMin: number;
+  qualityRating: number | null;
+  notes: string | null;
+}
+
+export interface WorkoutSessionItem {
+  id: string;
+  date: string;
+  workoutType: 'gym' | 'boxing' | 'running' | 'home' | 'mobility' | 'custom';
+  title: string;
+  durationMin: number;
+  intensity: 'low' | 'medium' | 'high';
+  calendarBlockId: string | null;
+  notes: string | null;
+  createdAt: string;
+}

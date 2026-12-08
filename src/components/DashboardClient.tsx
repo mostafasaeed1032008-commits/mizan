@@ -41,6 +41,10 @@ import {
   type SubjectItem,
   type TopTaskItem,
 } from '@/lib/ui-types';
+import { isAndroidShell, readAndroidState, syncDayToAndroid } from '@/lib/android-bridge';
+import { findPendingPrayer } from '@/lib/prayer-gate';
+import { DayStrip } from './DayStrip';
+import { PrayerGate } from './PrayerGate';
 import { BlockModal, type BlockModalDraft } from './BlockModal';
 import { CalendarCanvas, type CalendarMode } from './CalendarCanvas';
 import { FocusOverlay } from './FocusOverlay';
@@ -1758,6 +1762,58 @@ export function DashboardClient() {
     };
   }, [settings, pushStatus, monitoringStatus, nowMs]);
 
+  const todayHabits = habitsData?.dateKey === todayDateKey ? habitsData.habits : null;
+  const pendingPrayer =
+    todayHabits && todayPrayerDay && !todayPrayerDay.isExcused && !isLocked
+      ? findPendingPrayer(todayPrayerDay.prayers, todayHabits, nowMinExact)
+      : null;
+
+  const toggleTodayHabit = (habitId: string, completed: boolean) =>
+    handleToggleHabit({ dateKey: todayDateKey, habitId, completed });
+
+  // Keep the Android shell (alarm + prayer lock) in step with the web data.
+  const androidSyncKey =
+    todayHabits && todayPrayerDay
+      ? JSON.stringify({
+          date: todayDateKey,
+          prayers: todayPrayerDay.prayers,
+          wakeMin: todayPrayerDay.wakeMin,
+          excused: todayPrayerDay.isExcused,
+          done: todayHabits.filter((h) => h.category === 'prayer' && h.completed).map((h) => h.key),
+        })
+      : null;
+
+  // Re-read the native bridge when the WebView regains focus, so a prayer confirmed
+  // in the APK shows up here without waiting for a full reload.
+  const [nativeSyncTick, setNativeSyncTick] = useState(0);
+  useEffect(() => {
+    if (!isAndroidShell()) return;
+    const bump = () => setNativeSyncTick((n) => n + 1);
+    const onVisible = () => {
+      if (!document.hidden) bump();
+    };
+    window.addEventListener('focus', bump);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener('focus', bump);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!androidSyncKey) return;
+    // Prayers confirmed on the native lock screen get logged here first.
+    const native = readAndroidState();
+    if (native && native.date === todayDateKey) {
+      const missing = (habitsDataRef.current?.habits ?? []).filter(
+        (h) => !h.completed && native.prayed.includes(h.key)
+      );
+      for (const habit of missing) void toggleTodayHabit(habit.id, true);
+    }
+    syncDayToAndroid(androidSyncKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [androidSyncKey, nativeSyncTick]);
+
   return (
     <div className="min-h-screen flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       <TopStatusBar
@@ -1833,13 +1889,16 @@ export function DashboardClient() {
 
       {/* Main Content */}
       <main className="flex-1 max-w-[1600px] w-full mx-auto px-3 sm:px-5 py-4 pb-24 md:pb-8">
+        {todayHabits && (
+          <DayStrip habits={todayHabits} studySeconds={liveXpSeconds} onToggle={toggleTodayHabit} />
+        )}
         {/* Desktop Calendar-First (75% Calendar + 25% Sticky Sidebar) */}
         {(activeTab === 'calendar' || activeTab === 'focus') && (
           <>
             <div
               className={`${
                 activeTab === 'focus' ? 'hidden md:grid' : 'grid'
-              } grid-cols-1 md:grid-cols-[minmax(0,3fr)_minmax(316px,1fr)] gap-5 items-start`}
+              } grid-cols-1 md:grid-cols-[360px_minmax(0,1fr)] gap-5 items-start`}
             >
               <CalendarCanvas
                 mode={calendarMode}
@@ -1862,7 +1921,7 @@ export function DashboardClient() {
                 onPauseStopwatch={handlePauseFromCalendar}
               />
 
-              <div className="hidden md:block md:sticky md:top-24">
+              <div className="hidden md:block md:order-first md:z-40 md:sticky md:top-24 md:max-h-[calc(100vh-7rem)] md:overflow-y-auto mizan-scroll">
                 <StopwatchSidebar
                   variant="sidebar"
                   snapshot={stopwatch}
@@ -1995,47 +2054,47 @@ export function DashboardClient() {
       {/* Mobile Bottom Navigation Tabs */}
       <nav
         aria-label="التنقل السفلي للهاتف"
-        className="md:hidden fixed bottom-0 inset-x-0 z-30 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur grid grid-cols-4"
+        className="mobile-dock md:hidden fixed bottom-3 inset-x-3 z-30 grid grid-cols-4 gap-1 rounded-[26px] border border-[var(--border-strong)] bg-[var(--bg-surface)]/90 p-1.5 backdrop-blur-xl"
       >
         <button
           type="button"
           onClick={() => handleChangeTab('calendar')}
-          className={`py-2.5 flex flex-col items-center gap-0.5 text-[11px] font-bold cursor-pointer ${
-            activeTab === 'calendar' ? 'text-[var(--tone-emerald-strong)]' : 'text-[var(--text-muted)]'
+          className={`rounded-2xl py-2 flex flex-col items-center gap-0.5 text-[11px] font-bold cursor-pointer ${
+            activeTab === 'calendar' ? 'nav-active' : 'text-[var(--text-muted)]'
           }`}
         >
           <CalendarDays className="h-4 w-4" />
-          <span>📅 الكالندر</span>
+          <span>الكالندر</span>
         </button>
         <button
           type="button"
           onClick={() => handleChangeTab('focus')}
-          className={`py-2.5 flex flex-col items-center gap-0.5 text-[11px] font-bold cursor-pointer ${
-            activeTab === 'focus' ? 'text-[var(--tone-emerald-strong)]' : 'text-[var(--text-muted)]'
+          className={`rounded-2xl py-2 flex flex-col items-center gap-0.5 text-[11px] font-bold cursor-pointer ${
+            activeTab === 'focus' ? 'nav-active' : 'text-[var(--text-muted)]'
           }`}
         >
           <Timer className="h-4 w-4" />
-          <span>⏱️ التركيز</span>
+          <span>العدّاد</span>
         </button>
         <button
           type="button"
           onClick={() => handleChangeTab('habits')}
-          className={`py-2.5 flex flex-col items-center gap-0.5 text-[11px] font-bold cursor-pointer ${
-            activeTab === 'habits' ? 'text-[var(--tone-emerald-strong)]' : 'text-[var(--text-muted)]'
+          className={`rounded-2xl py-2 flex flex-col items-center gap-0.5 text-[11px] font-bold cursor-pointer ${
+            activeTab === 'habits' ? 'nav-active' : 'text-[var(--text-muted)]'
           }`}
         >
           <CheckSquare className="h-4 w-4" />
-          <span>✅ العادات</span>
+          <span>العادات</span>
         </button>
         <button
           type="button"
           onClick={() => handleChangeTab('reports')}
-          className={`py-2.5 flex flex-col items-center gap-0.5 text-[11px] font-bold cursor-pointer ${
-            activeTab === 'reports' ? 'text-[var(--tone-emerald-strong)]' : 'text-[var(--text-muted)]'
+          className={`rounded-2xl py-2 flex flex-col items-center gap-0.5 text-[11px] font-bold cursor-pointer ${
+            activeTab === 'reports' ? 'nav-active' : 'text-[var(--text-muted)]'
           }`}
         >
           <BarChart3 className="h-4 w-4" />
-          <span>📊 التقارير</span>
+          <span>التقارير</span>
         </button>
       </nav>
 
@@ -2133,6 +2192,17 @@ export function DashboardClient() {
           </div>
         );
       })()}
+
+      {pendingPrayer && (
+        <PrayerGate
+          key={`${todayDateKey}-${pendingPrayer.habit.key}`}
+          prayer={pendingPrayer}
+          nowMs={effectiveNowMs}
+          running={isStopwatchRunning}
+          onPauseStopwatch={handlePauseStopwatch}
+          onPrayed={() => toggleTodayHabit(pendingPrayer.habit.id, true)}
+        />
+      )}
 
       {/* Fullscreen Focus Overlay */}
       <FocusOverlay

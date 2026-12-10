@@ -36,6 +36,23 @@ function assertIntInRange(value: unknown, field: string, min: number, max: numbe
   return value as number;
 }
 
+/**
+ * Telegram chat IDs are numeric (negative for groups). An empty string or null
+ * unlinks the account, which lets the UI remove a stale pairing without SQL.
+ */
+function parseTelegramChatId(value: unknown, field: string): string | null {
+  if (value === null) return null;
+  if (typeof value !== 'string') {
+    throw new SettingsValidationError(`${field} must be a Telegram chat ID string or null`);
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return null;
+  if (!/^-?\d{5,20}$/.test(trimmed)) {
+    throw new SettingsValidationError(`${field} must contain only digits (5–20 characters)`);
+  }
+  return trimmed;
+}
+
 function parseSettingsPatch(
   raw: Record<string, unknown>,
   current: typeof appSettings.$inferSelect
@@ -149,6 +166,20 @@ function parseSettingsPatch(
       throw new SettingsValidationError('theme must be "dark" or "light"');
     }
     patch.theme = raw.theme;
+  }
+
+  if (raw.userTelegramChatId !== undefined) {
+    patch.userTelegramChatId = parseTelegramChatId(
+      raw.userTelegramChatId,
+      'userTelegramChatId'
+    );
+  }
+
+  if (raw.friendTelegramChatId !== undefined) {
+    patch.friendTelegramChatId = parseTelegramChatId(
+      raw.friendTelegramChatId,
+      'friendTelegramChatId'
+    );
   }
 
   if (raw.regeneratePairToken !== undefined) {

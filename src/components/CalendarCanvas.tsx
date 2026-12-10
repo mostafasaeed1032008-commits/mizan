@@ -343,7 +343,7 @@ function DayTimelineColumnInner({
   return (
     <div
       data-testid={`calendar-day-lane-${day.date}`}
-      className={`relative border-s border-[var(--border-subtle)]/80 ${
+      className={`group/lane relative border-s border-[var(--border-subtle)]/80 ${
         isToday ? 'bg-emerald-500/[0.015]' : ''
       }`}
       style={{ height: `${totalHeightPx}px` }}
@@ -423,7 +423,13 @@ function DayTimelineColumnInner({
             style={{ top: `${topPx}px`, height: `${bufferHeightPx}px` }}
           >
             <div className="border-t border-dashed border-emerald-500/55 w-full relative">
-              <span className="absolute -top-2.5 start-3 px-2 py-0.2 rounded-full bg-[var(--bg-surface)]/95 border border-[var(--tone-emerald-border)] text-[10px] font-bold text-[var(--tone-emerald-text)] tabular-nums shadow-xs">
+              <span
+                className={`absolute -top-2.5 start-3 px-2 py-0.2 rounded-full bg-[var(--bg-surface)]/95 border border-[var(--tone-emerald-border)] text-[10px] font-bold text-[var(--tone-emerald-text)] tabular-nums shadow-xs transition-opacity ${
+                  compact
+                    ? 'opacity-0 group-hover/lane:opacity-100'
+                    : ''
+                }`}
+              >
                 {marker.label} {formatMinutesToHHMM(pMin)}
               </span>
             </div>
@@ -525,7 +531,7 @@ function DayTimelineColumnInner({
                     )}
                   </div>
 
-                  {!isDenseCard && (
+                  {!compact && !isDenseCard && (
                     <div className="text-[10px] opacity-85 tabular-nums flex items-center gap-1.5 flex-wrap">
                       <span>
                         {formatMinutesToHHMM(item.startMin)}–{formatMinutesToHHMM(item.endMin)}
@@ -693,7 +699,7 @@ function DayTimelineColumnInner({
             title={`${subject?.name ?? 'مذاكرة فردية'} — ${formatSecondsToHHMMSS(
               session.durationSeconds
             )} (اضغط للتفاصيل)`}
-            className={`absolute z-20 rounded-xl border text-start cursor-pointer transition-[height,box-shadow] duration-300 hover:brightness-110 ${
+            className={`group/session absolute z-20 rounded-xl border text-start cursor-pointer transition-[height,box-shadow] duration-300 hover:z-40 hover:brightness-110 ${
               session.isActive
                 ? 'ring-2 ring-emerald-400/90 shadow-[0_0_16px_rgba(16,185,129,0.28)]'
                 : 'shadow-xs'
@@ -709,7 +715,13 @@ function DayTimelineColumnInner({
           >
             {isShortBar ? (
               /* Precision mini pill anchored on top without inflating the true duration bar height */
-              <div className="pointer-events-none absolute -top-2.5 start-1.5 z-30 inline-flex items-center gap-1 rounded-full border border-emerald-500/60 bg-[var(--bg-surface)]/95 px-2 py-0.5 text-[10px] font-bold shadow-sm whitespace-nowrap tabular-nums">
+              <div
+                className={`pointer-events-none absolute -top-2.5 start-1.5 z-30 inline-flex items-center gap-1 rounded-full border border-emerald-500/60 bg-[var(--bg-surface)]/95 px-2 py-0.5 text-[10px] font-bold shadow-sm whitespace-nowrap tabular-nums transition-opacity ${
+                  compact
+                    ? 'opacity-0 group-hover/session:opacity-100 group-focus-visible/session:opacity-100'
+                    : ''
+                }`}
+              >
                 <span
                   className={`h-1.5 w-1.5 rounded-full shrink-0 ${
                     session.isActive ? 'bg-emerald-400 animate-ping' : 'bg-emerald-500'
@@ -1103,7 +1115,7 @@ export const CalendarCanvas = memo(function CalendarCanvas({
       {mode === 'day' && fiveBlockHeaderSummaries.length > 0 && (
         <div
           aria-label="خريطة البلوكات اليومية"
-          className="px-3.5 sm:px-4 py-2.5 border-b border-[var(--border-subtle)]/80 bg-[var(--bg-surface-elevated)]/65 flex items-center gap-2 overflow-x-auto mizan-scroll"
+          className="px-3.5 sm:px-4 py-2.5 border-b border-[var(--border-subtle)]/80 bg-[var(--bg-surface-elevated)]/65 flex flex-wrap sm:flex-nowrap items-center gap-2 sm:overflow-x-auto mizan-scroll"
         >
           {fiveBlockHeaderSummaries.map((item) => {
             const visual = BLOCK_VISUALS[item.block.code];
@@ -1180,7 +1192,7 @@ export const CalendarCanvas = memo(function CalendarCanvas({
           className="overflow-auto max-h-[72vh] mizan-scroll"
           style={{ backgroundColor: 'var(--cal-surface)' }}
         >
-          <div className={mode === 'week' ? 'min-w-[840px]' : 'w-full'}>
+          <div className={mode === 'week' ? 'min-w-[640px]' : 'w-full'}>
             {/* Sticky Day Columns Header */}
             <div
               className="grid sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 backdrop-blur-md"

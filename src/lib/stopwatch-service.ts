@@ -12,6 +12,13 @@ import {
 import { ensureSeeded } from '@/db/seed';
 import { expandRecurringBlocksForDate } from './calendar-service';
 import { selectMatchingStudyPlanBlockId } from './calendar-sync';
+import {
+  applyShiftedDayToPrayerDay,
+  getActiveShiftedDay,
+  getLogicalMinutes,
+  parseStoredShiftedDay,
+  resolveEffectiveDateKey,
+} from './day-window';
 import { ensurePrayerDay, type PrayerDayResult } from './prayer-day-service';
 import { runXpHookBestEffort, syncStudyDayXp } from './xp-engine';
 import {
@@ -20,7 +27,6 @@ import {
   computeBoundedSessionEnd,
   computeBoundedSessionSeconds,
   getCairoDateKey,
-  getCairoMinutes,
 } from './time';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -59,6 +65,8 @@ export interface StopwatchServiceOptions {
   db?: Database;
   fetchImpl?: typeof fetch;
   now?: Date;
+  /** Explicit end of the logical day, used when finalizing a shifted day at Fajr. */
+  dayEndAt?: Date;
 }
 
 export interface StopwatchSessionInput {
@@ -109,6 +117,9 @@ export interface StopwatchSnapshot {
   isBlock4Protected: boolean;
   activeSession: StopwatchSessionItem | null;
   sessions: StopwatchSessionItem[];
+  shiftedDayActive?: boolean;
+  shiftedDayStartedAt?: string | null;
+  shiftedDayEndsAt?: string | null;
 }
 
 export interface LockCloseResult {
@@ -426,23 +437,33 @@ function mapSessionRow(
 }
 
 /**
- * Loads the cloud stopwatch snapshot for `dateKey` (defaults to today in Africa/Cairo),
+ * Loads the cloud stopwatch snapshot for `dateKey` (defaults to the effective logical day),
  * including lock status, XP total in seconds, current 5-Block metadata, and resolved subjects.
+ * While a shifted «ابدأ من الآن» window is active, the logical day stays on its start date
+ * across midnight and uses the compact window schedule.
  */
 export async function getStopwatchSnapshot(
   dateKey?: string,
   options: StopwatchServiceOptions = {}
 ): Promise<StopwatchSnapshot> {
   const now = options.now ?? new Date();
-  const todayDateKey = getCairoDateKey(now);
-  const targetDateKey = dateKey !== undefined ? assertValidDateKey(dateKey) : todayDateKey;
   const db = options.db ?? getDb();
 
   await ensureSeeded(db);
 
+  const settingsRows = await db
+    .select()
+    .from(appSettings)
+    .where(eq(appSettings.id, 1))
+    .limit(1);
+  const settingsRow = settingsRows[0];
+  const storedShifted = parseStoredShiftedDay(settingsRow);
+  const activeShifted = getActiveShiftedDay(storedShifted, now);
+  const todayDateKey = resolveEffectiveDateKey(now, activeShifted);
+  const targetDateKey = dateKey !== undefined ? assertValidDateKey(dateKey) : todayDateKey;
+
   const isTargetToday = targetDateKey === todayDateKey;
-  const [settingsRows, subjectRows, rawSessions, reportRow, prayerDay] = await Promise.all([
-    db.select().from(appSettings).where(eq(appSettings.id, 1)).limit(1),
+  const [subjectRows, rawSessions, reportRow, basePrayerDay] = await Promise.all([
     db.select().from(subjects).orderBy(asc(subjects.sortOrder), asc(subjects.name)),
     db
       .select()
@@ -455,10 +476,13 @@ export async function getStopwatchSnapshot(
       : Promise.resolve(null),
   ]);
 
-  const settingsRow = settingsRows[0];
   const dailyXpTargetMin = settingsRow?.dailyXpTargetMin ?? 360;
   const subjectMap = new Map(subjectRows.map((s) => [s.id, s]));
   const reportSentAt = reportRow?.sentAt ?? null;
+  const prayerDay =
+    basePrayerDay && storedShifted
+      ? applyShiftedDayToPrayerDay(basePrayerDay, storedShifted)
+      : basePrayerDay;
 
   const sortedRaw = [...rawSessions].sort(
     (a, b) => a.startedAt.getTime() - b.startedAt.getTime()
@@ -470,7 +494,7 @@ export async function getStopwatchSnapshot(
   const todayXpSeconds = sessions.reduce((acc, s) => acc + s.durationSeconds, 0);
 
   const currentBlockCode = prayerDay
-    ? resolveBlockCodeForMinute(prayerDay, getCairoMinutes(now))
+    ? resolveBlockCodeForMinute(prayerDay, getLogicalMinutes(now, todayDateKey))
     : null;
   const isBlock4Protected = isTargetToday && currentBlockCode === 'block_4';
   const isLocked = targetDateKey < todayDateKey || Boolean(reportRow);
@@ -484,6 +508,9 @@ export async function getStopwatchSnapshot(
     isBlock4Protected,
     activeSession,
     sessions,
+    shiftedDayActive: Boolean(activeShifted),
+    shiftedDayStartedAt: activeShifted?.startedAt.toISOString() ?? null,
+    shiftedDayEndsAt: activeShifted?.endsAt.toISOString() ?? null,
   };
 }
 
@@ -497,9 +524,17 @@ export async function startStopwatch(
   options: StopwatchServiceOptions = {}
 ): Promise<StopwatchSnapshot> {
   const db = options.db ?? getDb();
-  const todayDateKey = getCairoDateKey(now);
 
   await ensureSeeded(db);
+
+  const settingsRows = await db
+    .select()
+    .from(appSettings)
+    .where(eq(appSettings.id, 1))
+    .limit(1);
+  const activeShifted = getActiveShiftedDay(parseStoredShiftedDay(settingsRows[0]), now);
+  const todayDateKey = resolveEffectiveDateKey(now, activeShifted);
+  const nowMinutes = getLogicalMinutes(now, todayDateKey);
 
   const subjectId = normalizeSubjectId(input.subjectId);
   const explicitCalendarBlockId = normalizeOptionalCalendarBlockId(input.calendarBlockId);
@@ -515,7 +550,7 @@ export async function startStopwatch(
         await resolveCalendarBlockIdForSession(
           db,
           todayDateKey,
-          getCairoMinutes(now),
+          nowMinutes,
           subjectId,
           explicitCalendarBlockId
         );
@@ -525,7 +560,7 @@ export async function startStopwatch(
     await closeOrphanOpenSession(db, existingOpen, now);
   }
 
-  const [prayerDay, calendarBlockId] = await Promise.all([
+  const [basePrayerDay, calendarBlockId] = await Promise.all([
     ensurePrayerDay(todayDateKey, {
       db,
       fetchImpl: options.fetchImpl,
@@ -533,12 +568,16 @@ export async function startStopwatch(
     resolveCalendarBlockIdForSession(
       db,
       todayDateKey,
-      getCairoMinutes(now),
+      nowMinutes,
       subjectId,
       explicitCalendarBlockId
     ),
   ]);
-  const blockCode = resolveBlockCodeForMinute(prayerDay, getCairoMinutes(now));
+  const prayerDay =
+    activeShifted && activeShifted.dateKey === todayDateKey
+      ? applyShiftedDayToPrayerDay(basePrayerDay, activeShifted)
+      : basePrayerDay;
+  const blockCode = resolveBlockCodeForMinute(prayerDay, nowMinutes);
 
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
@@ -580,9 +619,18 @@ export async function pauseStopwatch(
   options: StopwatchServiceOptions = {}
 ): Promise<StopwatchSnapshot> {
   const db = options.db ?? getDb();
-  const todayDateKey = getCairoDateKey(now);
 
   await ensureSeeded(db);
+
+  const settingsRows = await db
+    .select()
+    .from(appSettings)
+    .where(eq(appSettings.id, 1))
+    .limit(1);
+  const todayDateKey = resolveEffectiveDateKey(
+    now,
+    getActiveShiftedDay(parseStoredShiftedDay(settingsRows[0]), now)
+  );
 
   const openRow = await findOpenStudySession(db);
   if (!openRow) {
@@ -619,9 +667,16 @@ export async function lapStopwatch(
   options: StopwatchServiceOptions = {}
 ): Promise<StopwatchSnapshot> {
   const db = options.db ?? getDb();
-  const todayDateKey = getCairoDateKey(now);
 
   await ensureSeeded(db);
+
+  const settingsRows = await db
+    .select()
+    .from(appSettings)
+    .where(eq(appSettings.id, 1))
+    .limit(1);
+  const activeShifted = getActiveShiftedDay(parseStoredShiftedDay(settingsRows[0]), now);
+  const todayDateKey = resolveEffectiveDateKey(now, activeShifted);
 
   const openRow = await findOpenStudySession(db);
   if (!openRow) {
@@ -640,6 +695,7 @@ export async function lapStopwatch(
 
   const effectiveNow =
     now.getTime() < openRow.startedAt.getTime() ? openRow.startedAt : now;
+  const effectiveMinutes = getLogicalMinutes(effectiveNow, openRow.date);
 
   const sameSubjectAsOpen = subjectId === openRow.subjectId;
   const targetBlockArg =
@@ -649,7 +705,7 @@ export async function lapStopwatch(
         ? openRow.calendarBlockId
         : undefined;
 
-  const [prayerDay, calendarBlockId] = await Promise.all([
+  const [basePrayerDay, calendarBlockId] = await Promise.all([
     ensurePrayerDay(openRow.date, {
       db,
       fetchImpl: options.fetchImpl,
@@ -657,12 +713,16 @@ export async function lapStopwatch(
     resolveCalendarBlockIdForSession(
       db,
       openRow.date,
-      getCairoMinutes(effectiveNow),
+      effectiveMinutes,
       subjectId,
       targetBlockArg
     ),
   ]);
-  const blockCode = resolveBlockCodeForMinute(prayerDay, getCairoMinutes(effectiveNow));
+  const prayerDay =
+    activeShifted && activeShifted.dateKey === openRow.date
+      ? applyShiftedDayToPrayerDay(basePrayerDay, activeShifted)
+      : basePrayerDay;
+  const blockCode = resolveBlockCodeForMinute(prayerDay, effectiveMinutes);
 
   const effectiveNowIso = effectiveNow.toISOString();
   const cteQuery = sql`
@@ -732,9 +792,16 @@ export async function addManualAdjustment(
 ): Promise<StopwatchSnapshot> {
   const db = options.db ?? getDb();
   const now = options.now ?? new Date();
-  const todayDateKey = getCairoDateKey(now);
 
   await ensureSeeded(db);
+
+  const settingsRows = await db
+    .select()
+    .from(appSettings)
+    .where(eq(appSettings.id, 1))
+    .limit(1);
+  const activeShifted = getActiveShiftedDay(parseStoredShiftedDay(settingsRows[0]), now);
+  const todayDateKey = resolveEffectiveDateKey(now, activeShifted);
 
   const dateKey = assertValidDateKey(input.dateKey);
   const hasReport = await hasDailyReportForDate(db, dateKey);
@@ -760,7 +827,7 @@ export async function addManualAdjustment(
     throw new ValidationError('Cannot log manual study time in the future');
   }
 
-  const [prayerDay, calendarBlockId] = await Promise.all([
+  const [basePrayerDay, calendarBlockId] = await Promise.all([
     ensurePrayerDay(dateKey, {
       db,
       fetchImpl: options.fetchImpl,
@@ -773,6 +840,10 @@ export async function addManualAdjustment(
       explicitCalendarBlockId
     ),
   ]);
+  const prayerDay =
+    activeShifted && activeShifted.dateKey === dateKey
+      ? applyShiftedDayToPrayerDay(basePrayerDay, activeShifted)
+      : basePrayerDay;
   const blockCode = resolveBlockCodeForMinute(prayerDay, normalized.startMin);
 
   await db.insert(studySessions).values({
@@ -801,9 +872,18 @@ export async function heartbeatStopwatch(
   options: StopwatchServiceOptions = {}
 ): Promise<StopwatchSnapshot> {
   const db = options.db ?? getDb();
-  const todayDateKey = getCairoDateKey(now);
 
   await ensureSeeded(db);
+
+  const settingsRows = await db
+    .select()
+    .from(appSettings)
+    .where(eq(appSettings.id, 1))
+    .limit(1);
+  const todayDateKey = resolveEffectiveDateKey(
+    now,
+    getActiveShiftedDay(parseStoredShiftedDay(settingsRows[0]), now)
+  );
 
   const openRow = await findOpenStudySession(db);
   if (openRow && openRow.date >= todayDateKey) {
@@ -841,14 +921,18 @@ export async function lockAndCloseAtReportTime(
 
   let autoPaused = false;
   if (openForDay) {
-    const todayDateKey = getCairoDateKey(now);
-    const boundedEnd = computeBoundedSessionEnd(
-      validDateKey,
-      openForDay.startedAt,
-      null,
-      now,
-      todayDateKey
-    );
+    const todayDateKey = options.dayEndAt
+      ? validDateKey
+      : getCairoDateKey(now);
+    const boundedEnd = options.dayEndAt
+      ? new Date(Math.min(options.dayEndAt.getTime(), now.getTime()))
+      : computeBoundedSessionEnd(
+          validDateKey,
+          openForDay.startedAt,
+          null,
+          now,
+          todayDateKey
+        );
     const effectiveEnd =
       boundedEnd.getTime() < openForDay.startedAt.getTime() ? openForDay.startedAt : boundedEnd;
     const updated = await db

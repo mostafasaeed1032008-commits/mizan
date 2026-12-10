@@ -137,6 +137,68 @@ export function computeFiveBlocks(
   };
 }
 
+/**
+ * Builds the compact schedule for a day started manually via «ابدأ من الآن».
+ * Wake = the moment the user pressed the button, sleep/end = the following Fajr,
+ * so only the blocks that still fit before Fajr are produced. Prayer buffers are
+ * limited to the prayers that fall inside the window.
+ */
+export function computeShiftedBlocks(
+  today: PrayerMinutes,
+  windowStartMin: number,
+  windowEndMin: number
+): { blocks: DailyBlock[]; prayerBuffers: PrayerBuffer[] } {
+  const startMin = Math.max(0, Math.trunc(windowStartMin));
+  const endMin = Math.max(startMin, Math.trunc(windowEndMin));
+
+  const candidates: DailyBlock[] = [
+    {
+      code: 'block_1',
+      title: 'بداية اليوم من الآن — مذاكرة عميقة',
+      startMin,
+      endMin: Math.min(today.dhuhr - 15, endMin),
+      priority: 'critical',
+      accountability: 'strict',
+    },
+    {
+      code: 'block_2',
+      title: 'الظهر والغداء والمراجعة',
+      startMin: Math.max(startMin, today.dhuhr),
+      endMin: Math.min(today.asr - 15, endMin),
+      priority: 'normal',
+      accountability: 'subblock_only',
+    },
+    {
+      code: 'block_3',
+      title: 'المذاكرة والمراجعة حتى الفجر',
+      startMin: Math.max(startMin, today.asr),
+      endMin,
+      priority: 'high',
+      accountability: 'strict',
+    },
+  ];
+
+  const blocks = candidates.filter((block) => block.endMin > block.startMin);
+
+  const bufferAnchors: ReadonlyArray<{ name: PrayerBuffer['name']; startMin: number }> = [
+    { name: 'fajr', startMin: today.fajr },
+    { name: 'dhuhr', startMin: today.dhuhr },
+    { name: 'asr', startMin: today.asr },
+    { name: 'maghrib', startMin: today.maghrib },
+    { name: 'isha', startMin: today.isha },
+  ];
+
+  const prayerBuffers = bufferAnchors
+    .filter((buffer) => buffer.startMin >= startMin && buffer.startMin < endMin)
+    .map((buffer) => ({
+      name: buffer.name,
+      startMin: buffer.startMin,
+      endMin: buffer.startMin + PRAYER_BUFFER_DURATION_MIN,
+    }));
+
+  return { blocks, prayerBuffers };
+}
+
 function intersectInterval(a: Interval, b: Interval): Interval | null {
   const startMin = Math.max(a.startMin, b.startMin);
   const endMin = Math.min(a.endMin, b.endMin);

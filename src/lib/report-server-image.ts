@@ -67,21 +67,21 @@ export async function renderServerReportCardPng(
   );
   const { regular, bold } = loadCairoFonts();
 
-  const accentHex = metrics.isExcused ? '#f59e0b' : '#10b981';
-  const accentTextHex = metrics.isExcused ? '#fcd34d' : '#6ee7b7';
+  const accentHex = metrics.isExcused ? '#f59e0b' : '#7fc8a9';
+  const accentTextHex = metrics.isExcused ? '#fcd34d' : '#c9ecdc';
   const accentBorderHex = metrics.isExcused
     ? 'rgba(245,158,11,0.45)'
-    : 'rgba(16,185,129,0.45)';
+    : 'rgba(127,200,169,0.45)';
   const accentBgHex = metrics.isExcused
     ? 'rgba(245,158,11,0.14)'
-    : 'rgba(16,185,129,0.14)';
+    : 'rgba(127,200,169,0.14)';
 
   const hasSubjects = metrics.subjects.length > 0;
   const hasExcuse = metrics.isExcused;
   const hasExtra = metrics.extraMinutes > 0;
   const neglectLines = metrics.neglectItems.slice(0, 2);
   const height =
-    570 +
+    604 +
     (hasExcuse ? 56 : 0) +
     (hasSubjects ? 54 : 0) +
     (hasExtra ? 34 : 0) +
@@ -96,10 +96,10 @@ export async function renderServerReportCardPng(
         width: '100%',
         height: '100%',
         display: 'flex',
-        backgroundColor: '#090e1a',
+        backgroundColor: '#08110d',
         padding: '32px',
         fontFamily: 'Cairo',
-        color: '#f8fafc',
+        color: '#f6f2e7',
         direction: 'ltr',
       },
     },
@@ -112,8 +112,8 @@ export async function renderServerReportCardPng(
           display: 'flex',
           flexDirection: 'column',
           justifyContent: 'space-between',
-          backgroundColor: '#101829',
-          border: '1px solid #22314d',
+          backgroundColor: '#0f1c17',
+          border: '1px solid #263b32',
           borderRadius: '28px',
           padding: '34px 38px',
         },
@@ -148,9 +148,9 @@ export async function renderServerReportCardPng(
                 width: '52px',
                 height: '52px',
                 borderRadius: '16px',
-                backgroundColor: 'rgba(16,185,129,0.15)',
-                border: '1.5px solid rgba(52,211,153,0.45)',
-                color: '#34d399',
+                backgroundColor: 'rgba(127,200,169,0.15)',
+                border: '1.5px solid rgba(127,200,169,0.45)',
+                color: '#7fc8a9',
                 fontSize: '26px',
                 fontWeight: 700,
                 display: 'flex',
@@ -172,7 +172,7 @@ export async function renderServerReportCardPng(
             rtlTextRow('ميزان • التقرير اليومي', {
               fontSize: '24px',
               fontWeight: 700,
-              color: '#f8fafc',
+              color: '#f6f2e7',
             }),
             createElement(
               'div',
@@ -184,10 +184,10 @@ export async function renderServerReportCardPng(
                   gap: '8px',
                   marginTop: '2px',
                   fontSize: '15px',
-                  color: '#94a3b8',
+                  color: '#9aaba2',
                 },
               },
-              rtlTextRow(metrics.arabicDateLabel, { fontSize: '15px', color: '#94a3b8' }, 5),
+              rtlTextRow(metrics.arabicDateLabel, { fontSize: '15px', color: '#9aaba2' }, 5),
               createElement('span', null, '•'),
               createElement('span', null, metrics.dateKey)
             )
@@ -232,14 +232,14 @@ export async function renderServerReportCardPng(
                     display: 'flex',
                     padding: '7px 14px',
                     borderRadius: '999px',
-                    backgroundColor: '#1e293b',
-                    border: '1px solid #334155',
-                    color: '#cbd5e1',
+                    backgroundColor: '#172a23',
+                    border: '1px solid #2b4438',
+                    color: '#d3dcd6',
                     fontSize: '14px',
                     fontWeight: 700,
                   },
                 },
-                rtlTextRow('معتمد', { fontSize: '14px', fontWeight: 700, color: '#cbd5e1' })
+                rtlTextRow('معتمد', { fontSize: '14px', fontWeight: 700, color: '#d3dcd6' })
               )
             : null
         )
@@ -276,8 +276,8 @@ export async function renderServerReportCardPng(
           style: {
             display: 'flex',
             flexDirection: 'column',
-            backgroundColor: '#162136',
-            border: '1px solid #293957',
+            backgroundColor: '#12231c',
+            border: '1px solid #2b4438',
             borderRadius: '22px',
             padding: '22px 26px',
             gap: '14px',
@@ -293,10 +293,10 @@ export async function renderServerReportCardPng(
               alignItems: 'center',
             },
           },
-            rtlTextRow('صافي المذاكرة الفردية', {
+            rtlTextRow('عدّاد المذاكرة', {
               fontSize: '17px',
               fontWeight: 700,
-              color: '#cbd5e1',
+              color: '#d3dcd6',
             }),
           createElement(
             'span',
@@ -326,14 +326,13 @@ export async function renderServerReportCardPng(
           },
           createElement(
             'span',
-            { style: { fontSize: '56px', fontWeight: 700, color: '#ffffff', lineHeight: 1.05 } },
-            metrics.xpLabel
-          ),
-          createElement(
-            'span',
-            { style: { fontSize: '24px', fontWeight: 400, color: '#94a3b8' } },
-            `/ ${metrics.targetLabel}`
+            { style: { fontSize: '56px', fontWeight: 700, color: '#f6f2e7', lineHeight: 1.05 } },
+            metrics.scoreLabel
           )
+        ),
+        rtlTextRow(
+          `المذاكرة الفعلية: ${metrics.xpLabel} / ${metrics.targetLabel} • ${metrics.percentage}%`,
+          { fontSize: '16px', fontWeight: 600, color: '#9aaba2' }
         ),
         createElement(
           'div',
@@ -382,8 +381,8 @@ export async function renderServerReportCardPng(
                     gap: '8px',
                     padding: '7px 14px',
                     borderRadius: '14px',
-                    backgroundColor: '#152034',
-                    border: '1px solid #273754',
+                    backgroundColor: '#12231c',
+                    border: '1px solid #2b4438',
                     fontSize: '15px',
                     fontWeight: 700,
                   },
@@ -398,12 +397,12 @@ export async function renderServerReportCardPng(
                 }),
                 rtlTextRow(
                   truncateCanvasLabel(subj.name, 20),
-                  { fontSize: '15px', fontWeight: 700, color: '#e2e8f0' },
+                  { fontSize: '15px', fontWeight: 700, color: '#e7efe9' },
                   5
                 ),
                 createElement(
                   'span',
-                  { style: { color: '#94a3b8', fontSize: '14px', fontWeight: 700 } },
+                  { style: { color: '#9aaba2', fontSize: '14px', fontWeight: 700 } },
                   subj.timeLabel
                 )
               )
@@ -431,15 +430,15 @@ export async function renderServerReportCardPng(
                 display: 'flex',
                 flexDirection: 'column',
                 alignItems: 'flex-end',
-                backgroundColor: '#152034',
-                border: '1px solid #273754',
+                backgroundColor: '#12231c',
+                border: '1px solid #2b4438',
                 borderRadius: '18px',
                 padding: '16px 18px',
                 gap: '8px',
               },
             },
-            rtlTextRow(blk.title, { fontSize: '16px', fontWeight: 700, color: '#e2e8f0' }),
-            rtlTextRow(blk.subtitle, { fontSize: '13px', fontWeight: 400, color: '#94a3b8' }),
+            rtlTextRow(blk.title, { fontSize: '16px', fontWeight: 700, color: '#e7efe9' }),
+            rtlTextRow(blk.subtitle, { fontSize: '13px', fontWeight: 400, color: '#9aaba2' }),
             createElement(
               'div',
               {
@@ -452,12 +451,12 @@ export async function renderServerReportCardPng(
               },
               createElement(
                 'span',
-                { style: { fontSize: '26px', fontWeight: 700, color: '#ffffff' } },
+                { style: { fontSize: '26px', fontWeight: 700, color: '#f6f2e7' } },
                 String(blk.minutes)
               ),
               createElement(
                 'span',
-                { style: { fontSize: '14px', fontWeight: 400, color: '#94a3b8' } },
+                { style: { fontSize: '14px', fontWeight: 400, color: '#9aaba2' } },
                 'دقيقة'
               )
             ),
@@ -499,17 +498,17 @@ export async function renderServerReportCardPng(
             rtlTextRow('وقت إضافي خارج البلوكات', {
               fontSize: '14px',
               fontWeight: 700,
-              color: '#94a3b8',
+              color: '#9aaba2',
             }, 4),
             createElement(
               'span',
-              { style: { fontSize: '14px', fontWeight: 700, color: '#6ee7b7' } },
+              { style: { fontSize: '14px', fontWeight: 700, color: '#c9ecdc' } },
               `+${metrics.extraMinutes}`
             ),
             rtlTextRow('دقيقة', {
               fontSize: '14px',
               fontWeight: 700,
-              color: '#94a3b8',
+              color: '#9aaba2',
             }, 4)
           )
         : null,
@@ -525,8 +524,8 @@ export async function renderServerReportCardPng(
             alignItems: 'center',
             padding: '14px 18px',
             borderRadius: '18px',
-            backgroundColor: '#152034',
-            border: '1px solid #273754',
+            backgroundColor: '#12231c',
+            border: '1px solid #2b4438',
           },
         },
         createElement(
@@ -538,14 +537,14 @@ export async function renderServerReportCardPng(
               alignItems: 'center',
               gap: '8px',
               fontSize: '14px',
-              color: '#cbd5e1',
+              color: '#d3dcd6',
               fontWeight: 700,
             },
           },
-          rtlTextRow('استيقاظ', { fontSize: '14px', fontWeight: 700, color: '#cbd5e1' }),
+          rtlTextRow('استيقاظ', { fontSize: '14px', fontWeight: 700, color: '#d3dcd6' }),
           createElement('span', null, metrics.wakeLabel),
           createElement('span', null, '•'),
-          rtlTextRow('نوم', { fontSize: '14px', fontWeight: 700, color: '#cbd5e1' }),
+          rtlTextRow('نوم', { fontSize: '14px', fontWeight: 700, color: '#d3dcd6' }),
           createElement('span', null, metrics.sleepLabel)
         ),
         rtlTextRow(
@@ -555,7 +554,7 @@ export async function renderServerReportCardPng(
           {
             fontSize: '14px',
             fontWeight: 700,
-            color: metrics.neglectCount > 0 ? '#fca5a5' : '#6ee7b7',
+            color: metrics.neglectCount > 0 ? '#f3c4b9' : '#c9ecdc',
           }
         )
       ),
@@ -575,7 +574,7 @@ export async function renderServerReportCardPng(
             neglectLines.map((item) =>
               rtlTextRow(
                 `${item.timeLabel} (${item.blockLabel}) — ${item.minutesMissed} د: ${truncateCanvasLabel(item.reason, 36)}`,
-                { fontSize: '13px', fontWeight: 400, color: '#fca5a5' },
+                { fontSize: '13px', fontWeight: 400, color: '#f3c4b9' },
                 5
               )
             )
@@ -590,7 +589,7 @@ export async function renderServerReportCardPng(
             display: 'flex',
             justifyContent: 'center',
             fontSize: '13px',
-            color: '#64748b',
+            color: '#6b7a72',
           },
         },
         'mizan-accountability.vercel.app'

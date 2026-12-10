@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   AlertOctagon,
   Archive,
@@ -10,7 +10,6 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
-  CircleCheck,
   Clock,
   Copy,
   Download,
@@ -25,7 +24,6 @@ import {
   RotateCcw,
   Send,
   Settings2,
-  ShieldAlert,
   ShieldCheck,
   Smartphone,
   Trash2,
@@ -497,6 +495,15 @@ export function ReportsAndSettingsView({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [pairErr, setPairErr] = useState<string | null>(null);
 
+  // Direct Telegram Chat ID linking (no pairing code required)
+  const [userChatIdInput, setUserChatIdInput] = useState('');
+  const [friendChatIdInput, setFriendChatIdInput] = useState('');
+  const [chatLinkBusy, setChatLinkBusy] = useState<'user' | 'friend' | null>(null);
+  const [chatLinkMsg, setChatLinkMsg] = useState<{
+    kind: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
   // Web push feedback
   const [pushBusy, setPushBusy] = useState(false);
   const [pushMsg, setPushMsg] = useState<{ kind: 'success' | 'error'; text: string } | null>(null);
@@ -520,6 +527,50 @@ export function ReportsAndSettingsView({
   const [waErr, setWaErr] = useState<string | null>(null);
 
   const whatsappFriends = settings?.whatsappFriendsJson ?? [];
+
+  useEffect(() => {
+    // Keep the editable field in sync when the server settings row arrives/changes.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setUserChatIdInput(settings?.userTelegramChatId ?? '');
+  }, [settings?.userTelegramChatId]);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setFriendChatIdInput(settings?.friendTelegramChatId ?? '');
+  }, [settings?.friendTelegramChatId]);
+
+  async function saveChatId(target: 'user' | 'friend', rawValue: string) {
+    setPairErr(null);
+    setChatLinkMsg(null);
+    const trimmed = rawValue.trim();
+    if (trimmed.length > 0 && !/^-?\d{5,20}$/.test(trimmed)) {
+      setChatLinkMsg({
+        kind: 'error',
+        text: 'Chat ID يجب أن يكون أرقاماً فقط (مثال: 123456789).',
+      });
+      return;
+    }
+
+    setChatLinkBusy(target);
+    try {
+      const field = target === 'user' ? 'userTelegramChatId' : 'friendTelegramChatId';
+      await onSaveSettings({ [field]: trimmed.length > 0 ? trimmed : null });
+      setChatLinkMsg({
+        kind: 'success',
+        text:
+          trimmed.length > 0
+            ? `تم ربط ${target === 'user' ? 'حسابك' : 'صديقك'} وتفعيل الإرسال التلقائي ✓`
+            : 'تم فك الربط وحذف Chat ID.',
+      });
+    } catch (error) {
+      setChatLinkMsg({
+        kind: 'error',
+        text: error instanceof Error ? error.message : 'تعذر حفظ Chat ID',
+      });
+    } finally {
+      setChatLinkBusy(null);
+    }
+  }
 
   async function handleAddWhatsAppFriend(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -718,176 +769,128 @@ export function ReportsAndSettingsView({
     : describeMonitoringAction(monitoringStatus.lastAction);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {/* 0. Accountability & Monitoring Control Center */}
-      <section className="rounded-2xl mizan-card p-5 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="space-y-1">
-            <h2 className="text-base font-extrabold flex items-center gap-2">
-              <ShieldCheck className="h-5 w-5 text-[var(--tone-emerald-strong)]" />
-              <span>مركز المتابعة والمحاسبة</span>
-            </h2>
-            <p className="text-xs text-[var(--text-muted)] leading-relaxed max-w-2xl">
-              الميزان يفحص وضعك تلقائيًا كل 5 دقائق طالما لوحة التحكم مفتوحة، ويُرسل
-              التنبيه عبر تيليجرام وWeb Push. التصعيد لصديقك يحدث عند تجاهل تنبيه
-              البلوك الأول لمدة 15 دقيقة.
-            </p>
+      <section className="rounded-2xl mizan-card p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <ShieldCheck className="h-4 w-4 shrink-0 text-[var(--tone-emerald-strong)]" />
+            <h2 className="text-sm font-extrabold truncate">مركز المتابعة</h2>
+            <span
+              className={`px-2 py-0.5 rounded-full border text-[11px] font-bold ${monitoringToneClass(monitoringTone)}`}
+            >
+              {monitoringLabel}
+            </span>
+            {monitoringStatus.lastCheckedAt && (
+              <span
+                className="hidden sm:flex text-[11px] text-[var(--text-muted)] tabular-nums items-center gap-1"
+                title="وقت آخر فحص"
+              >
+                <Clock className="h-3 w-3" />
+                {formatMonitoringTime(monitoringStatus.lastCheckedAt)}
+              </span>
+            )}
           </div>
           <button
             type="button"
             data-testid="monitoring-check-now-btn"
             disabled={monitoringBusy || monitoringStatus.running}
             onClick={() => void handleMonitoringCheckClick()}
-            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+            className="px-3 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] text-[11px] font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
           >
             {monitoringBusy || monitoringStatus.running ? (
-              <LoaderCircle className="h-4 w-4 animate-spin" />
+              <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
             ) : (
-              <RefreshCw className="h-4 w-4" />
+              <RefreshCw className="h-3.5 w-3.5" />
             )}
             <span>{monitoringBusy || monitoringStatus.running ? 'جارٍ الفحص...' : 'فحص الآن'}</span>
           </button>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-          <div className={`rounded-xl p-4 space-y-2 ${monitoringToneClass(monitoringTone)}`}>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-extrabold">نتيجة آخر فحص</span>
-              <span className="text-[11px] opacity-80 tabular-nums flex items-center gap-1">
-                <Clock className="h-3 w-3" />
-                {formatMonitoringTime(monitoringStatus.lastCheckedAt)}
-              </span>
-            </div>
-            <p className="text-sm font-bold flex items-center gap-1.5">
-              {monitoringTone === 'success' ? (
-                <CircleCheck className="h-4 w-4 shrink-0" />
-              ) : (
-                <ShieldAlert className="h-4 w-4 shrink-0" />
-              )}
-              <span>{monitoringLabel}</span>
-            </p>
-            {monitoringStatus.lastError ? (
-              <p className="text-xs leading-relaxed">{monitoringStatus.lastError}</p>
-            ) : (
-              <p className="text-[11px] leading-relaxed opacity-85">
-                {monitoringStatus.lastCheckedAt
-                  ? 'الفحص القادم سيتم تلقائيًا خلال 5 دقائق. يمكنك الضغط على «فحص الآن» في أي وقت.'
-                  : 'اضغط «فحص الآن» لتشغيل أول فحص فوري.'}
-              </p>
-            )}
-          </div>
-
-          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-4 space-y-2.5">
-            <p className="text-xs font-extrabold">قنوات الوصول والتصعيد</p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
-              <span
-                className={`rounded-lg px-2.5 py-2 flex items-center gap-1.5 font-semibold ${
-                  userPaired ? 'tone-emerald' : 'tone-amber'
-                }`}
-              >
-                {userPaired ? (
-                  <UserRoundCheck className="h-3.5 w-3.5" />
-                ) : (
-                  <UserRoundX className="h-3.5 w-3.5" />
-                )}
-                <span>حسابك على تيليجرام: {userPaired ? 'مربوط' : 'غير مربوط'}</span>
-              </span>
-
-              <span
-                className={`rounded-lg px-2.5 py-2 flex items-center gap-1.5 font-semibold ${
-                  friendPaired ? 'tone-emerald' : 'tone-amber'
-                }`}
-              >
-                {friendPaired ? (
-                  <UserRoundCheck className="h-3.5 w-3.5" />
-                ) : (
-                  <UserRoundX className="h-3.5 w-3.5" />
-                )}
-                <span>صديق التصعيد: {friendPaired ? 'مربوط' : 'غير مربوط'}</span>
-              </span>
-
-              <span
-                className={`rounded-lg px-2.5 py-2 flex items-center gap-1.5 font-semibold ${
-                  pushDeviceCount > 0 ? 'tone-emerald' : 'tone-amber'
-                }`}
-              >
-                <Smartphone className="h-3.5 w-3.5" />
-                <span>أجهزة الإشعارات: {pushDeviceCount}</span>
-              </span>
-
-              <span
-                className={`rounded-lg px-2.5 py-2 flex items-center gap-1.5 font-semibold ${
-                  pushStatus?.currentDeviceSubscribed === true
-                    ? 'tone-emerald'
-                    : pushStatus?.currentDeviceSubscribed === false
-                      ? 'tone-amber'
-                      : 'border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]'
-                }`}
-              >
-                <Bell className="h-3.5 w-3.5" />
-                <span>
-                  هذا الجهاز:{' '}
-                  {pushStatus?.currentDeviceSubscribed === true
-                    ? 'مفعّل'
-                    : pushStatus?.currentDeviceSubscribed === false
-                      ? 'غير مفعّل'
-                      : 'غير معروف'}
-                </span>
-              </span>
-            </div>
-
-            {!channelReady && (
-              <p className="rounded-lg border tone-red px-3 py-2 text-[11px] leading-relaxed">
-                لا توجد قناة تنبيه جاهزة. اربط تيليجرام أو فعّل تنبيهات هذا الجهاز من
-                بطاقة «تنبيهات هذا الجهاز» بالأسفل، وإلا لن تصلك أي متابعة.
-              </p>
-            )}
-            {channelReady && !friendPaired && (
-              <p className="rounded-lg border tone-amber px-3 py-2 text-[11px] leading-relaxed">
-                تنبيهاتك الشخصية تعمل، لكن التصعيد في البلوك الأول لن يصل لصديقك قبل
-                ربط حسابه من بطاقة تيليجرام بالأسفل.
-              </p>
-            )}
-          </div>
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          <span
+            className={`rounded-full px-2.5 py-1 flex items-center gap-1.5 font-semibold ${
+              userPaired ? 'tone-emerald' : 'tone-amber'
+            }`}
+          >
+            {userPaired ? <UserRoundCheck className="h-3.5 w-3.5" /> : <UserRoundX className="h-3.5 w-3.5" />}
+            <span>حسابك: {userPaired ? 'مربوط' : 'غير مربوط'}</span>
+          </span>
+          <span
+            className={`rounded-full px-2.5 py-1 flex items-center gap-1.5 font-semibold ${
+              friendPaired ? 'tone-emerald' : 'tone-amber'
+            }`}
+          >
+            {friendPaired ? <UserRoundCheck className="h-3.5 w-3.5" /> : <UserRoundX className="h-3.5 w-3.5" />}
+            <span>الصديق: {friendPaired ? 'مربوط' : 'غير مربوط'}</span>
+          </span>
+          <span
+            className={`rounded-full px-2.5 py-1 flex items-center gap-1.5 font-semibold ${
+              pushDeviceCount > 0 ? 'tone-emerald' : 'border border-[var(--border-subtle)] text-[var(--text-muted)]'
+            }`}
+          >
+            <Smartphone className="h-3.5 w-3.5" />
+            <span>{pushDeviceCount} جهاز</span>
+          </span>
+          {pushStatus?.currentDeviceSubscribed === true && (
+            <span className="rounded-full px-2.5 py-1 flex items-center gap-1.5 font-semibold tone-emerald">
+              <Bell className="h-3.5 w-3.5" />
+              <span>الجهاز مفعّل</span>
+            </span>
+          )}
         </div>
+
+        {monitoringStatus.lastError && (
+          <p className="rounded-lg border tone-red px-3 py-2 text-[11px] leading-relaxed">
+            {monitoringStatus.lastError}
+          </p>
+        )}
+
+        {!channelReady && (
+          <p className="rounded-lg border tone-amber px-3 py-2 text-[11px] leading-relaxed">
+            لا توجد قناة تنبيه جاهزة — اربط تيليجرام أو فعّل تنبيهات هذا الجهاز بالأسفل.
+          </p>
+        )}
       </section>
 
       {/* 1. Weekly Solo XP Analytics + Day Navigator */}
-      <section className="rounded-2xl mizan-card p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
+      <section className="rounded-2xl mizan-card p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-base font-extrabold flex items-center gap-2">
-              <BarChart3 className="h-5 w-5 text-[var(--tone-emerald-strong)]" />
-              <span>ملخص المذاكرة الفردية الأسبوعي (7 أيام)</span>
+            <h2 className="text-sm font-extrabold flex items-center gap-2">
+              <BarChart3 className="h-4 w-4 text-[var(--tone-emerald-strong)]" />
+              <span>المذاكرة الأسبوعية</span>
             </h2>
             {reportPreview && (
-              <span className="text-xs text-[var(--text-muted)] tabular-nums">
-                نسبة إنجاز {isViewingHistory ? `${getWeekdayNameArabic(activeReportDate)} ${activeReportDate}` : 'اليوم'}: {reportPreview.percentage}%
+              <span className="px-2 py-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] text-[11px] font-bold tabular-nums text-[var(--tone-emerald-strong)]">
+                {reportPreview.percentage}%
               </span>
             )}
           </div>
 
           {onChangeReportDate && activeReportDate && (
-            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <div className="flex items-center gap-1 text-[11px]">
               <button
                 type="button"
                 onClick={() => onChangeReportDate(addDaysToDateKey(activeReportDate, -1))}
                 aria-label="تقرير اليوم السابق"
-                className="px-2 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] flex items-center gap-1 cursor-pointer"
+                className="p-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] cursor-pointer"
               >
                 <ChevronRight className="h-3.5 w-3.5" />
-                <span>السابق</span>
               </button>
 
-              {yesterdayKey && activeReportDate !== yesterdayKey && (
+              {isViewingHistory && effectiveTodayKey ? (
                 <button
                   type="button"
-                  data-testid="report-jump-yesterday-btn"
-                  onClick={() => onChangeReportDate(yesterdayKey)}
-                  className="px-2.5 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] font-semibold cursor-pointer"
+                  data-testid="report-back-today-btn"
+                  onClick={() => onChangeReportDate(effectiveTodayKey)}
+                  className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-1 cursor-pointer"
                 >
-                  أمس ({getWeekdayNameArabic(yesterdayKey)})
+                  <RotateCcw className="h-3 w-3" />
+                  <span>اليوم</span>
                 </button>
+              ) : (
+                <span className="px-2 py-1 font-semibold text-[var(--text-muted)]">هذا الأسبوع</span>
               )}
 
               <button
@@ -895,28 +898,26 @@ export function ReportsAndSettingsView({
                 disabled={!isViewingHistory}
                 onClick={() => onChangeReportDate(addDaysToDateKey(activeReportDate, 1))}
                 aria-label="تقرير اليوم التالي"
-                className="px-2 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-40 flex items-center gap-1 cursor-pointer"
+                className="p-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-40 cursor-pointer"
               >
-                <span>التالي</span>
                 <ChevronLeft className="h-3.5 w-3.5" />
               </button>
 
-              {isViewingHistory && effectiveTodayKey && (
+              {yesterdayKey && activeReportDate !== yesterdayKey && (
                 <button
                   type="button"
-                  data-testid="report-back-today-btn"
-                  onClick={() => onChangeReportDate(effectiveTodayKey)}
-                  className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-1 cursor-pointer"
+                  data-testid="report-jump-yesterday-btn"
+                  onClick={() => onChangeReportDate(yesterdayKey)}
+                  className="px-2 py-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] font-semibold cursor-pointer"
                 >
-                  <RotateCcw className="h-3 w-3" />
-                  <span>تقرير اليوم</span>
+                  أمس
                 </button>
               )}
             </div>
           )}
         </div>
 
-        <div className="grid grid-cols-7 gap-2 items-end h-44 pt-4">
+        <div className="grid grid-cols-7 gap-1 sm:gap-2 pt-2">
           {weeklyDays.map((day) => {
             const heightPct = Math.max(
               6,
@@ -935,16 +936,16 @@ export function ReportsAndSettingsView({
                 onClick={() => onChangeReportDate?.(day.dateKey)}
                 data-testid={`weekly-bar-${day.dateKey}`}
                 title={`عرض تقرير واسكرين ${getWeekdayNameArabic(day.dateKey)} (${day.dateKey})`}
-                className={`flex flex-col items-center justify-end h-full gap-1.5 rounded-xl px-1 py-1 transition cursor-pointer ${
+                className={`min-w-0 flex flex-col items-center justify-end gap-1 rounded-xl px-0.5 py-2 transition cursor-pointer ${
                   isSelectedDay
                     ? 'bg-emerald-500/10 ring-1 ring-emerald-500/60'
                     : 'hover:bg-[var(--bg-surface-hover)]/60'
                 }`}
               >
-                <div className="text-[11px] font-bold tabular-nums text-[var(--tone-emerald-strong)]">
+                <div className="text-[10px] sm:text-[11px] font-bold tabular-nums text-[var(--tone-emerald-strong)]">
                   {formatSecondsToHHMM(day.soloXpSeconds)}
                 </div>
-                <div className="relative w-full max-w-[44px] h-28 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] flex items-end overflow-hidden">
+                <div className="relative w-full max-w-[40px] h-24 sm:h-28 rounded-xl bg-[var(--bg-surface-elevated)] border border-[var(--border-subtle)] flex items-end overflow-hidden">
                   {/* Target marker line */}
                   <div
                     className="absolute inset-x-0 border-t border-dashed border-amber-500/60 pointer-events-none"
@@ -957,22 +958,28 @@ export function ReportsAndSettingsView({
                     style={{ height: `${heightPct}%` }}
                   />
                 </div>
-                <div className="text-[11px] font-semibold text-center leading-tight">
-                  <div>{getWeekdayNameArabic(day.dateKey)}</div>
-                  <div className="text-[10px] text-[var(--text-muted)] tabular-nums">
+                <div className="w-full text-center leading-tight">
+                  <div className="text-[10px] sm:text-[11px] font-semibold truncate">
+                    {getWeekdayNameArabic(day.dateKey)}
+                  </div>
+                  <div className="text-[9px] sm:text-[10px] text-[var(--text-muted)] tabular-nums">
                     {day.dateKey.slice(5)}
                   </div>
                 </div>
-                {day.neglectCount > 0 && (
-                  <span className="px-1.5 py-0.2 rounded border tone-red text-[10px] font-bold tabular-nums">
-                    {day.neglectCount} إهمال
-                  </span>
-                )}
-                {day.isExcused && (
-                  <span className="px-1.5 py-0.2 rounded border tone-amber text-[10px] font-bold">
-                    عذر
-                  </span>
-                )}
+                <div className="h-4 flex items-center justify-center">
+                  {day.neglectCount > 0 ? (
+                    <span
+                      title={`${day.neglectCount} حالات إهمال`}
+                      className="px-1 py-0.2 rounded border tone-red text-[9px] font-bold tabular-nums whitespace-nowrap"
+                    >
+                      ⚠ {day.neglectCount}
+                    </span>
+                  ) : day.isExcused ? (
+                    <span className="px-1 py-0.2 rounded border tone-amber text-[9px] font-bold">
+                      عذر
+                    </span>
+                  ) : null}
+                </div>
               </button>
             );
           })}
@@ -983,35 +990,34 @@ export function ReportsAndSettingsView({
       {isViewingHistory && (
         <div
           data-testid="historical-report-banner"
-          className="rounded-2xl border tone-blue px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-semibold"
+          className="rounded-xl border tone-blue px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold"
         >
           <span>
-            📅 تستعرض الآن الأرشيف المحفوظ ليوم{' '}
-            <strong>{getWeekdayNameArabic(activeReportDate)}</strong> ({activeReportDate}) — يمكنك تحميل الاسكرين أو إرساله لتليجرام أو العودة لتقرير اليوم بضغطة.
+            📅 أرشيف {getWeekdayNameArabic(activeReportDate)} — {activeReportDate}
           </span>
           {onChangeReportDate && effectiveTodayKey && (
             <button
               type="button"
               onClick={() => onChangeReportDate(effectiveTodayKey)}
-              className="px-3 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer"
             >
-              العودة لتقرير اليوم ({effectiveTodayKey})
+              العودة لتقرير اليوم
             </button>
           )}
         </div>
       )}
 
       {/* 2. Live Nightly Report Preview + Immutable Neglect Logs */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Nightly Report Preview */}
-        <section className="rounded-2xl mizan-card p-5 space-y-3.5">
+        <section className="rounded-2xl mizan-card p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-base font-extrabold flex items-center gap-2">
-              <Send className="h-5 w-5 text-[var(--tone-blue-strong)]" />
+            <h2 className="text-sm font-extrabold flex items-center gap-2">
+              <Send className="h-4 w-4 text-[var(--tone-blue-strong)]" />
               <span>
                 {isViewingHistory
-                  ? `تقرير ${getWeekdayNameArabic(activeReportDate)} (${activeReportDate})`
-                  : 'معاينة التقرير الليلي للصديق'}
+                  ? `تقرير ${getWeekdayNameArabic(activeReportDate)}`
+                  : 'معاينة التقرير الليلي'}
               </span>
             </h2>
             {reportPreview && (
@@ -1029,10 +1035,10 @@ export function ReportsAndSettingsView({
             )}
           </div>
 
-          <div className="rounded-xl border tone-emerald px-3 py-2 text-xs flex items-center gap-2">
-            <ShieldCheck className="h-4 w-4 shrink-0 text-[var(--tone-emerald-strong)]" />
-            <span>التقرير يقتصر على ساعات المذاكرة، البلوكات، العذر، وحالات الإهمال — بدون أي عبادات خاصة.</span>
-          </div>
+          <p className="text-[11px] text-[var(--text-muted)] flex items-center gap-1.5">
+            <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[var(--tone-emerald-strong)]" />
+            <span>بدون عبادات خاصة — مذاكرة وبلوكات وعذر وإهمال فقط.</span>
+          </p>
 
           {reportPreview && (
             <ReportShareCard
@@ -1043,31 +1049,36 @@ export function ReportsAndSettingsView({
             />
           )}
 
-          <pre
-            data-testid="nightly-report-preview"
-            className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3.5 text-xs leading-relaxed whitespace-pre-wrap font-sans overflow-x-auto max-h-44 overflow-y-auto mizan-scroll"
-          >
-            {reportPreview?.previewText ?? 'لا تتوفر بيانات تقرير بعد.'}
-          </pre>
+          <details className="group rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]">
+            <summary className="px-3 py-2 text-[11px] font-bold text-[var(--text-muted)] cursor-pointer select-none">
+              نص التقرير الجاهز للمشاركة
+            </summary>
+            <pre
+              data-testid="nightly-report-preview"
+              className="px-3 pb-3 text-xs leading-relaxed whitespace-pre-wrap font-sans overflow-x-auto max-h-44 overflow-y-auto mizan-scroll"
+            >
+              {reportPreview?.previewText ?? 'لا تتوفر بيانات تقرير بعد.'}
+            </pre>
+          </details>
 
           {reportPreview && (
             <div className="space-y-2.5 pt-1">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs text-[var(--text-muted)] tabular-nums">
-                  {reportPreview.isLocked ? 'حالة اليوم: مقفول' : 'حالة اليوم: مفتوح حتى موعد التقرير'}
+                <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                  {reportPreview.isLocked ? 'مقفول' : 'مفتوح حتى موعد التقرير'}
                 </span>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => void copyText('report', reportPreview.previewText)}
-                    className="px-3 py-1.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                    className="px-2.5 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] text-[11px] font-semibold flex items-center gap-1.5 cursor-pointer"
                   >
                     {copiedKey === 'report' ? (
                       <Check className="h-3.5 w-3.5 text-[var(--tone-emerald-strong)]" />
                     ) : (
                       <Copy className="h-3.5 w-3.5" />
                     )}
-                    <span>{copiedKey === 'report' ? 'تم النسخ' : 'نسخ نص التقرير'}</span>
+                    <span>{copiedKey === 'report' ? 'تم النسخ' : 'نسخ النص'}</span>
                   </button>
 
                   <a
@@ -1075,19 +1086,16 @@ export function ReportsAndSettingsView({
                     target="_blank"
                     rel="noopener noreferrer"
                     data-testid="whatsapp-share-picker-btn"
-                    className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 transition shadow-xs"
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold flex items-center gap-1.5 transition shadow-xs"
                   >
                     <MessageCircle className="h-3.5 w-3.5" />
-                    <span>إرسال واتساب (اختر صحابك)</span>
+                    <span>واتساب</span>
                   </a>
                 </div>
               </div>
 
               {whatsappFriends.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[var(--border-subtle)]/70">
-                  <span className="text-[11px] font-semibold text-[var(--text-muted)]">
-                    إرسال مباشر بضغطة:
-                  </span>
                   {whatsappFriends.map((friend) => (
                     <a
                       key={friend.id}
@@ -1095,10 +1103,10 @@ export function ReportsAndSettingsView({
                       target="_blank"
                       rel="noopener noreferrer"
                       data-testid={`whatsapp-friend-send-${friend.id}`}
-                      className="px-2.5 py-1 rounded-lg border tone-emerald hover:brightness-105 text-xs font-bold flex items-center gap-1 transition"
+                      className="px-2.5 py-1 rounded-lg border tone-emerald hover:brightness-105 text-[11px] font-bold flex items-center gap-1 transition"
                     >
                       <MessageCircle className="h-3 w-3" />
-                      <span>واتساب: {friend.name}</span>
+                      <span>{friend.name}</span>
                     </a>
                   ))}
                 </div>
@@ -1108,22 +1116,22 @@ export function ReportsAndSettingsView({
         </section>
 
         {/* Immutable Neglect Logs Table */}
-        <section className="rounded-2xl mizan-card p-5 space-y-3.5">
+        <section className="rounded-2xl mizan-card p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-base font-extrabold flex items-center gap-2">
-              <AlertOctagon className="h-5 w-5 text-[var(--tone-red-strong)]" />
-              <span>سجل حالات الإهمال (غير قابل للحذف)</span>
+            <h2 className="text-sm font-extrabold flex items-center gap-2">
+              <AlertOctagon className="h-4 w-4 text-[var(--tone-red-strong)]" />
+              <span>سجل الإهمال</span>
             </h2>
-            <span className="text-xs text-[var(--text-muted)] flex items-center gap-1">
-              <Lock className="h-3.5 w-3.5" />
+            <span className="text-[11px] text-[var(--text-muted)] flex items-center gap-1">
+              <Lock className="h-3 w-3" />
               للقراءة فقط
             </span>
           </div>
 
           {reportPreview && reportPreview.neglectLogs.length === 0 ? (
-            <div className="rounded-xl border tone-emerald p-6 text-center text-sm font-semibold">
-              ✅ صفر حالات إهمال مسجلة لهذا اليوم
-            </div>
+            <p className="rounded-xl border tone-emerald px-3.5 py-3 text-xs font-semibold text-center">
+              ✅ صفر حالات إهمال لهذا اليوم
+            </p>
           ) : (
             <div className="overflow-x-auto">
               <table
@@ -1166,172 +1174,293 @@ export function ReportsAndSettingsView({
       </div>
 
       {/* 2b. Reports & Screenshots Vault */}
-      <section
+      <details
         data-testid="reports-archive-vault"
-        className="rounded-2xl mizan-card p-5 space-y-3.5"
+        className="rounded-2xl mizan-card overflow-hidden"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="space-y-0.5">
-            <h2 className="text-base font-extrabold flex items-center gap-2">
-              <Archive className="h-5 w-5 text-[var(--tone-purple-strong)]" />
-              <span>مخزون وأرشيف التقارير والاسكرينات (آخر 60 يوم)</span>
-            </h2>
-            <p className="text-xs text-[var(--text-muted)]">
-              كل جلساتك وتقاريرك محفوظة يومياً — تقدر ترجع لأي يوم (مثل الثلاثاء) وتحمّل اسكرينه أو تبعته لتيليجرام بضغطة.
+        <summary className="px-4 py-3 flex items-center justify-between gap-2 cursor-pointer select-none">
+          <span className="text-sm font-extrabold flex items-center gap-2">
+            <Archive className="h-4 w-4 text-[var(--tone-purple-strong)]" />
+            <span>أرشيف التقارير والاسكرين</span>
+          </span>
+          <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+            {reportArchive.length} يوم
+          </span>
+        </summary>
+
+        <div className="px-4 pb-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[11px] text-[var(--text-muted)]">
+              آخر 60 يوم — اختر أي يوم لعرضه أو تحميل اسكرينه.
             </p>
+            {onRefreshArchive && (
+              <button
+                type="button"
+                disabled={archiveLoading}
+                onClick={() => void onRefreshArchive()}
+                className="px-2.5 py-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {archiveLoading ? 'جارٍ التحديث...' : 'تحديث'}
+              </button>
+            )}
           </div>
-          {onRefreshArchive && (
-            <button
-              type="button"
-              disabled={archiveLoading}
-              onClick={() => void onRefreshArchive()}
-              className="px-3 py-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] text-xs font-semibold cursor-pointer disabled:opacity-50"
-            >
-              {archiveLoading ? 'جارٍ التحديث...' : 'تحديث الأرشيف'}
-            </button>
-          )}
-        </div>
 
-        {reportArchive.length === 0 ? (
-          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-5 text-center text-xs text-[var(--text-muted)]">
-            {archiveLoading ? 'جارٍ تحميل الأرشيف...' : 'لا توجد أيام مسجلة في الأرشيف بعد.'}
-          </div>
-        ) : (
-          <div className="space-y-2 max-h-72 overflow-y-auto mizan-scroll">
-            {reportArchive.map((item) => {
-              const isSelected = item.dateKey === activeReportDate;
-              const isTodayItem = item.dateKey === effectiveTodayKey;
-              return (
-                <div
-                  key={item.dateKey}
-                  data-testid={`archive-day-${item.dateKey}`}
-                  className={`rounded-xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 transition ${
-                    isSelected
-                      ? 'border-emerald-500/60 bg-emerald-500/10'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)]'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => onChangeReportDate?.(item.dateKey)}
-                    className="flex flex-wrap items-center gap-2.5 text-start cursor-pointer"
+          {reportArchive.length === 0 ? (
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-4 text-center text-[11px] text-[var(--text-muted)]">
+              {archiveLoading ? 'جارٍ تحميل الأرشيف...' : 'لا توجد أيام مسجلة في الأرشيف بعد.'}
+            </div>
+          ) : (
+            <div className="space-y-1.5 max-h-72 overflow-y-auto mizan-scroll">
+              {reportArchive.map((item) => {
+                const isSelected = item.dateKey === activeReportDate;
+                const isTodayItem = item.dateKey === effectiveTodayKey;
+                return (
+                  <div
+                    key={item.dateKey}
+                    data-testid={`archive-day-${item.dateKey}`}
+                    className={`rounded-xl border px-3 py-2 flex flex-wrap items-center justify-between gap-2 transition ${
+                      isSelected
+                        ? 'border-emerald-500/60 bg-emerald-500/10'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)]'
+                    }`}
                   >
-                    <span className="font-extrabold text-sm">
-                      {getWeekdayNameArabic(item.dateKey)}
-                    </span>
-                    <span className="text-xs text-[var(--text-muted)] tabular-nums" dir="ltr">
-                      {item.dateKey}
-                    </span>
-                    <span className="px-2 py-0.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs font-extrabold tabular-nums text-[var(--tone-emerald-strong)]" dir="ltr">
-                      {formatSecondsToHHMM(item.soloXpSeconds)} / {formatMinutesToHHMM(item.targetMinutes)} ({item.percentage}%)
-                    </span>
-                    {isTodayItem && (
-                      <span className="px-2 py-0.5 rounded-full border tone-blue text-[10px] font-bold">
-                        اليوم الحالي
-                      </span>
-                    )}
-                    {item.isExcused && (
-                      <span className="px-2 py-0.5 rounded-full border tone-amber text-[10px] font-bold">
-                        عذر
-                      </span>
-                    )}
-                    {item.telegramDelivered ? (
-                      <span className="px-2 py-0.5 rounded-full border tone-emerald text-[10px] font-bold">
-                        تيليجرام ✓
-                      </span>
-                    ) : item.reportSent ? (
-                      <span className="px-2 py-0.5 rounded-full border tone-emerald text-[10px] font-bold">
-                        معتمد ✓
-                      </span>
-                    ) : null}
-                  </button>
-
-                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
                     <button
                       type="button"
-                      onClick={() => {
-                        onChangeReportDate?.(item.dateKey);
-                        onOpenReportScreenshotForDate?.(item.dateKey);
-                      }}
-                      data-testid={`archive-open-card-${item.dateKey}`}
-                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-1 cursor-pointer"
+                      onClick={() => onChangeReportDate?.(item.dateKey)}
+                      className="flex flex-wrap items-center gap-2 text-start cursor-pointer min-w-0"
                     >
-                      <ImageIcon className="h-3.5 w-3.5" />
-                      <span>عرض الاسكرين</span>
+                      <span className="font-extrabold text-xs">
+                        {getWeekdayNameArabic(item.dateKey)}
+                      </span>
+                      <span className="text-[11px] text-[var(--text-muted)] tabular-nums" dir="ltr">
+                        {item.dateKey}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded-md bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11px] font-extrabold tabular-nums text-[var(--tone-emerald-strong)]" dir="ltr">
+                        {formatSecondsToHHMM(item.soloXpSeconds)} / {formatMinutesToHHMM(item.targetMinutes)}
+                      </span>
+                      {isTodayItem && (
+                        <span className="px-1.5 py-0.5 rounded-full border tone-blue text-[10px] font-bold">
+                          اليوم
+                        </span>
+                      )}
+                      {item.isExcused && (
+                        <span className="px-1.5 py-0.5 rounded-full border tone-amber text-[10px] font-bold">
+                          عذر
+                        </span>
+                      )}
+                      {item.telegramDelivered ? (
+                        <span className="text-[10px] font-bold text-[var(--tone-emerald-strong)]">
+                          تيليجرام ✓
+                        </span>
+                      ) : item.reportSent ? (
+                        <span className="text-[10px] font-bold text-[var(--tone-emerald-strong)]">
+                          معتمد ✓
+                        </span>
+                      ) : null}
                     </button>
 
-                    <a
-                      href={`/api/reports/image?date=${encodeURIComponent(item.dateKey)}&download=1`}
-                      download={`mizan-report-${item.dateKey}.png`}
-                      data-testid={`archive-download-png-${item.dateKey}`}
-                      className="px-2.5 py-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)] font-semibold flex items-center gap-1"
-                    >
-                      <Download className="h-3.5 w-3.5 text-[var(--tone-blue-strong)]" />
-                      <span>PNG</span>
-                    </a>
+                    <div className="flex items-center gap-1 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onChangeReportDate?.(item.dateKey);
+                          onOpenReportScreenshotForDate?.(item.dateKey);
+                        }}
+                        data-testid={`archive-open-card-${item.dateKey}`}
+                        className="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <ImageIcon className="h-3 w-3" />
+                        <span>اسكرين</span>
+                      </button>
+
+                      <a
+                        href={`/api/reports/image?date=${encodeURIComponent(item.dateKey)}&download=1`}
+                        download={`mizan-report-${item.dateKey}.png`}
+                        data-testid={`archive-download-png-${item.dateKey}`}
+                        className="px-2 py-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)] font-semibold flex items-center gap-1"
+                      >
+                        <Download className="h-3 w-3 text-[var(--tone-blue-strong)]" />
+                        <span>PNG</span>
+                      </a>
+                    </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </details>
 
       {/* 3. Telegram Pairing & Web Push */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 items-start gap-5">
+      <div className="grid grid-cols-1 lg:grid-cols-2 items-start gap-4">
         {/* Telegram Pairing */}
-        <section className="rounded-2xl mizan-card p-5 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-base font-extrabold flex items-center gap-2">
-              <KeyRound className="h-5 w-5 text-[var(--tone-blue-strong)]" />
-              <span>ربط بوت تيليجرام (للمتابعة والتقارير)</span>
-            </h2>
-            <button
-              type="button"
-              disabled={pairBusy}
-              onClick={() => void handleGenerateToken('both')}
-              className="px-3 py-1.5 rounded-xl border tone-blue hover:opacity-90 text-xs font-bold cursor-pointer"
+        <section className="rounded-2xl mizan-card p-4 space-y-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="space-y-0.5">
+              <h2 className="text-sm font-extrabold flex items-center gap-2">
+                <KeyRound className="h-4 w-4 text-[var(--tone-blue-strong)]" />
+                <span>ربط تيليجرام</span>
+              </h2>
+              <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                الصق Telegram Chat ID مباشرة — الإرسال يشتغل تلقائياً.
+              </p>
+            </div>
+            <span
+              className={`shrink-0 px-2.5 py-1 rounded-full border text-[11px] font-bold ${
+                userPaired && friendPaired ? 'tone-emerald' : 'tone-amber'
+              }`}
             >
-              توليد أكواد جديدة
-            </button>
+              {userPaired && friendPaired ? 'مربوط بالكامل ✓' : `${Number(userPaired) + Number(friendPaired)}/2 مربوط`}
+            </span>
           </div>
 
           <div className="space-y-3">
-            {/* User Pair Card */}
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3.5 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-bold text-sm">حسابك الشخصي (للتنبيهات واسكرين التقرير اليومي)</span>
-                <span
-                  className={`text-xs font-bold ${
-                    settings?.userTelegramChatId
-                      ? 'text-[var(--tone-emerald-strong)]'
-                      : 'text-[var(--tone-amber-strong)]'
-                  }`}
-                >
-                  {settings?.userTelegramChatId ? 'متصل ✓' : 'غير مربوط'}
+            {/* User account direct Chat ID */}
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3 space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-bold text-sm">حسابك الشخصي</div>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    التنبيهات الشخصية وتقرير اليوم على تيليجرام.
+                  </p>
+                </div>
+                <span className={`shrink-0 text-[11px] font-bold ${userPaired ? 'text-[var(--tone-emerald-strong)]' : 'text-[var(--tone-amber-strong)]'}`}>
+                  {userPaired ? 'مربوط ✓' : 'غير مربوط'}
                 </span>
               </div>
-              <p className="text-[11px] text-[var(--text-muted)]">
-                بمجرد الربط تصلك التنبيهات واسكرين التقرير تلقائياً، وتقدر تطلب أي تقرير في أي وقت بأوامر البوت:{' '}
-                <code className="font-mono" dir="ltr">/today</code> •{' '}
-                <code className="font-mono" dir="ltr">/yesterday</code> •{' '}
-                <code className="font-mono" dir="ltr">/status</code>
-              </p>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void saveChatId('user', userChatIdInput);
+                }}
+                className="flex items-center gap-2"
+              >
+                <input
+                  type="text"
+                  dir="ltr"
+                  inputMode="numeric"
+                  value={userChatIdInput}
+                  onChange={(e) => setUserChatIdInput(e.target.value)}
+                  placeholder="123456789"
+                  aria-label="Chat ID حسابك على تيليجرام"
+                  className="min-w-0 flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-mono tabular-nums"
+                />
+                <button
+                  type="submit"
+                  disabled={chatLinkBusy !== null}
+                  className="shrink-0 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                >
+                  {chatLinkBusy === 'user' ? 'جارٍ الحفظ...' : 'حفظ'}
+                </button>
+                {userPaired && (
+                  <button
+                    type="button"
+                    disabled={chatLinkBusy !== null}
+                    onClick={() => void saveChatId('user', '')}
+                    className="shrink-0 px-2.5 py-1.5 rounded-lg border border-[var(--border-strong)] text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--tone-red-strong)] disabled:opacity-50 cursor-pointer"
+                  >
+                    فك
+                  </button>
+                )}
+              </form>
+            </div>
+
+            {/* Friend account direct Chat ID */}
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3 space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-bold text-sm">حساب الصديق الموثوق</div>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    التقرير الليلي وتنبيه البلوك الأول. لازم يفتح البوت ويضغط Start مرة واحدة.
+                  </p>
+                </div>
+                <span className={`shrink-0 text-[11px] font-bold ${friendPaired ? 'text-[var(--tone-emerald-strong)]' : 'text-[var(--tone-amber-strong)]'}`}>
+                  {friendPaired ? 'مربوط ✓' : 'غير مربوط'}
+                </span>
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void saveChatId('friend', friendChatIdInput);
+                }}
+                className="flex items-center gap-2"
+              >
+                <input
+                  type="text"
+                  dir="ltr"
+                  inputMode="numeric"
+                  value={friendChatIdInput}
+                  onChange={(e) => setFriendChatIdInput(e.target.value)}
+                  placeholder="123456789"
+                  aria-label="Chat ID حساب الصديق على تيليجرام"
+                  className="min-w-0 flex-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-mono tabular-nums"
+                />
+                <button
+                  type="submit"
+                  disabled={chatLinkBusy !== null}
+                  className="shrink-0 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                >
+                  {chatLinkBusy === 'friend' ? 'جارٍ الحفظ...' : 'حفظ'}
+                </button>
+                {friendPaired && (
+                  <button
+                    type="button"
+                    disabled={chatLinkBusy !== null}
+                    onClick={() => void saveChatId('friend', '')}
+                    className="shrink-0 px-2.5 py-1.5 rounded-lg border border-[var(--border-strong)] text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--tone-red-strong)] disabled:opacity-50 cursor-pointer"
+                  >
+                    فك
+                  </button>
+                )}
+              </form>
+            </div>
+          </div>
+
+          {chatLinkMsg && (
+            <p
+              role={chatLinkMsg.kind === 'error' ? 'alert' : 'status'}
+              className={`rounded-lg px-3 py-2 text-xs font-semibold ${
+                chatLinkMsg.kind === 'error'
+                  ? 'text-[var(--tone-red-text)]'
+                  : 'text-[var(--tone-emerald-strong)]'
+              }`}
+            >
+              {chatLinkMsg.text}
+            </p>
+          )}
+
+          <details className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3.5">
+            <summary className="font-bold text-sm flex items-center justify-between gap-2 cursor-pointer">
+              <span>الربط عبر كود /start (بديل)</span>
+              <span className="text-[11px] text-[var(--text-muted)] font-normal">اختياري</span>
+            </summary>
+
+            <div className="pt-3 space-y-2.5">
+              <button
+                type="button"
+                disabled={pairBusy}
+                onClick={() => void handleGenerateToken('both')}
+                className="px-3 py-1.5 rounded-lg border tone-blue hover:opacity-90 text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                توليد كودين جديدين
+              </button>
 
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   disabled={pairBusy}
                   onClick={() => void handleGenerateToken('user')}
-                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
                 >
-                  توليد كود حسابي
+                  كود حسابي
                 </button>
                 {settings?.pairTokenUser && (
                   <button
                     type="button"
                     onClick={() => void copyText('user-pair', `/start ${settings.pairTokenUser}`)}
-                    className="px-3 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] text-xs font-mono flex items-center gap-1.5 cursor-pointer"
+                    className="px-2.5 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[11px] font-mono flex items-center gap-1.5 cursor-pointer"
                     dir="ltr"
                   >
                     <span>/start {settings.pairTokenUser}</span>
@@ -1343,31 +1472,15 @@ export function ReportsAndSettingsView({
                   </button>
                 )}
               </div>
-            </div>
-
-            {/* Friend Pair Card */}
-            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3.5 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-bold text-sm">حساب الصديق الموثوق (للتقرير الليلي وتنبيه البلوك 1)</span>
-                <span
-                  className={`text-xs font-bold ${
-                    settings?.friendTelegramChatId
-                      ? 'text-[var(--tone-emerald-strong)]'
-                      : 'text-[var(--tone-amber-strong)]'
-                  }`}
-                >
-                  {settings?.friendTelegramChatId ? 'متصل ✓' : 'غير مربوط'}
-                </span>
-              </div>
 
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   disabled={pairBusy}
                   onClick={() => void handleGenerateToken('friend')}
-                  className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
                 >
-                  توليد كود الصديق
+                  كود الصديق
                 </button>
                 {settings?.pairTokenFriend && (
                   <button
@@ -1375,7 +1488,7 @@ export function ReportsAndSettingsView({
                     onClick={() =>
                       void copyText('friend-pair', `/start ${settings.pairTokenFriend}`)
                     }
-                    className="px-3 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] text-xs font-mono flex items-center gap-1.5 cursor-pointer"
+                    className="px-2.5 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[11px] font-mono flex items-center gap-1.5 cursor-pointer"
                     dir="ltr"
                   >
                     <span>/start {settings.pairTokenFriend}</span>
@@ -1387,8 +1500,13 @@ export function ReportsAndSettingsView({
                   </button>
                 )}
               </div>
+
+              <p className="text-[11px] text-[var(--text-muted)]">
+                أرسل الكود للبوت من الحساب المطلوب، وسيتم الربط تلقائياً.
+              </p>
               {pairErr && <p className="text-xs text-[var(--tone-red-text)]">{pairErr}</p>}
             </div>
+          </details>
 
             {/* Saved WhatsApp Friends (Optional 1-Click Direct Send) */}
             <details className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] p-3.5">
@@ -1461,23 +1579,22 @@ export function ReportsAndSettingsView({
                 {waErr && <p className="text-xs text-[var(--tone-red-text)]">{waErr}</p>}
               </div>
             </details>
-          </div>
         </section>
 
         {/* Web Push Opt-In */}
-        <section className="rounded-2xl mizan-card p-5 space-y-3">
+        <section className="rounded-2xl mizan-card p-4 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-base font-extrabold flex items-center gap-2">
-              <Bell className="h-5 w-5 text-[var(--tone-amber-strong)]" />
+            <h2 className="text-sm font-extrabold flex items-center gap-2">
+              <Bell className="h-4 w-4 text-[var(--tone-amber-strong)]" />
               <span>تنبيهات هذا الجهاز</span>
             </h2>
-            <span className="text-xs font-bold tabular-nums text-[var(--text-muted)]">
-              إجمالي الأجهزة: {pushStatus?.subscriptionCount ?? 0}
+            <span className="text-[11px] font-bold tabular-nums text-[var(--text-muted)]">
+              {pushStatus?.subscriptionCount ?? 0} جهاز
             </span>
           </div>
 
-          <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-            المتابعة تتكرر كل 5 دقائق ما دامت لوحة التحكم مفتوحة؛ إغلاقها يوقف المتابعة. فعّل Web Push مرة واحدة ليصل التنبيه لهذا الجهاز.
+          <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+            فعّل Web Push مرة واحدة ليصل التنبيه لهذا الجهاز. المتابعة تعمل طالما لوحة التحكم مفتوحة.
           </p>
 
           {!pushStatus ? (
@@ -1588,27 +1705,27 @@ export function ReportsAndSettingsView({
 
       {/* 4. Settings Editor */}
       <details className="rounded-2xl mizan-card overflow-hidden">
-        <summary className="p-5 text-base font-extrabold flex items-center gap-2 cursor-pointer">
-          <Settings2 className="h-5 w-5 text-[var(--tone-emerald-strong)]" />
-          <span>إعدادات الموقع، الصلاة، النوم والتقرير الليلي</span>
+        <summary className="px-4 py-3 text-sm font-extrabold flex items-center gap-2 cursor-pointer select-none">
+          <Settings2 className="h-4 w-4 text-[var(--tone-emerald-strong)]" />
+          <span>إعدادات الموقع والصلاة والنوم</span>
         </summary>
-        <div className="px-5 pb-5">
+        <div className="px-4 pb-4">
           <SettingsEditorForm settings={settings} onSaveSettings={onSaveSettings} />
         </div>
       </details>
 
       {/* 5. Subjects & Habits Management */}
-      <details className="space-y-4">
-        <summary className="rounded-2xl mizan-card p-5 text-base font-extrabold flex items-center gap-2 cursor-pointer">
-          <Palette className="h-5 w-5 text-[var(--tone-purple-strong)]" />
+      <details className="space-y-3">
+        <summary className="rounded-2xl mizan-card px-4 py-3 text-sm font-extrabold flex items-center gap-2 cursor-pointer select-none">
+          <Palette className="h-4 w-4 text-[var(--tone-purple-strong)]" />
           <span>إدارة المواد والعادات</span>
         </summary>
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Subjects Manager */}
-        <section className="rounded-2xl mizan-card p-5 space-y-4">
-          <h2 className="text-base font-extrabold flex items-center gap-2">
-            <Palette className="h-5 w-5 text-[var(--tone-purple-strong)]" />
-            <span>إدارة المواد الدراسية</span>
+        <section className="rounded-2xl mizan-card p-4 space-y-3">
+          <h2 className="text-sm font-extrabold flex items-center gap-2">
+            <Palette className="h-4 w-4 text-[var(--tone-purple-strong)]" />
+            <span>المواد الدراسية</span>
           </h2>
 
           <div className="space-y-2 max-h-64 overflow-y-auto mizan-scroll">
@@ -1673,8 +1790,8 @@ export function ReportsAndSettingsView({
         </section>
 
         {/* Habits Archive Manager */}
-        <section className="rounded-2xl mizan-card p-5 space-y-4">
-          <h2 className="text-base font-extrabold">إدارة تفعيل / أرشفة العادات</h2>
+        <section className="rounded-2xl mizan-card p-4 space-y-3">
+          <h2 className="text-sm font-extrabold">تفعيل / أرشفة العادات</h2>
           <div className="space-y-2 max-h-72 overflow-y-auto mizan-scroll">
             {allHabits.map((habit) => (
               <div

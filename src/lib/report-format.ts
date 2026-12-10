@@ -1,3 +1,4 @@
+import { GIFT_SECONDS, toScoreSeconds } from './counter';
 import { formatMinutesToHHMM } from './time';
 import {
   formatSecondsToHHMM,
@@ -56,12 +57,15 @@ export function computeStudyCompletionPercent(
  */
 export function buildNightlyReportText(data: NightlyReportData): string {
   const xpLabel = formatSecondsToHHMM(data.soloXpSeconds);
+  const scoreLabel = formatSecondsToHHMM(toScoreSeconds(data.soloXpSeconds));
   const targetLabel = formatMinutesToHHMM(data.targetMinutes);
   const pct = computeStudyCompletionPercent(data.soloXpSeconds, data.targetMinutes);
 
   const lines: string[] = [
     `📊 تقرير الميزان الليلي — ${data.dateKey}`,
-    `⏱️ صافي المذاكرة الفردية (Solo XP): ${xpLabel} / ${targetLabel} (${pct}%)`,
+    `🎯 العدّاد: ${scoreLabel}`,
+    `⏱️ المذاكرة الفعلية: ${xpLabel} / ${targetLabel} (${pct}%)`,
+    `🎁 العدّاد يبدأ من ${formatSecondsToHHMM(GIFT_SECONDS)}، وكل ساعة بعد 10 ساعات فعلية تُضاعف.`,
     `🗓️ مواعيد اليوم: الاستيقاظ ${data.wakeLabel} | النوم ${data.sleepLabel}`,
   ];
 

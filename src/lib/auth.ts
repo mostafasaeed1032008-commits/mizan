@@ -128,18 +128,20 @@ export function verifySessionToken(
 export async function isAuthenticatedRequest(
   cookieStore?: CookieStoreLike
 ): Promise<boolean> {
+  // A signed passcode session stays valid even when email auth is enabled, so
+  // local/staging can always recover if an email provider is misconfigured.
+  const secret = process.env.AUTH_SECRET;
+  if (secret) {
+    const store = cookieStore ?? (await cookies());
+    const token = store.get(SESSION_COOKIE_NAME)?.value;
+    if (token && verifySessionToken(token, secret)) {
+      return true;
+    }
+  }
+
   if (isSupabaseAuthEnabled()) {
     return (await getSupabaseAuthenticatedUser()) !== null;
   }
 
-  const secret = process.env.AUTH_SECRET;
-  if (!secret) {
-    return false;
-  }
-  const store = cookieStore ?? (await cookies());
-  const token = store.get(SESSION_COOKIE_NAME)?.value;
-  if (!token) {
-    return false;
-  }
-  return verifySessionToken(token, secret);
+  return false;
 }

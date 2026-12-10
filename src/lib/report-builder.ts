@@ -10,6 +10,12 @@ import {
   type Database,
 } from '@/db';
 import { ensureSeeded } from '@/db/seed';
+import {
+  applyShiftedDayToPrayerDay,
+  getActiveShiftedDay,
+  parseStoredShiftedDay,
+  resolveEffectiveDateKey,
+} from './day-window';
 import { ensurePrayerDay } from './prayer-day-service';
 import {
   buildNightlyReportText,
@@ -28,7 +34,6 @@ import {
   addDaysToDateKey,
   computeBoundedSessionSeconds,
   formatMinutesToHHMM,
-  getCairoDateKey,
   getCairoMinutes,
   parseHHMM,
 } from './time';
@@ -155,13 +160,21 @@ export async function assembleNightlyReportData(
 }> {
   const validDate = validateDateKeyOrThrow(dateKey);
   const now = options.now ?? new Date();
-  const todayKey = getCairoDateKey(now);
   const db = options.db ?? getDb();
 
   await ensureSeeded(db);
 
-  const [settingsRows, prayerDay, sessionRows, neglectRows, reportRows] = await Promise.all([
-    db.select().from(appSettings).where(eq(appSettings.id, 1)).limit(1),
+  const settingsRows = await db
+    .select()
+    .from(appSettings)
+    .where(eq(appSettings.id, 1))
+    .limit(1);
+  const settings = settingsRows[0];
+  const storedShifted = parseStoredShiftedDay(settings);
+  const shiftedForDate = storedShifted?.dateKey === validDate ? storedShifted : null;
+  const todayKey = resolveEffectiveDateKey(now, getActiveShiftedDay(storedShifted, now));
+
+  const [basePrayerDay, sessionRows, neglectRows, reportRows] = await Promise.all([
     ensurePrayerDay(validDate, { db, fetchImpl: options.fetchImpl }),
     db
       .select()
@@ -180,13 +193,18 @@ export async function assembleNightlyReportData(
       .limit(1),
   ]);
 
-  const settings = settingsRows[0];
+  const prayerDay = shiftedForDate
+    ? applyShiftedDayToPrayerDay(basePrayerDay, shiftedForDate)
+    : basePrayerDay;
+
   const targetMinutes = settings?.dailyXpTargetMin ?? 360;
-  const resolvedReportMin = resolveNightlyReportMinutes(
-    settings?.reportMode ?? 'before_sleep',
-    settings?.reportFixedTime ?? '21:00',
-    prayerDay.sleepMin
-  );
+  const resolvedReportMin = shiftedForDate
+    ? getCairoMinutes(shiftedForDate.endsAt)
+    : resolveNightlyReportMinutes(
+        settings?.reportMode ?? 'before_sleep',
+        settings?.reportFixedTime ?? '21:00',
+        prayerDay.sleepMin
+      );
 
   const existingReport = reportRows.find((r) => r.date === validDate) ?? null;
   const daySessionRows = sessionRows.filter((s) => s.date === validDate);
@@ -304,9 +322,16 @@ export async function getNightlyReportPreview(
   options: ReportBuilderOptions = {}
 ): Promise<NightlyReportPreviewPayload> {
   const now = options.now ?? new Date();
-  const todayKey = getCairoDateKey(now);
-  const targetDateKey = dateKey ? validateDateKeyOrThrow(dateKey) : todayKey;
   const db = options.db ?? getDb();
+
+  const settingsRows = await db
+    .select()
+    .from(appSettings)
+    .where(eq(appSettings.id, 1))
+    .limit(1);
+  const storedShifted = parseStoredShiftedDay(settingsRows[0]);
+  const todayKey = resolveEffectiveDateKey(now, getActiveShiftedDay(storedShifted, now));
+  const targetDateKey = dateKey ? validateDateKeyOrThrow(dateKey) : todayKey;
 
   const assembled = await assembleNightlyReportData(targetDateKey, {
     ...options,
@@ -426,15 +451,23 @@ export async function getReportsArchive(
   options: ReportBuilderOptions & { limitDays?: number } = {}
 ): Promise<ReportArchiveItem[]> {
   const now = options.now ?? new Date();
-  const todayKey = getCairoDateKey(now);
   const limitDays = Math.max(7, Math.min(180, options.limitDays ?? 60));
-  const startKey = addDaysToDateKey(todayKey, -(limitDays - 1));
   const db = options.db ?? getDb();
 
   await ensureSeeded(db);
 
-  const [settingsRows, reportRows, sessionRows, neglectRows, prayerDayRows] = await Promise.all([
-    db.select().from(appSettings).where(eq(appSettings.id, 1)).limit(1),
+  const settingsRows = await db
+    .select()
+    .from(appSettings)
+    .where(eq(appSettings.id, 1))
+    .limit(1);
+  const todayKey = resolveEffectiveDateKey(
+    now,
+    getActiveShiftedDay(parseStoredShiftedDay(settingsRows[0]), now)
+  );
+  const startKey = addDaysToDateKey(todayKey, -(limitDays - 1));
+
+  const [reportRows, sessionRows, neglectRows, prayerDayRows] = await Promise.all([
     db
       .select()
       .from(dailyReports)

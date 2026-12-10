@@ -26,6 +26,8 @@ interface CachedBlocksPayload {
 export interface PrayerDayResult extends ScheduleResult {
   date: string;
   prayers: PrayerMinutes;
+  /** True when the day was started manually via «ابدأ من الآن» and ends at Fajr. */
+  isShiftedDay?: boolean;
   isExcused: boolean;
   excuseReason: string | null;
   excusedAt: string | null;

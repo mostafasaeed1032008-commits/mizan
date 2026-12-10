@@ -1,5 +1,6 @@
 import { and, asc, eq, gte, isNull, lte, or } from 'drizzle-orm';
 import {
+  appSettings,
   calendarBlocks,
   getDb,
   studySessions,
@@ -8,6 +9,12 @@ import {
   type Database,
 } from '@/db';
 import { ensureSeeded } from '@/db/seed';
+import {
+  applyShiftedDayToPrayerDay,
+  getActiveShiftedDay,
+  parseStoredShiftedDay,
+  resolveEffectiveDateKey,
+} from './day-window';
 import { ensurePrayerDaysBatch, type PrayerDayResult } from './prayer-day-service';
 import { addDaysToDateKey, getCairoDateKey, getCairoMinutes } from './time';
 
@@ -101,6 +108,8 @@ export interface CalendarRangePayload {
   subjects: Array<typeof subjects.$inferSelect>;
   calendarBlocks: CalendarBlockRow[];
   days: CalendarDayPayload[];
+  /** The logical day currently in effect (shifted-day aware). */
+  effectiveDateKey?: string;
 }
 
 export interface CalendarServiceOptions {
@@ -346,7 +355,7 @@ export async function getCalendarRangePayload(
   const now = options.now ?? new Date();
   await ensureSeeded(db);
 
-  const [prayerDaysResult, rawBlocks, rawSessions, subjectRows] = await Promise.all([
+  const [prayerDaysResult, rawBlocks, rawSessions, subjectRows, settingsRows] = await Promise.all([
     ensurePrayerDaysBatch(dates, { db, fetchImpl: options.fetchImpl }),
     db
       .select()
@@ -365,7 +374,15 @@ export async function getCalendarRangePayload(
       .select()
       .from(subjects)
       .orderBy(asc(subjects.sortOrder), asc(subjects.name)),
+    db.select().from(appSettings).where(eq(appSettings.id, 1)).limit(1),
   ]);
+
+  const settingsRow = settingsRows[0];
+  const storedShifted = parseStoredShiftedDay(settingsRow);
+  const effectiveDateKey = resolveEffectiveDateKey(
+    now,
+    getActiveShiftedDay(storedShifted, now)
+  );
 
   const sessionsByDate = new Map<string, CalendarStudySessionItem[]>();
   for (const session of rawSessions) {
@@ -383,7 +400,9 @@ export async function getCalendarRangePayload(
 
   const days: CalendarDayPayload[] = dates.map((dateKey, idx) => ({
     date: dateKey,
-    prayerDay: prayerDaysResult[idx],
+    prayerDay: storedShifted
+      ? applyShiftedDayToPrayerDay(prayerDaysResult[idx], storedShifted)
+      : prayerDaysResult[idx],
     blocks: expandRecurringBlocksForDate(rawBlocks, dateKey),
     sessions: sessionsByDate.get(dateKey) ?? [],
   }));
@@ -394,6 +413,7 @@ export async function getCalendarRangePayload(
     subjects: subjectRows,
     calendarBlocks: rawBlocks,
     days,
+    effectiveDateKey,
   };
 }
 

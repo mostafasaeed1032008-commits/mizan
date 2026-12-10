@@ -4,8 +4,8 @@ import {
   autoCheckOverdueReportDelivery,
   deliverReportToTelegramTargets,
 } from '@/lib/monitoring-engine';
+import { getEffectiveDateKey } from '@/lib/day-window';
 import { ReportValidationError } from '@/lib/report-builder';
-import { getCairoDateKey } from '@/lib/time';
 
 export async function POST(request: Request) {
   if (!(await isAuthenticatedRequest())) {
@@ -14,7 +14,7 @@ export async function POST(request: Request) {
 
   try {
     const contentType = request.headers.get('content-type') ?? '';
-    let dateKey = getCairoDateKey();
+    let dateKey: string | null = null;
     let target: 'both' | 'user' | 'friend' = 'both';
     let mode: 'send' | 'auto_check' = 'send';
     let pngBuffer: Buffer | null = null;
@@ -57,7 +57,7 @@ export async function POST(request: Request) {
     }
 
     const result = await deliverReportToTelegramTargets({
-      dateKey,
+      dateKey: dateKey ?? (await getEffectiveDateKey()),
       target,
       pngBuffer,
     });

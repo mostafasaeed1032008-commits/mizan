@@ -89,6 +89,10 @@ export const appSettings = pgTable('app_settings', {
   friendTelegramChatId: text('friend_telegram_chat_id'),
   pairTokenUser: text('pair_token_user'),
   pairTokenFriend: text('pair_token_friend'),
+  /** Logical day started via «ابدأ من الآن»: dateKey, real start, and the Fajr that ends it. */
+  shiftedDayDate: text('shifted_day_date'),
+  shiftedDayStartedAt: timestamp('shifted_day_started_at', { withTimezone: true }),
+  shiftedDayEndsAt: timestamp('shifted_day_ends_at', { withTimezone: true }),
   whatsappFriendsJson: jsonb('whatsapp_friends_json')
     .$type<WhatsAppFriendContact[]>()
     .notNull()

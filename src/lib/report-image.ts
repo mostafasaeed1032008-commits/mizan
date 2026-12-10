@@ -1,3 +1,4 @@
+import { toScoreSeconds } from './counter';
 import {
   buildNightlyReportText,
   computeStudyCompletionPercent,
@@ -36,6 +37,9 @@ export interface ReportCardMetrics {
   dateKey: string;
   weekdayArabic: string;
   arabicDateLabel: string;
+  /** The dashboard counter (gift + overtime bonus), not raw study time. */
+  scoreLabel: string;
+  /** Real studied time, kept separate so the report never inflates it. */
   xpLabel: string;
   targetLabel: string;
   percentage: number;
@@ -207,6 +211,7 @@ export function computeReportCardMetrics(
   subjectBreakdown: ReadonlyArray<ReportSubjectBreakdownItem> = []
 ): ReportCardMetrics {
   const { data } = preview;
+  const scoreLabel = formatSecondsToHHMM(toScoreSeconds(data.soloXpSeconds));
   const xpLabel = formatSecondsToHHMM(data.soloXpSeconds);
   const targetLabel = formatMinutesToHHMM(data.targetMinutes);
   const percentage = Math.max(0, preview.percentage);
@@ -254,6 +259,7 @@ export function computeReportCardMetrics(
     dateKey: data.dateKey,
     weekdayArabic: getWeekdayNameArabic(data.dateKey),
     arabicDateLabel: formatArabicGregorianDate(data.dateKey),
+    scoreLabel,
     xpLabel,
     targetLabel,
     percentage,
@@ -308,49 +314,49 @@ interface CanvasPalette {
 }
 
 const DARK_PALETTE: CanvasPalette = {
-  canvasBg: '#070b14',
-  cardBg: '#0e1524',
-  cardBorder: '#1f2c44',
-  innerCardBg: '#141e31',
-  innerCardBorder: '#26354f',
-  textPrimary: '#f8fafc',
-  textSecondary: '#cbd5e1',
-  textMuted: '#94a3b8',
-  accentStart: '#059669',
-  accentEnd: '#34d399',
-  accentTint: 'rgba(16, 185, 129, 0.14)',
-  accentBorder: 'rgba(52, 211, 153, 0.42)',
-  accentText: '#6ee7b7',
-  trackBg: 'rgba(255, 255, 255, 0.08)',
-  warnTint: 'rgba(245, 158, 11, 0.14)',
-  warnBorder: 'rgba(245, 158, 11, 0.45)',
-  warnText: '#fde68a',
-  dangerTint: 'rgba(239, 68, 68, 0.14)',
-  dangerBorder: 'rgba(248, 113, 113, 0.42)',
-  dangerText: '#fca5a5',
+  canvasBg: '#08110d',
+  cardBg: '#0f1c17',
+  cardBorder: '#263b32',
+  innerCardBg: '#12231c',
+  innerCardBorder: '#2b4438',
+  textPrimary: '#f6f2e7',
+  textSecondary: '#d3dcd6',
+  textMuted: '#9aaba2',
+  accentStart: '#1f5c46',
+  accentEnd: '#7fc8a9',
+  accentTint: 'rgba(127, 200, 169, 0.12)',
+  accentBorder: 'rgba(127, 200, 169, 0.34)',
+  accentText: '#c9ecdc',
+  trackBg: 'rgba(246, 242, 231, 0.1)',
+  warnTint: 'rgba(226, 180, 92, 0.12)',
+  warnBorder: 'rgba(226, 180, 92, 0.34)',
+  warnText: '#f3d99d',
+  dangerTint: 'rgba(224, 138, 120, 0.12)',
+  dangerBorder: 'rgba(224, 138, 120, 0.34)',
+  dangerText: '#f3c4b9',
 };
 
 const LIGHT_PALETTE: CanvasPalette = {
-  canvasBg: '#eef2f7',
-  cardBg: '#ffffff',
-  cardBorder: '#dce4ef',
-  innerCardBg: '#f8fafc',
-  innerCardBorder: '#e2e8f0',
-  textPrimary: '#0f172a',
-  textSecondary: '#334155',
-  textMuted: '#64748b',
-  accentStart: '#059669',
-  accentEnd: '#10b981',
-  accentTint: 'rgba(16, 185, 129, 0.11)',
-  accentBorder: 'rgba(5, 150, 105, 0.35)',
-  accentText: '#065f46',
-  trackBg: 'rgba(15, 23, 42, 0.08)',
-  warnTint: 'rgba(245, 158, 11, 0.14)',
-  warnBorder: 'rgba(217, 119, 6, 0.42)',
-  warnText: '#92400e',
-  dangerTint: 'rgba(239, 68, 68, 0.1)',
-  dangerBorder: 'rgba(220, 38, 38, 0.38)',
-  dangerText: '#991b1b',
+  canvasBg: '#f7f3e9',
+  cardBg: '#fffdf8',
+  cardBorder: '#e3dccb',
+  innerCardBg: '#f1ebdd',
+  innerCardBorder: '#e3dccb',
+  textPrimary: '#13241e',
+  textSecondary: '#33473f',
+  textMuted: '#6b7a72',
+  accentStart: '#1f5c46',
+  accentEnd: '#2f7d61',
+  accentTint: 'rgba(31, 92, 70, 0.09)',
+  accentBorder: 'rgba(31, 92, 70, 0.28)',
+  accentText: '#144a38',
+  trackBg: 'rgba(19, 36, 30, 0.09)',
+  warnTint: 'rgba(217, 164, 65, 0.15)',
+  warnBorder: 'rgba(176, 122, 34, 0.34)',
+  warnText: '#7a5314',
+  dangerTint: 'rgba(169, 74, 56, 0.09)',
+  dangerBorder: 'rgba(169, 74, 56, 0.28)',
+  dangerText: '#7f3325',
 };
 
 function drawRoundRect(
@@ -437,7 +443,7 @@ export async function renderReportCardToBlob(
   let cursorY = outerPad + innerPad;
   cursorY += 62; // Header
   if (hasExcuseBanner) cursorY += 50;
-  cursorY += 158; // Hero XP box
+  cursorY += 176; // Counter + actual study hero box
   if (subjectRows.length > 0) cursorY += subjectRows.length * 40 + 10;
   cursorY += 118; // 3 Blocks grid
   if (hasExtraMinutes) cursorY += 24;
@@ -552,15 +558,15 @@ export async function renderReportCardToBlob(
     y += 50;
   }
 
-  // 3. Hero Solo XP Minimal Block
-  drawRoundRect(ctx, leftX, y, contentW, 142, 20, palette.innerCardBg, palette.innerCardBorder, 1);
+  // 3. Counter + real study time (the report shows both, never conflated)
+  drawRoundRect(ctx, leftX, y, contentW, 158, 20, palette.innerCardBg, palette.innerCardBorder, 1);
 
   ctx.textAlign = 'right';
   ctx.textBaseline = 'alphabetic';
   ctx.direction = 'rtl';
   ctx.font = `700 14px ${fontStack}`;
   ctx.fillStyle = palette.textSecondary;
-  ctx.fillText('صافي المذاكرة الفردية (Solo XP)', rightX - 20, y + 32);
+  ctx.fillText('عدّاد المذاكرة', rightX - 20, y + 30);
 
   // Percentage chip on top-left inside Hero card
   const pctLabel = `${metrics.percentage}%`;
@@ -583,22 +589,28 @@ export async function renderReportCardToBlob(
   ctx.direction = 'ltr';
   ctx.fillText(pctLabel, leftX + 20 + pctW / 2, y + 30);
 
-  // Giant XP number (LTR so HH:MM renders strictly left-to-right cleanly)
+  // Giant counter number (LTR so HH:MM renders strictly left-to-right cleanly)
   ctx.textAlign = 'right';
   ctx.textBaseline = 'alphabetic';
   ctx.direction = 'ltr';
   ctx.font = `800 46px ${fontStack}`;
   ctx.fillStyle = palette.textPrimary;
-  ctx.fillText(metrics.xpLabel, rightX - 20, y + 88);
+  ctx.fillText(metrics.scoreLabel, rightX - 20, y + 82);
 
-  const xpNumW = ctx.measureText(metrics.xpLabel).width;
-  ctx.font = `600 17px ${fontStack}`;
+  // Real study time sits underneath, clearly labelled and never inflating the counter.
+  ctx.direction = 'rtl';
+  ctx.textAlign = 'right';
+  ctx.font = `600 13px ${fontStack}`;
   ctx.fillStyle = palette.textMuted;
-  ctx.fillText(`/ ${metrics.targetLabel}`, rightX - 20 - xpNumW - 10, y + 86);
+  ctx.fillText(
+    `المذاكرة الفعلية: ${metrics.xpLabel} / ${metrics.targetLabel} • ${metrics.percentage}%`,
+    rightX - 20,
+    y + 108
+  );
 
-  // Sleek Hero Progress Bar
+  // Sleek Hero Progress Bar (real study progress, not the counter)
   const barX = leftX + 20;
-  const barY = y + 108;
+  const barY = y + 124;
   const barW = contentW - 40;
   const barH = 12;
   drawRoundRect(ctx, barX, barY, barW, barH, 6, palette.trackBg);
@@ -610,7 +622,7 @@ export async function renderReportCardToBlob(
     drawRoundRect(ctx, barX + barW - fillW, barY, fillW, barH, 6, grad);
   }
 
-  y += 158;
+  y += 176;
 
   // 4. Subject Time Pills (multi-row RTL wrapped, never clips)
   if (subjectRows.length > 0) {

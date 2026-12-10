@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { isAuthenticatedRequest } from '@/lib/auth';
-import { ensurePrayerDay } from '@/lib/prayer-day-service';
-import { addDaysToDateKey, getCairoDateKey } from '@/lib/time';
+import { ensureEffectivePrayerDay, getEffectiveDateKey } from '@/lib/day-window';
+import { addDaysToDateKey } from '@/lib/time';
 
 export async function GET(request: Request) {
   if (!(await isAuthenticatedRequest())) {
@@ -10,7 +10,7 @@ export async function GET(request: Request) {
 
   const { searchParams } = new URL(request.url);
   const rawDate = searchParams.get('date');
-  const dateKey = rawDate ?? getCairoDateKey();
+  const dateKey = rawDate ?? (await getEffectiveDateKey());
 
   try {
     addDaysToDateKey(dateKey, 0);
@@ -22,7 +22,7 @@ export async function GET(request: Request) {
   }
 
   try {
-    const daySchedule = await ensurePrayerDay(dateKey);
+    const daySchedule = await ensureEffectivePrayerDay(dateKey);
     return NextResponse.json(daySchedule);
   } catch (error) {
     console.error('Failed to resolve schedule for day:', dateKey, error);

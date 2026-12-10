@@ -14,6 +14,15 @@ import {
 } from '@/db';
 import { ensureSeeded } from '@/db/seed';
 import { createCalendarBlock, expandRecurringBlocksForDate } from './calendar-service';
+import {
+  applyShiftedDayToPrayerDay,
+  getActiveShiftedDay,
+  getEffectiveDateKey,
+  getLogicalMinutes,
+  getPendingShiftedDay,
+  parseStoredShiftedDay,
+  resolveEffectiveDateKey,
+} from './day-window';
 import { ExcuseLockedError, setDayExcuse } from './habits-service';
 import { ensurePrayerDay } from './prayer-day-service';
 import { sendWebPushToAll, type PushPayload } from './push';
@@ -67,6 +76,8 @@ export interface MonitoringContext {
   nowMinutes: number;
   reportAlreadySent: boolean;
   resolvedReportMin: number;
+  /** When set, the logical day ends at this exact timestamp (shifted «ابدأ من الآن» day). */
+  dayEndsAt: Date | null;
   isExcused: boolean;
   isStopwatchRunning: boolean;
   activeSessionLastActivityAt: Date | null;
@@ -114,7 +125,10 @@ export interface MonitoringDeps {
   markRunawayPingSent(at: Date): Promise<void>;
   insertNeglect(input: InsertNeglectInput): Promise<void>;
   setCooldownUntil(until: Date): Promise<void>;
-  closeOpenStopwatchAtReport(now: Date): Promise<{ autoPaused: boolean }>;
+  closeOpenStopwatchAtReport(
+    now: Date,
+    dayEndsAt?: Date | null
+  ): Promise<{ autoPaused: boolean }>;
   buildAndFormatNightlyReport(input: {
     dateKey: string;
     now: Date;
@@ -192,6 +206,7 @@ export interface TestMonitoringOverrides {
   dateKey?: string;
   reportAlreadySent?: boolean;
   resolvedReportMin?: number;
+  dayEndsAt?: Date | null;
   isExcused?: boolean;
   isStopwatchRunning?: boolean;
   activeSessionLastActivityAt?: Date | null;
@@ -274,9 +289,12 @@ export async function evaluateMonitoringTick(
     return { action: 'day_already_reported', dateKey };
   }
 
-  // 1b. Nightly report trigger due
-  if (nowMinutes >= ctx.resolvedReportMin) {
-    const { autoPaused } = await deps.closeOpenStopwatchAtReport(now);
+  // 1b. Nightly report trigger due (shifted days wait for their exact Fajr timestamp)
+  const reportDue = ctx.dayEndsAt
+    ? now.getTime() >= ctx.dayEndsAt.getTime()
+    : nowMinutes >= ctx.resolvedReportMin;
+  if (reportDue) {
+    const { autoPaused } = await deps.closeOpenStopwatchAtReport(now, ctx.dayEndsAt);
     const { payloadJson, text } = await deps.buildAndFormatNightlyReport({
       dateKey,
       now,
@@ -811,31 +829,58 @@ export function createProductionMonitoringDeps(
 
   return {
     async getContext(now: Date): Promise<MonitoringContext> {
-      const dateKey = getCairoDateKey(now);
-      currentDateKey = dateKey;
-      const nowMinutes = getCairoMinutes(now);
-
       await ensureSeeded(db);
 
-      const prayerDay = await ensurePrayerDay(dateKey, {
+      const settingsRows = await db
+        .select()
+        .from(appSettings)
+        .where(eq(appSettings.id, 1))
+        .limit(1);
+      const settings = settingsRows[0];
+      if (!settings) {
+        throw new Error('Failed to load app_settings singleton row');
+      }
+
+      const storedShifted = parseStoredShiftedDay(settings);
+      const activeShifted = getActiveShiftedDay(storedShifted, now);
+      const pendingShifted = activeShifted
+        ? null
+        : getPendingShiftedDay(storedShifted, now);
+
+      let dateKey = resolveEffectiveDateKey(now, activeShifted);
+      let dayEndsAt: Date | null = activeShifted?.endsAt ?? null;
+
+      // Keep reporting the shifted day right after Fajr until its report is reserved.
+      if (pendingShifted) {
+        const [pendingReport] = await db
+          .select({ id: dailyReports.id })
+          .from(dailyReports)
+          .where(eq(dailyReports.date, pendingShifted.dateKey))
+          .limit(1);
+        if (!pendingReport) {
+          dateKey = pendingShifted.dateKey;
+          dayEndsAt = pendingShifted.endsAt;
+        }
+      }
+
+      currentDateKey = dateKey;
+      const nowMinutes = getLogicalMinutes(now, dateKey);
+
+      const basePrayerDay = await ensurePrayerDay(dateKey, {
         db,
         fetchImpl: options.fetchImpl,
       });
+      const prayerDay =
+        storedShifted && storedShifted.dateKey === dateKey
+          ? applyShiftedDayToPrayerDay(basePrayerDay, storedShifted)
+          : basePrayerDay;
 
       await db
         .insert(monitoringState)
         .values({ date: dateKey })
         .onConflictDoNothing({ target: monitoringState.date });
 
-      const [
-        settingsRows,
-        stateRows,
-        reportRows,
-        openRows,
-        daySessions,
-        rawBlocks,
-      ] = await Promise.all([
-        db.select().from(appSettings).where(eq(appSettings.id, 1)).limit(1),
+      const [stateRows, reportRows, openRows, daySessions, rawBlocks] = await Promise.all([
         db
           .select()
           .from(monitoringState)
@@ -854,10 +899,6 @@ export function createProductionMonitoringDeps(
           .where(or(eq(calendarBlocks.date, dateKey), isNull(calendarBlocks.date))),
       ]);
 
-      const settings = settingsRows[0];
-      if (!settings) {
-        throw new Error('Failed to load app_settings singleton row');
-      }
       const state = stateRows[0];
 
       cachedUserChatId = settings.userTelegramChatId;
@@ -909,17 +950,20 @@ export function createProductionMonitoringDeps(
         }
       }
 
-      const resolvedReportMin = resolveNightlyReportMinutes(
-        settings.reportMode,
-        settings.reportFixedTime,
-        prayerDay.sleepMin
-      );
+      const resolvedReportMin = dayEndsAt
+        ? getCairoMinutes(dayEndsAt)
+        : resolveNightlyReportMinutes(
+            settings.reportMode,
+            settings.reportFixedTime,
+            prayerDay.sleepMin
+          );
 
       return {
         dateKey,
         nowMinutes,
         reportAlreadySent: reportRows.length > 0,
         resolvedReportMin,
+        dayEndsAt,
         isExcused: prayerDay.isExcused,
         isStopwatchRunning: Boolean(todayOpenSession),
         activeSessionLastActivityAt: todayOpenSession
@@ -1036,10 +1080,11 @@ export function createProductionMonitoringDeps(
         .where(eq(monitoringState.date, currentDateKey));
     },
 
-    async closeOpenStopwatchAtReport(now) {
+    async closeOpenStopwatchAtReport(now, dayEndsAt) {
       const result = await lockAndCloseAtReportTime(currentDateKey, now, {
         db,
         fetchImpl: options.fetchImpl,
+        dayEndAt: dayEndsAt ?? undefined,
       });
       return { autoPaused: result.autoPaused };
     },
@@ -1097,7 +1142,7 @@ export function createProductionMonitoringDeps(
           excusePromptSentAt: null,
           breakUntil: null,
         })
-        .where(eq(monitoringState.date, getCairoDateKey(now)));
+        .where(eq(monitoringState.date, await getEffectiveDateKey(now, { db })));
     },
 
     async pauseStopwatchFromBot(now) {
@@ -1109,7 +1154,7 @@ export function createProductionMonitoringDeps(
       await db
         .update(monitoringState)
         .set({ lastRunawayPingAt: now })
-        .where(eq(monitoringState.date, getCairoDateKey(now)));
+        .where(eq(monitoringState.date, await getEffectiveDateKey(now, { db })));
     },
 
     async setBreakUntil(until) {
@@ -1152,6 +1197,7 @@ export function createProductionMonitoringDeps(
 
     async startExcusePrompt(now) {
       const expireBefore = new Date(now.getTime() - EXCUSE_PROMPT_TIMEOUT_MS);
+      const effectiveDateKey = await getEffectiveDateKey(now, { db });
       await db
         .update(monitoringState)
         .set({
@@ -1160,7 +1206,7 @@ export function createProductionMonitoringDeps(
         })
         .where(
           and(
-            eq(monitoringState.date, getCairoDateKey(now)),
+            eq(monitoringState.date, effectiveDateKey),
             or(
               eq(monitoringState.awaitingExcuseReason, false),
               isNull(monitoringState.excusePromptSentAt),
@@ -1230,7 +1276,7 @@ export function createProductionMonitoringDeps(
     },
 
     async replyWithStatusSummary({ chatId, now }) {
-      const snap = await getStopwatchSnapshot(getCairoDateKey(now), {
+      const snap = await getStopwatchSnapshot(await getEffectiveDateKey(now, { db }), {
         db,
         now,
         fetchImpl: options.fetchImpl,
@@ -1439,6 +1485,19 @@ export async function catchUpMissedPreviousDayReport(
 
   await ensureSeeded(db);
 
+  const settingsRows = await db
+    .select({ shiftedDayDate: appSettings.shiftedDayDate, shiftedDayStartedAt: appSettings.shiftedDayStartedAt, shiftedDayEndsAt: appSettings.shiftedDayEndsAt })
+    .from(appSettings)
+    .where(eq(appSettings.id, 1))
+    .limit(1);
+  const storedShifted = parseStoredShiftedDay(settingsRows[0]);
+  if (getActiveShiftedDay(storedShifted, now)) {
+    // The shifted day is still running (possibly past midnight); do not finalize it early.
+    return { caughtUp: false, dateKey: yesterdayKey };
+  }
+  const shiftedEndsAt =
+    storedShifted?.dateKey === yesterdayKey ? storedShifted.endsAt : null;
+
   const [existingReportRows, sessionRows, neglectRows, prayerDayRows] = await Promise.all([
     db
       .select({ id: dailyReports.id })
@@ -1477,6 +1536,7 @@ export async function catchUpMissedPreviousDayReport(
   const closed = await lockAndCloseAtReportTime(yesterdayKey, now, {
     db,
     fetchImpl: options.fetchImpl,
+    dayEndAt: shiftedEndsAt ?? undefined,
   });
   const assembled = await assembleNightlyReportData(yesterdayKey, {
     db,
@@ -1530,32 +1590,58 @@ export async function autoCheckOverdueReportDelivery(
   options: ProductionMonitoringOptions = {}
 ): Promise<{ caughtUpYesterday: boolean; sentToday: boolean }> {
   const db = options.db ?? getDb();
-  const todayKey = getCairoDateKey(now);
+  const cairoTodayKey = getCairoDateKey(now);
   const nowMinutes = getCairoMinutes(now);
 
-  const catchUpRes = await catchUpMissedPreviousDayReport(now, { ...options, db });
+  await ensureSeeded(db);
 
-  const [settingsRows, prayerDay, existingToday] = await Promise.all([
-    db.select().from(appSettings).where(eq(appSettings.id, 1)).limit(1),
-    ensurePrayerDay(todayKey, { db, fetchImpl: options.fetchImpl }),
-    db
-      .select({ id: dailyReports.id })
-      .from(dailyReports)
-      .where(eq(dailyReports.date, todayKey))
-      .limit(1),
-  ]);
+  const settingsRows = await db
+    .select()
+    .from(appSettings)
+    .where(eq(appSettings.id, 1))
+    .limit(1);
+  const settings = settingsRows[0];
+  const storedShifted = parseStoredShiftedDay(settings);
+  const activeShifted = getActiveShiftedDay(storedShifted, now);
+  const pendingShifted = activeShifted ? null : getPendingShiftedDay(storedShifted, now);
+
+  const catchUpRes = activeShifted
+    ? { caughtUp: false, dateKey: addDaysToDateKey(cairoTodayKey, -1) }
+    : await catchUpMissedPreviousDayReport(now, { ...options, db });
+
+  const shiftedDay = activeShifted ?? pendingShifted;
+  const targetDateKey = shiftedDay?.dateKey ?? cairoTodayKey;
+
+  const [existingReport] = await db
+    .select({ id: dailyReports.id })
+    .from(dailyReports)
+    .where(eq(dailyReports.date, targetDateKey))
+    .limit(1);
 
   let sentToday = false;
-  if (existingToday.length === 0) {
-    const resolvedReportMin = resolveNightlyReportMinutes(
-      settingsRows[0]?.reportMode ?? 'before_sleep',
-      settingsRows[0]?.reportFixedTime ?? '21:00',
-      prayerDay.sleepMin
-    );
-    if (nowMinutes >= resolvedReportMin) {
-      const deps = createProductionMonitoringDeps({ ...options, db, now });
-      const tickRes = await evaluateMonitoringTick(now, deps);
-      sentToday = tickRes.action === 'nightly_report_sent';
+  if (!existingReport) {
+    if (shiftedDay) {
+      // Only the Fajr boundary can finalize a shifted day.
+      if (now.getTime() >= shiftedDay.endsAt.getTime()) {
+        const deps = createProductionMonitoringDeps({ ...options, db, now });
+        const tickRes = await evaluateMonitoringTick(now, deps);
+        sentToday = tickRes.action === 'nightly_report_sent';
+      }
+    } else {
+      const prayerDay = await ensurePrayerDay(targetDateKey, {
+        db,
+        fetchImpl: options.fetchImpl,
+      });
+      const resolvedReportMin = resolveNightlyReportMinutes(
+        settings?.reportMode ?? 'before_sleep',
+        settings?.reportFixedTime ?? '21:00',
+        prayerDay.sleepMin
+      );
+      if (nowMinutes >= resolvedReportMin) {
+        const deps = createProductionMonitoringDeps({ ...options, db, now });
+        const tickRes = await evaluateMonitoringTick(now, deps);
+        sentToday = tickRes.action === 'nightly_report_sent';
+      }
     }
   }
 
@@ -1665,6 +1751,7 @@ export function createTestMonitoringDeps(overrides: TestMonitoringOverrides = {}
     dateKey: overrides.dateKey,
     reportAlreadySent: overrides.reportAlreadySent ?? false,
     resolvedReportMin: overrides.resolvedReportMin ?? 1260,
+    dayEndsAt: overrides.dayEndsAt ?? null,
     isExcused: overrides.isExcused ?? false,
     isStopwatchRunning: overrides.isStopwatchRunning ?? false,
     activeSessionLastActivityAt:
@@ -1806,6 +1893,7 @@ export function createTestMonitoringDeps(overrides: TestMonitoringOverrides = {}
         nowMinutes: getCairoMinutes(now),
         reportAlreadySent: state.reportAlreadySent,
         resolvedReportMin: state.resolvedReportMin,
+        dayEndsAt: state.dayEndsAt,
         isExcused: state.isExcused,
         isStopwatchRunning: state.isStopwatchRunning,
         activeSessionLastActivityAt: state.activeSessionLastActivityAt,

@@ -53,7 +53,7 @@ export function ReportShareCard({
         blob,
         filename,
         `تقرير ميزان — ${metrics.dateKey}`,
-        `ملخص المذاكرة اليومي (${metrics.xpLabel} / ${metrics.targetLabel} • ${metrics.percentage}%)`
+        `ملخص المذاكرة اليومي — العدّاد ${metrics.scoreLabel} • الفعلي ${metrics.xpLabel} / ${metrics.targetLabel} (${metrics.percentage}%)`
       );
       if (outcome === 'shared') {
         setFeedback({ kind: 'ok', text: 'تم فتح نافذة مشاركة الصورة بنجاح ✓' });
@@ -195,7 +195,7 @@ export function ReportShareCard({
             data-testid="report-card-theme-dark"
             className={`px-2.5 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer transition ${
               !isLight
-                ? 'bg-slate-800 text-emerald-300 shadow-xs'
+                ? 'bg-[#12231c] text-[#7fc8a9] shadow-xs'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
             }`}
           >
@@ -225,8 +225,8 @@ export function ReportShareCard({
         dir="rtl"
         className={`relative overflow-hidden rounded-[26px] border p-5 sm:p-6 space-y-4 transition-colors duration-200 ${
           isLight
-            ? 'bg-white border-slate-200 text-slate-900 shadow-[0_14px_40px_rgba(15,23,42,0.08)]'
-            : 'bg-[#0e1524] border-[#1f2c44] text-slate-50 shadow-[0_18px_46px_rgba(0,0,0,0.45)]'
+            ? 'bg-[#fffdf8] border-[#e3dccb] text-[#13241e] shadow-[0_14px_40px_rgba(19,36,30,0.08)]'
+            : 'bg-[#0f1c17] border-[#263b32] text-[#f6f2e7] shadow-[0_18px_46px_rgba(0,0,0,0.45)]'
         }`}
       >
         {/* Subtle Radial Glow */}
@@ -256,7 +256,7 @@ export function ReportShareCard({
               </div>
               <div
                 className={`text-xs font-medium tabular-nums ${
-                  isLight ? 'text-slate-500' : 'text-slate-400'
+                  isLight ? 'text-[#6b7a72]' : 'text-[#9aaba2]'
                 }`}
               >
                 {metrics.arabicDateLabel} • {metrics.dateKey}
@@ -269,8 +269,8 @@ export function ReportShareCard({
               <span
                 className={`px-2.5 py-1 rounded-full border text-[11px] font-bold flex items-center gap-1 ${
                   isLight
-                    ? 'bg-slate-100 border-slate-200 text-slate-700'
-                    : 'bg-slate-800/80 border-slate-700 text-slate-200'
+                    ? 'bg-[#f1ebdd] border-[#e3dccb] text-[#33473f]'
+                    : 'bg-[#172a23]/90 border-[#2b4438] text-[#e7efe9]'
                 }`}
               >
                 <Lock className="h-3 w-3" />
@@ -306,21 +306,21 @@ export function ReportShareCard({
           </div>
         )}
 
-        {/* 2. Hero Solo XP Focus Metric */}
+        {/* 2. Hero counter + real study time (both visible, never conflated) */}
         <div
           className={`relative rounded-2xl border p-4 sm:p-5 space-y-3 ${
             isLight
-              ? 'bg-slate-50/90 border-slate-200'
-              : 'bg-[#141e31]/90 border-[#26354f]'
+              ? 'bg-[#f1ebdd]/90 border-[#e3dccb]'
+              : 'bg-[#12231c]/90 border-[#2b4438]'
           }`}
         >
           <div className="flex items-center justify-between gap-2">
             <span
               className={`text-xs sm:text-sm font-bold ${
-                isLight ? 'text-slate-600' : 'text-slate-300'
+                isLight ? 'text-[#33473f]' : 'text-[#d3dcd6]'
               }`}
             >
-              صافي المذاكرة الفردية (Solo XP)
+              عدّاد المذاكرة
             </span>
             <span
               dir="ltr"
@@ -338,22 +338,27 @@ export function ReportShareCard({
             </span>
           </div>
 
-          <div className="flex items-baseline gap-2.5" dir="ltr">
-            <span className="text-4xl sm:text-5xl font-extrabold tracking-tight tabular-nums">
-              {metrics.xpLabel}
+          <div className="text-4xl sm:text-5xl font-extrabold tracking-tight tabular-nums" dir="ltr">
+            {metrics.scoreLabel}
+          </div>
+
+          <div
+            className={`flex flex-wrap items-center justify-between gap-1.5 text-xs font-semibold tabular-nums ${
+              isLight ? 'text-[#33473f]' : 'text-[#d3dcd6]'
+            }`}
+          >
+            <span>
+              الفعلي <span dir="ltr">{metrics.xpLabel}</span> /{' '}
+              <span dir="ltr">{metrics.targetLabel}</span>
             </span>
-            <span
-              className={`text-base sm:text-lg font-semibold tabular-nums ${
-                isLight ? 'text-slate-500' : 'text-slate-400'
-              }`}
-            >
-              / {metrics.targetLabel}
+            <span className={isLight ? 'text-[#6b7a72]' : 'text-[#9aaba2]'}>
+              الهدية والمضاعفة داخل العدّاد فقط
             </span>
           </div>
 
           <div
             className={`h-3 w-full rounded-full overflow-hidden ${
-              isLight ? 'bg-slate-200' : 'bg-white/10'
+              isLight ? 'bg-[#e3dccb]' : 'bg-white/10'
             }`}
           >
             <div
@@ -361,8 +366,8 @@ export function ReportShareCard({
               style={{
                 width: `${metrics.barPercentage}%`,
                 background: metrics.isExcused
-                  ? 'linear-gradient(90deg, #f59e0b, #d97706)'
-                  : 'linear-gradient(90deg, #34d399, #059669)',
+                  ? 'linear-gradient(90deg, #e2b45c, #b07a22)'
+                  : 'linear-gradient(90deg, #7fc8a9, #1f5c46)',
               }}
             />
           </div>
@@ -376,8 +381,8 @@ export function ReportShareCard({
                 key={subj.subjectId ?? '__general__'}
                 className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-bold tabular-nums ${
                   isLight
-                    ? 'bg-slate-50 border-slate-200 text-slate-700'
-                    : 'bg-[#141e31] border-[#26354f] text-slate-200'
+                    ? 'bg-[#f1ebdd] border-[#e3dccb] text-[#33473f]'
+                    : 'bg-[#12231c] border-[#2b4438] text-[#e7efe9]'
                 }`}
               >
                 <span
@@ -385,7 +390,7 @@ export function ReportShareCard({
                   style={{ backgroundColor: subj.color }}
                 />
                 <span>{subj.name}</span>
-                <span className={isLight ? 'text-slate-500' : 'text-slate-400'}>
+                <span className={isLight ? 'text-[#6b7a72]' : 'text-[#9aaba2]'}>
                   {subj.timeLabel}
                 </span>
               </span>
@@ -400,21 +405,21 @@ export function ReportShareCard({
               key={blk.code}
               className={`rounded-2xl border p-3 space-y-2 ${
                 isLight
-                  ? 'bg-slate-50/90 border-slate-200'
-                  : 'bg-[#141e31]/90 border-[#26354f]'
+                  ? 'bg-[#f1ebdd]/90 border-[#e3dccb]'
+                  : 'bg-[#12231c]/90 border-[#2b4438]'
               }`}
             >
               <div>
                 <div
                   className={`text-xs font-bold ${
-                    isLight ? 'text-slate-700' : 'text-slate-200'
+                    isLight ? 'text-[#33473f]' : 'text-[#e7efe9]'
                   }`}
                 >
                   {blk.title}
                 </div>
                 <div
                   className={`text-[10px] font-medium ${
-                    isLight ? 'text-slate-500' : 'text-slate-400'
+                    isLight ? 'text-[#6b7a72]' : 'text-[#9aaba2]'
                   }`}
                 >
                   {blk.subtitle}
@@ -425,7 +430,7 @@ export function ReportShareCard({
               </div>
               <div
                 className={`h-1.5 w-full rounded-full overflow-hidden ${
-                  isLight ? 'bg-slate-200' : 'bg-white/10'
+                  isLight ? 'bg-[#e3dccb]' : 'bg-white/10'
                 }`}
               >
                 <div
@@ -444,7 +449,7 @@ export function ReportShareCard({
         {metrics.extraMinutes > 0 && (
           <div
             className={`relative text-xs font-semibold tabular-nums ${
-              isLight ? 'text-slate-600' : 'text-slate-400'
+              isLight ? 'text-[#33473f]' : 'text-[#9aaba2]'
             }`}
           >
             + وقت إضافي خارج البلوكات (1–3): {metrics.extraMinutes} دقيقة
@@ -455,8 +460,8 @@ export function ReportShareCard({
         <div
           className={`relative rounded-2xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
             isLight
-              ? 'bg-slate-50/90 border-slate-200 text-slate-600'
-              : 'bg-[#141e31]/90 border-[#26354f] text-slate-300'
+              ? 'bg-[#f1ebdd]/90 border-[#e3dccb] text-[#33473f]'
+              : 'bg-[#12231c]/90 border-[#2b4438] text-[#d3dcd6]'
           }`}
         >
           <span className="font-semibold tabular-nums">
@@ -496,7 +501,7 @@ export function ReportShareCard({
         {/* Quiet Footer */}
         <div
           className={`relative text-center text-[10px] font-semibold tracking-wide ${
-            isLight ? 'text-slate-400' : 'text-slate-500'
+            isLight ? 'text-[#9aaba2]' : 'text-[#6b7a72]'
           }`}
         >
           ميزان • mizan-accountability.vercel.app

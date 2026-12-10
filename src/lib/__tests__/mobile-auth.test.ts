@@ -37,7 +37,7 @@ function createFakeMobileAuthDb() {
   let seq = 0;
 
   const db = {
-    insert: (table: unknown) => ({
+    insert: () => ({
       values: (vals: Record<string, unknown>) => {
         if ('codeHash' in vals) {
           const row: StoredPairing = {

@@ -167,7 +167,10 @@ function createFakeHealthDb() {
             },
           };
         }
-        return { returning: async () => [] };
+        return {
+          onConflictDoNothing: async () => [],
+          returning: async () => [],
+        };
       },
     }),
     update: (table: unknown) => ({

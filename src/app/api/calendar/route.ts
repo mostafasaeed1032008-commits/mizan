@@ -6,7 +6,7 @@ import {
   getCalendarRangePayload,
   type CalendarBlockInput,
 } from '@/lib/calendar-service';
-import { getCairoDateKey } from '@/lib/time';
+import { getEffectiveDateKey } from '@/lib/day-window';
 
 function isForeignKeyViolation(err: unknown): boolean {
   return (
@@ -42,7 +42,7 @@ export async function GET(request: Request) {
     startDate = dateParam;
     endDate = dateParam;
   } else {
-    const today = getCairoDateKey();
+    const today = await getEffectiveDateKey();
     startDate = today;
     endDate = today;
   }

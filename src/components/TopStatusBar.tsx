@@ -1,17 +1,17 @@
 'use client';
 
 import Image from 'next/image';
-import { memo, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { memo, useEffect, useMemo, useState, type FormEvent, type MouseEvent } from 'react';
 import {
   AlertTriangle,
   CalendarDays,
   CheckSquare,
   BarChart3,
-  Clock,
   Image as ImageIcon,
   LogOut,
   MessageCircle,
   Moon,
+  MoreHorizontal,
   ShieldAlert,
   ShieldCheck,
   Sun,
@@ -48,6 +48,8 @@ export interface TopStatusBarProps {
   onChangeTab: (tab: ActiveTab) => void;
   onOpenMonitoring?: () => void;
   onOpenReportScreenshot?: () => void;
+  onStartNow?: () => void;
+  startNowBusy?: boolean;
   onToggleTheme: () => void;
   onLogout: () => void;
   onSubmitExcuse: (payload: { isExcused: boolean; reason?: string }) => Promise<void>;
@@ -58,7 +60,7 @@ type PrayerEntry = { key: string; label: string; min: number };
 function computeNextPrayer(
   prayers: ReadonlyArray<PrayerEntry>,
   nowMs: number
-): { key: string; label: string; remainingSec: number } | null {
+): { key: string; label: string; min: number; remainingSec: number } | null {
   if (prayers.length === 0) return null;
   const nowSecOfDay = getCairoSecondsOfDay(new Date(nowMs));
   const upcoming = prayers.find((p) => p.min * 60 > nowSecOfDay);
@@ -66,6 +68,7 @@ function computeNextPrayer(
     return {
       key: upcoming.key,
       label: upcoming.label,
+      min: upcoming.min,
       remainingSec: upcoming.min * 60 - nowSecOfDay,
     };
   }
@@ -73,6 +76,7 @@ function computeNextPrayer(
   return {
     key: fajr.key,
     label: fajr.label,
+    min: fajr.min,
     remainingSec: 86400 - nowSecOfDay + fajr.min * 60,
   };
 }
@@ -100,9 +104,9 @@ function NextPrayerCountdown({
   return (
     <span
       data-testid="next-prayer-countdown"
-      className="font-semibold tabular-nums text-[var(--tone-blue-strong)]"
+      className="font-semibold tabular-nums text-[var(--tone-emerald-strong)]"
     >
-      • القادمة ({nextPrayer.label}): {formatSecondsToHHMMSS(nextPrayer.remainingSec)}
+      بعد {formatSecondsToHHMMSS(nextPrayer.remainingSec)}
     </span>
   );
 }
@@ -124,6 +128,8 @@ export const TopStatusBar = memo(function TopStatusBar({
   onChangeTab,
   onOpenMonitoring,
   onOpenReportScreenshot,
+  onStartNow,
+  startNowBusy = false,
   onToggleTheme,
   onLogout,
   onSubmitExcuse,
@@ -151,11 +157,19 @@ export const TopStatusBar = memo(function TopStatusBar({
   );
 
   const nextPrayer = computeNextPrayer(prayers, nowMs);
+  const prayerSummary = prayers
+    .map((prayer) => `${prayer.label} ${formatMinLabel(prayer.min)}`)
+    .join(' • ');
+  const nowMinuteOfDay = getCairoSecondsOfDay(new Date(nowMs)) / 60;
+  const canStartNow = prayerDay ? nowMinuteOfDay >= prayerDay.prayers.fajr : false;
 
   const targetSeconds = Math.max(60, dailyXpTargetMin * 60);
   const xpPercent = Math.min(100, Math.round((liveXpSeconds / targetSeconds) * 100));
-  const sleepMin = prayerDay?.sleepMin ?? 1350;
-  // sleepSecRemaining removed — compact UI shows sleepMin label only (no countdown in row 2)
+  const scoreSeconds = toScoreSeconds(liveXpSeconds);
+
+  function closeMoreMenu(event: MouseEvent<HTMLElement>) {
+    event.currentTarget.closest('details')?.removeAttribute('open');
+  }
 
   function openExcuseModal() {
     setExcuseReason(prayerDay?.excuseReason ?? '');
@@ -199,41 +213,43 @@ export const TopStatusBar = memo(function TopStatusBar({
   return (
     <>
       <header className="app-header border-b border-[var(--border-subtle)]/80 bg-[var(--bg-surface)]/90 backdrop-blur-md md:sticky md:top-0 z-30">
-        <div className="max-w-[1600px] mx-auto px-3 sm:px-5 py-2 space-y-1.5">
-          {/* Row 1: Brand + Clean Nav + Compact Actions */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="max-w-[1600px] mx-auto px-3 sm:px-5 py-2">
+          {/* Row 1: Brand + nav + quiet utilities */}
+          <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <Image
                 src="/logo.png"
                 alt="شعار ميزان"
-                width={36}
-                height={36}
+                width={34}
+                height={34}
                 priority
-                className="h-9 w-9 shrink-0 rounded-xl object-cover shadow-xs ring-1 ring-amber-400/25"
+                className="h-8 w-8 shrink-0 rounded-xl object-cover shadow-xs ring-1 ring-[var(--accent-gold)]/30"
               />
               <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <span className="font-extrabold text-base tracking-tight">ميزان</span>
-                  <span className="hidden sm:inline text-xs text-[var(--text-muted)] truncate">
-                    {cityName} • {gregorianLabel}
-                    {hijriLabel ? ` (${hijriLabel})` : ''}
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="shrink-0 font-extrabold text-sm sm:text-base tracking-tight">ميزان</span>
+                  <span
+                    className="hidden xl:block min-w-0 truncate text-[11px] text-[var(--text-muted)]"
+                    title={`${cityName} • ${gregorianLabel}${hijriLabel ? ` • ${hijriLabel}` : ''}`}
+                  >
+                    {gregorianLabel}
+                    {hijriLabel ? <span className="hidden xl:inline"> • {hijriLabel}</span> : null}
                   </span>
                 </div>
-                <p className="sm:hidden text-[11px] text-[var(--text-muted)] truncate">
+                <p className="sm:hidden text-[10px] text-[var(--text-muted)] truncate">
                   {gregorianLabel}
                 </p>
               </div>
             </div>
 
-            {/* Desktop Minimal Navigation */}
             <nav
               aria-label="التنقل الرئيسي"
-              className="hidden md:flex items-center gap-1 rounded-full bg-[var(--bg-surface-elevated)]/70 p-1 border border-[var(--border-subtle)]/70"
+              className="hidden md:flex items-center gap-0.5 rounded-full bg-[var(--bg-surface-elevated)]/70 p-0.5 border border-[var(--border-subtle)]/70"
             >
               <button
                 type="button"
                 onClick={() => onChangeTab('calendar')}
-                className={`px-4 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
+                className={`px-3.5 py-1.5 rounded-full text-[11px] font-bold flex items-center gap-1.5 transition cursor-pointer ${
                   activeTab === 'calendar' || activeTab === 'focus'
                     ? 'nav-active'
                     : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
@@ -245,31 +261,30 @@ export const TopStatusBar = memo(function TopStatusBar({
               <button
                 type="button"
                 onClick={() => onChangeTab('habits')}
-                className={`px-4 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
+                className={`px-3.5 py-1.5 rounded-full text-[11px] font-bold flex items-center gap-1.5 transition cursor-pointer ${
                   activeTab === 'habits'
                     ? 'nav-active'
                     : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 <CheckSquare className="h-3.5 w-3.5" />
-                <span>العادات والمهام</span>
+                <span>العادات</span>
               </button>
               <button
                 type="button"
                 onClick={() => onChangeTab('reports')}
-                className={`px-4 py-1.5 rounded-full text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
+                className={`px-3.5 py-1.5 rounded-full text-[11px] font-bold flex items-center gap-1.5 transition cursor-pointer ${
                   activeTab === 'reports'
                     ? 'nav-active'
                     : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 <BarChart3 className="h-3.5 w-3.5" />
-                <span>التقارير والإعدادات</span>
+                <span>التقارير</span>
               </button>
             </nav>
 
-            {/* Quiet Utility Cluster */}
-            <div className="flex items-center gap-1.5 flex-wrap">
+            <div className="flex items-center gap-1 shrink-0">
               {onOpenMonitoring && (
                 <button
                   type="button"
@@ -277,7 +292,7 @@ export const TopStatusBar = memo(function TopStatusBar({
                   title={monitoringDetail ?? monitoringLabel}
                   aria-label={`حالة المتابعة: ${monitoringLabel}`}
                   data-testid="topbar-monitoring-status"
-                  className={`px-2.5 py-1.5 rounded-xl text-xs font-bold border transition flex items-center gap-1 cursor-pointer ${
+                  className={`h-8 px-2 rounded-full text-[11px] font-bold border transition flex items-center gap-1.5 cursor-pointer ${
                     monitoringTone === 'success'
                       ? 'tone-emerald'
                       : monitoringTone === 'warning'
@@ -292,50 +307,9 @@ export const TopStatusBar = memo(function TopStatusBar({
                   ) : (
                     <ShieldAlert className="h-3.5 w-3.5" />
                   )}
-                  <span className="hidden sm:inline">{monitoringLabel}</span>
+                  <span className="hidden xl:inline">{monitoringLabel}</span>
                 </button>
               )}
-
-              {reportPreviewText && onOpenReportScreenshot && (
-                <button
-                  type="button"
-                  onClick={onOpenReportScreenshot}
-                  data-testid="topbar-screenshot-report-btn"
-                  title="فتح كارت التقرير المينيمال ومشاركته كصورة"
-                  className="px-2.5 py-1.5 rounded-xl text-xs font-semibold border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/80 hover:bg-[var(--bg-surface-hover)] text-[var(--text-secondary)] transition flex items-center gap-1 cursor-pointer"
-                >
-                  <ImageIcon className="h-3.5 w-3.5 text-[var(--tone-blue-strong)]" />
-                  <span>اسكرين</span>
-                </button>
-              )}
-
-              {reportPreviewText && (
-                <a
-                  href={buildWhatsAppShareUrl(reportPreviewText)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  data-testid="topbar-whatsapp-report-btn"
-                  title="إرسال التقرير اليومي على واتساب لصحابك بضغطة واحدة"
-                  className="px-2.5 py-1.5 rounded-xl text-xs font-semibold border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/80 hover:bg-emerald-500/10 text-[var(--tone-emerald-strong)] transition flex items-center gap-1"
-                >
-                  <MessageCircle className="h-3.5 w-3.5" />
-                  <span>واتساب</span>
-                </a>
-              )}
-
-              <button
-                type="button"
-                onClick={openExcuseModal}
-                data-testid="excuse-day-button"
-                className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition cursor-pointer flex items-center gap-1 ${
-                  prayerDay?.isExcused
-                    ? 'tone-amber'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/80 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)]'
-                }`}
-              >
-                <ShieldAlert className="h-3.5 w-3.5" />
-                <span>{prayerDay?.isExcused ? 'يوم عذر مفعل' : 'يوم عذر'}</span>
-              </button>
 
               <button
                 type="button"
@@ -343,75 +317,152 @@ export const TopStatusBar = memo(function TopStatusBar({
                 aria-label={theme === 'dark' ? 'التبديل إلى الوضع النهاري' : 'التبديل إلى الوضع الليلي'}
                 title={theme === 'dark' ? 'الوضع النهاري ☀️' : 'الوضع الليلي 🌙'}
                 data-testid="theme-toggle-button"
-                className="h-8 w-8 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/80 hover:bg-[var(--bg-surface-hover)] flex items-center justify-center transition cursor-pointer"
+                className="h-8 w-8 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/80 hover:bg-[var(--bg-surface-hover)] flex items-center justify-center transition cursor-pointer"
               >
                 {theme === 'dark' ? (
-                  <Sun className="h-3.5 w-3.5 text-amber-400" />
+                  <Sun className="h-3.5 w-3.5 text-[var(--accent-gold)]" />
                 ) : (
-                  <Moon className="h-3.5 w-3.5 text-indigo-600" />
+                  <Moon className="h-3.5 w-3.5 text-[var(--accent-emerald)]" />
                 )}
               </button>
 
-              <button
-                type="button"
-                onClick={onLogout}
-                title="تسجيل الخروج"
-                aria-label="تسجيل الخروج"
-                className="h-8 w-8 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/80 hover:bg-red-500/15 text-[var(--text-muted)] hover:text-[var(--tone-red-strong)] flex items-center justify-center transition cursor-pointer"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-              </button>
+              <details className="more-menu relative">
+                <summary
+                  data-testid="topbar-more-menu"
+                  aria-label="المزيد من الأدوات"
+                  title="المزيد"
+                  className="h-8 w-8 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)]/80 hover:bg-[var(--bg-surface-hover)] flex items-center justify-center transition cursor-pointer"
+                >
+                  <MoreHorizontal className="h-4 w-4" />
+                </summary>
+                <div className="more-panel absolute end-0 top-full mt-2 w-56 p-1.5 z-50 space-y-0.5">
+                  {reportPreviewText && onOpenReportScreenshot && (
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        closeMoreMenu(event);
+                        onOpenReportScreenshot();
+                      }}
+                      data-testid="topbar-screenshot-report-btn"
+                      className="w-full px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 text-start text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] cursor-pointer"
+                    >
+                      <ImageIcon className="h-3.5 w-3.5 text-[var(--tone-blue-strong)]" />
+                      <span>مشاركة التقرير كاسكرين</span>
+                    </button>
+                  )}
+
+                  {reportPreviewText && (
+                    <a
+                      href={buildWhatsAppShareUrl(reportPreviewText)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-testid="topbar-whatsapp-report-btn"
+                      onClick={closeMoreMenu}
+                      className="w-full px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 text-start text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)]"
+                    >
+                      <MessageCircle className="h-3.5 w-3.5 text-[var(--tone-emerald-strong)]" />
+                      <span>إرسال التقرير على واتساب</span>
+                    </a>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      closeMoreMenu(event);
+                      openExcuseModal();
+                    }}
+                    data-testid="excuse-day-button"
+                    className={`w-full px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 text-start hover:bg-[var(--bg-surface-hover)] cursor-pointer ${
+                      prayerDay?.isExcused
+                        ? 'text-[var(--tone-amber-strong)]'
+                        : 'text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    <ShieldAlert className="h-3.5 w-3.5" />
+                    <span>{prayerDay?.isExcused ? 'يوم عذر مفعّل — تعديل' : 'تفعيل يوم عذر'}</span>
+                  </button>
+
+                  <div className="h-px my-1 bg-[var(--border-subtle)]" />
+
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      closeMoreMenu(event);
+                      onLogout();
+                    }}
+                    className="w-full px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 text-start text-[var(--tone-red-strong)] hover:bg-[var(--tone-red-bg)] cursor-pointer"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    <span>تسجيل الخروج</span>
+                  </button>
+                </div>
+              </details>
             </div>
           </div>
 
-          {/* Row 2: Whisper-Quiet Prayer Line & XP Summary (Zero Box Clutter) */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--border-subtle)]/50 text-xs text-[var(--text-muted)]">
-            <div
-              data-testid="prayer-pills-strip"
-              className="flex flex-wrap items-center gap-x-3 gap-y-1"
-            >
-              {prayers.map((prayer) => {
-                const isNext = nextPrayer?.key === prayer.key;
-                return (
-                  <span
-                    key={prayer.key}
-                    className={`inline-flex items-center gap-1 tabular-nums transition-colors ${
-                      isNext
-                        ? 'rounded-full border border-[var(--tone-emerald-border)]/70 bg-[var(--tone-emerald-bg)] px-2 py-0.5 text-[var(--tone-emerald-strong)] font-bold'
-                        : ''
-                    }`}
-                  >
-                    <span>{prayer.label}</span>
-                    <span>{formatMinLabel(prayer.min)}</span>
-                  </span>
-                );
-              })}
-
+          {/* Row 2: one calm line for prayer + counter + real study time */}
+          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-[var(--border-subtle)]/50 pt-1.5 text-[11px] sm:text-xs text-[var(--text-muted)]">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-semibold text-[var(--text-secondary)]">القادمة</span>
+              <span
+                className="inline-flex items-center gap-1 rounded-full border tone-emerald px-2 py-0.5 font-bold"
+                title={prayerSummary}
+              >
+                {nextPrayer ? `${nextPrayer.label} ${formatMinLabel(nextPrayer.min)}` : '—'}
+              </span>
               <NextPrayerCountdown prayers={prayers} initialNowMs={nowMs} />
+              <span className="hidden xl:inline truncate opacity-70" title={prayerSummary}>
+                {prayerSummary}
+              </span>
+              {prayerDay?.isShiftedDay ? (
+                <span
+                  data-testid="shifted-day-badge"
+                  className="inline-flex items-center gap-1 rounded-full border border-[var(--accent-gold)]/40 bg-[var(--accent-gold)]/10 px-2 py-0.5 font-bold text-[var(--accent-gold)]"
+                  title="اليوم بدأ من وقت صحوك وينتهي عند الفجر، والتقرير يتأجل لحد الفجر"
+                >
+                  <Moon className="h-3 w-3" />
+                  <span>يوم ممتد حتى الفجر {formatMinLabel(prayerDay.sleepMin)}</span>
+                </span>
+              ) : (
+                onStartNow &&
+                canStartNow &&
+                !isLocked && (
+                  <button
+                    type="button"
+                    onClick={onStartNow}
+                    disabled={startNowBusy}
+                    data-testid="start-now-button"
+                    title="ابدأ يومك من دلوقتي لحد الفجر"
+                    className="inline-flex items-center gap-1 rounded-full border border-[var(--accent-gold)]/50 bg-[var(--accent-gold)]/10 px-2.5 py-0.5 font-bold text-[var(--accent-gold)] hover:bg-[var(--accent-gold)]/20 transition disabled:opacity-50 cursor-pointer"
+                  >
+                    <Sun className="h-3 w-3" />
+                    <span>{startNowBusy ? 'بيفتح اليوم…' : 'ابدأ من الآن'}</span>
+                  </button>
+                )
+              )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-3">
-              <div
-                data-testid="top-xp-progress"
-                className="flex items-center gap-2 tabular-nums"
-              >
-                <span className="font-semibold text-[var(--tone-emerald-strong)]">
-                  عدّادك {formatSecondsToHHMM(toScoreSeconds(liveXpSeconds))} • فعلي{' '}
-                  {formatSecondsToHHMM(liveXpSeconds)} / {formatMinLabel(dailyXpTargetMin)}
-                </span>
-                <div className="w-16 sm:w-20 h-1.5 rounded-full bg-[var(--bg-surface-elevated)] overflow-hidden">
-                  <div
-                    className="h-full bg-emerald-500 transition-all duration-300"
-                    style={{ width: `${xpPercent}%` }}
-                  />
-                </div>
-                <span className="text-[11px]">{xpPercent}%</span>
-              </div>
-
-              <span className="hidden sm:inline-flex items-center gap-1 tabular-nums">
-                <Clock className="h-3 w-3 text-[var(--tone-indigo-strong)]" />
-                <span>نوم {formatMinLabel(sleepMin)}</span>
+            <div
+              data-testid="top-xp-progress"
+              className="flex items-center gap-2 tabular-nums"
+            >
+              <span>
+                عدّادك{' '}
+                <strong className="text-[var(--tone-emerald-strong)]">
+                  {formatSecondsToHHMM(scoreSeconds)}
+                </strong>
               </span>
+              <span className="opacity-40">•</span>
+              <span>
+                فعلي {formatSecondsToHHMM(liveXpSeconds)} / {formatMinLabel(dailyXpTargetMin)}
+              </span>
+              <div className="hidden sm:block w-16 h-1.5 rounded-full bg-[var(--bg-surface-elevated)] overflow-hidden">
+                <div
+                  className="h-full bg-emerald-500 transition-all duration-300"
+                  style={{ width: `${xpPercent}%` }}
+                />
+              </div>
+              <span className="text-[10px] opacity-70">{xpPercent}%</span>
             </div>
           </div>
 

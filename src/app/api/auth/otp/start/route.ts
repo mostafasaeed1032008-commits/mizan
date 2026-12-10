@@ -39,9 +39,13 @@ export async function POST(request: Request) {
   }
 
   const supabase = await createSupabaseServerClient();
+  const origin = new URL(request.url).origin;
   const { error } = await supabase.auth.signInWithOtp({
     email: email.trim(),
-    options: { shouldCreateUser: true },
+    options: {
+      shouldCreateUser: true,
+      emailRedirectTo: `${origin}/auth/callback?next=/`,
+    },
   });
   if (error) {
     console.error('Supabase email OTP request failed', error.code ?? error.name);

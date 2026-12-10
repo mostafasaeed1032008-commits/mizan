@@ -78,6 +78,8 @@ export interface PrayerDayResult {
   needsNapWarning: boolean;
   blocks: DailyBlock[];
   prayerBuffers: PrayerBuffer[];
+  /** True when the day was started manually via «ابدأ من الآن» and ends at Fajr. */
+  isShiftedDay?: boolean;
   isExcused: boolean;
   excuseReason: string | null;
   excusedAt: string | null;
@@ -127,6 +129,8 @@ export interface CalendarRangePayload {
   subjects: SubjectItem[];
   calendarBlocks: CalendarBlockRow[];
   days: CalendarDayPayload[];
+  /** The logical day currently in effect (shifted-day aware). */
+  effectiveDateKey?: string;
 }
 
 export interface StopwatchSessionItem {
@@ -156,6 +160,9 @@ export interface StopwatchSnapshot {
   isBlock4Protected: boolean;
   activeSession: StopwatchSessionItem | null;
   sessions: StopwatchSessionItem[];
+  shiftedDayActive?: boolean;
+  shiftedDayStartedAt?: string | null;
+  shiftedDayEndsAt?: string | null;
 }
 
 export interface DailyHabitItem {

@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { isAuthenticatedRequest } from '@/lib/auth';
 import { handleHabitsError, parseRequiredJsonObject } from '@/lib/habits-http';
 import { toggleHabitLog } from '@/lib/habits-service';
-import { getCairoDateKey } from '@/lib/time';
+import { getEffectiveDateKey } from '@/lib/day-window';
 
 export async function POST(request: Request) {
   if (!(await isAuthenticatedRequest())) {
@@ -19,7 +19,7 @@ export async function POST(request: Request) {
       ? parsed.dateKey
       : parsed.date !== undefined
         ? parsed.date
-        : getCairoDateKey();
+        : await getEffectiveDateKey();
 
   try {
     const result = await toggleHabitLog({

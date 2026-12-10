@@ -14,13 +14,23 @@ function resolveSafeNextPath(rawNext: string | null): string {
   return rawNext;
 }
 
-function EmailOtpLoginForm() {
+function EmailOtpLoginForm({ onSwitchToPasscode }: { onSwitchToPasscode: () => void }) {
   const searchParams = useSearchParams();
   const [email, setEmail] = useState('');
   const [token, setToken] = useState('');
   const [sent, setSent] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const callbackError = searchParams.get('error');
+  const callbackErrorText =
+    callbackError === 'link'
+      ? 'رابط الدخول منتهي أو غير صالح. اطلب رمزاً جديداً أو استخدم رمز الدخول الشخصي.'
+      : callbackError === 'owner'
+        ? 'هذا البريد غير مفعّل لحساب ميزان.'
+        : callbackError === 'auth_disabled'
+          ? 'الدخول بالبريد غير مفعّل على هذا الخادم.'
+          : null;
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -87,6 +97,12 @@ function EmailOtpLoginForm() {
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
+          {callbackErrorText && (
+            <div role="alert" className="rounded-xl border tone-amber px-3.5 py-2.5 text-sm">
+              {callbackErrorText}
+            </div>
+          )}
+
           <div className="space-y-2">
             <label htmlFor="email" className="block text-sm font-semibold text-[var(--text-secondary)]">
               البريد الإلكتروني
@@ -127,8 +143,9 @@ function EmailOtpLoginForm() {
                 />
                 <Lock className="h-4 w-4 text-[var(--text-muted)] absolute top-1/2 -translate-y-1/2 end-3.5 pointer-events-none" />
               </div>
-              <p role="status" className="text-xs text-[var(--text-muted)]">
-                إذا كان البريد مفعّلًا للحساب، سيصلك رمز لمرة واحدة.
+              <p role="status" className="text-xs leading-relaxed text-[var(--text-muted)]">
+                وصلك إيميل؟ اضغط رابط الدخول الموجود في الرسالة مباشرة، أو أدخل الرمز إن كان
+                مكتوباً فيها. لو الرسالة فيها رابط فقط، استخدم الزر بالأسفل للدخول برمزك الشخصي.
               </p>
             </div>
           )}
@@ -160,6 +177,14 @@ function EmailOtpLoginForm() {
               تغيير البريد
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={onSwitchToPasscode}
+            className="w-full text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--accent-emerald)] underline underline-offset-4"
+          >
+            الدخول برمز شخصي بدل البريد
+          </button>
         </form>
 
         <p className="text-xs text-center text-[var(--text-muted)]">
@@ -170,7 +195,7 @@ function EmailOtpLoginForm() {
   );
 }
 
-function LoginForm() {
+function LoginForm({ onSwitchToEmail }: { onSwitchToEmail?: () => void }) {
   const searchParams = useSearchParams();
   const [passcode, setPasscode] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -273,6 +298,16 @@ function LoginForm() {
           >
             {isSubmitting ? 'جارٍ التحقق...' : 'دخول'}
           </button>
+
+          {onSwitchToEmail && (
+            <button
+              type="button"
+              onClick={onSwitchToEmail}
+              className="w-full text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--accent-emerald)] underline underline-offset-4"
+            >
+              الدخول بالبريد الإلكتروني بدل الرمز
+            </button>
+          )}
         </form>
 
         <p className="text-xs text-center text-[var(--text-muted)]">
@@ -284,6 +319,8 @@ function LoginForm() {
 }
 
 export default function LoginPage() {
+  const [usePasscode, setUsePasscode] = useState(!SUPABASE_AUTH_ENABLED);
+
   return (
     <Suspense
       fallback={
@@ -292,7 +329,15 @@ export default function LoginPage() {
         </main>
       }
     >
-      {SUPABASE_AUTH_ENABLED ? <EmailOtpLoginForm /> : <LoginForm />}
+      {SUPABASE_AUTH_ENABLED && !usePasscode ? (
+        <EmailOtpLoginForm onSwitchToPasscode={() => setUsePasscode(true)} />
+      ) : (
+        <LoginForm
+          onSwitchToEmail={
+            SUPABASE_AUTH_ENABLED ? () => setUsePasscode(false) : undefined
+          }
+        />
+      )}
     </Suspense>
   );
 }

@@ -6,6 +6,7 @@ import { getSupabasePublicConfig, isMizanOwnerEmail, isSupabaseAuthEnabled } fro
 
 const PUBLIC_EXACT_PATHS = new Set([
   '/login',
+  '/auth/callback',
   '/api/telegram/webhook',
   '/api/cron/monitor',
   '/api/cron/catchup',
@@ -34,6 +35,20 @@ function isPublicPath(pathname: string): boolean {
 }
 
 export async function proxy(request: NextRequest) {
+  // Supabase email links can land on any configured Site URL with a `code` or
+  // `token_hash`. Route them to the callback that turns the link into a session.
+  if (
+    request.nextUrl.pathname !== '/auth/callback' &&
+    (request.nextUrl.searchParams.has('code') || request.nextUrl.searchParams.has('token_hash'))
+  ) {
+    const callbackUrl = request.nextUrl.clone();
+    callbackUrl.pathname = '/auth/callback';
+    if (!callbackUrl.searchParams.has('next')) {
+      callbackUrl.searchParams.set('next', '/');
+    }
+    return NextResponse.redirect(callbackUrl);
+  }
+
   if (isPublicPath(request.nextUrl.pathname)) {
     return NextResponse.next();
   }
@@ -47,6 +62,13 @@ async function proxyWithSupabaseAuth(request: NextRequest) {
   const config = getSupabasePublicConfig();
   if (!config) {
     return unauthorizedResponse(request);
+  }
+
+  // Passcode sessions are an intentional fallback for staging and recovery.
+  const legacySecret = process.env.AUTH_SECRET;
+  const legacyToken = request.cookies.get(SESSION_COOKIE_NAME)?.value;
+  if (legacySecret && legacyToken && verifySessionToken(legacyToken, legacySecret)) {
+    return NextResponse.next({ request });
   }
 
   let response = NextResponse.next({ request });

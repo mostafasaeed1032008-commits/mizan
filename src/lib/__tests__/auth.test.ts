@@ -152,7 +152,10 @@ describe('staged Supabase owner OTP configuration', () => {
     expect(response.status).toBe(200);
     expect(signInWithOtpMock).toHaveBeenCalledWith({
       email: 'owner@example.com',
-      options: { shouldCreateUser: true },
+      options: {
+        shouldCreateUser: true,
+        emailRedirectTo: 'http://localhost:3000/auth/callback?next=/',
+      },
     });
   });
 
@@ -174,11 +177,13 @@ describe('staged Supabase owner OTP configuration', () => {
     expect(signInWithOtpMock).not.toHaveBeenCalled();
   });
 
-  it('disables the legacy passcode endpoint when Supabase OTP is enabled', async () => {
+  it('keeps the legacy passcode endpoint usable as a fallback while Supabase OTP is enabled', async () => {
     process.env.MIZAN_AUTH_PROVIDER = 'supabase';
     process.env.MIZAN_OWNER_EMAIL = 'owner@example.com';
     process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://project.supabase.co';
     process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = 'publishable-key';
+    process.env.AUTH_SECRET = 'test-secret-32-chars-minimum-1234';
+    process.env.APP_PASSCODE_HASH = hashPasscode('legacy-passcode');
 
     const response = await loginPost(
       new Request('http://localhost:3000/api/auth/login', {
@@ -188,10 +193,7 @@ describe('staged Supabase owner OTP configuration', () => {
       })
     );
 
-    expect(response.status).toBe(410);
-    expect(await response.json()).toEqual({
-      error: 'استخدم تسجيل الدخول برمز البريد الإلكتروني.',
-    });
+    expect(response.status).toBe(200);
   });
 });
 

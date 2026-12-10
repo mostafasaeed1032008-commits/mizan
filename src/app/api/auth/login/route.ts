@@ -5,16 +5,8 @@ import {
   signSessionToken,
   verifyConfiguredPasscode,
 } from '@/lib/auth';
-import { isSupabaseAuthEnabled } from '@/lib/supabase/config';
 
 export async function POST(request: Request) {
-  if (isSupabaseAuthEnabled()) {
-    return NextResponse.json(
-      { error: 'استخدم تسجيل الدخول برمز البريد الإلكتروني.' },
-      { status: 410 }
-    );
-  }
-
   let body: unknown;
   try {
     body = await request.json();

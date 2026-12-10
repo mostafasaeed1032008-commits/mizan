@@ -43,7 +43,6 @@ import {
 } from '@/lib/ui-types';
 import { isAndroidShell, readAndroidState, syncDayToAndroid } from '@/lib/android-bridge';
 import { findPendingPrayer } from '@/lib/prayer-gate';
-import { DayStrip } from './DayStrip';
 import { PrayerGate } from './PrayerGate';
 import { BlockModal, type BlockModalDraft } from './BlockModal';
 import { CalendarCanvas, type CalendarMode } from './CalendarCanvas';
@@ -222,6 +221,7 @@ export function DashboardClient() {
   const [habitsLoading, setHabitsLoading] = useState(true);
   const [reportsLoading, setReportsLoading] = useState(true);
   const [stopwatchBusy, setStopwatchBusy] = useState(false);
+  const [startNowBusy, setStartNowBusy] = useState(false);
   const [stopwatchError, setStopwatchError] = useState<string | null>(null);
   const [globalError, setGlobalError] = useState<string | null>(null);
 
@@ -317,6 +317,13 @@ export function DashboardClient() {
       setNowMs(Date.now());
       syncCalendarSessionsFromSnapshot(nextSnapshot);
 
+      if (!isOptimistic && nextSnapshot.dateKey !== todayDateKey) {
+        const prevTodayKey = todayDateKey;
+        setTodayDateKey(nextSnapshot.dateKey);
+        setSelectedDateKey((prev) => (prev === prevTodayKey ? nextSnapshot.dateKey : prev));
+        setReportDateKey((prev) => (prev === prevTodayKey ? nextSnapshot.dateKey : prev));
+      }
+
       const nextActiveSessionId = nextSnapshot.activeSession?.id ?? null;
       const activeSessionChanged = prevActiveSessionIdRef.current !== nextActiveSessionId;
       prevActiveSessionIdRef.current = nextActiveSessionId;
@@ -340,7 +347,7 @@ export function DashboardClient() {
         }
       }
     },
-    [syncCalendarSessionsFromSnapshot, updateSelectedSubjectId]
+    [syncCalendarSessionsFromSnapshot, updateSelectedSubjectId, todayDateKey]
   );
 
   const fetchCalendarRange = useCallback(
@@ -595,13 +602,13 @@ export function DashboardClient() {
       setNowMs(now);
       const currentCairoKey = getCairoDateKey(new Date(now));
       if (currentCairoKey !== todayDateKey) {
-        setTodayDateKey(currentCairoKey);
-        setSelectedDateKey(currentCairoKey);
-        setReportDateKey((prev) => (prev === todayDateKey ? currentCairoKey : prev));
+        // Ask the server for the effective logical day: a shifted «ابدأ من الآن»
+        // window keeps the previous date key until its Fajr report is sent.
+        void fetchStopwatch(false);
       }
     }, tickIntervalMs);
     return () => window.clearInterval(id);
-  }, [isStopwatchRunning, todayDateKey]);
+  }, [isStopwatchRunning, todayDateKey, fetchStopwatch]);
 
   // 30-second background sync + visibilitychange resync (heartbeat only when visible & running)
   useEffect(() => {
@@ -827,6 +834,47 @@ export function DashboardClient() {
     },
     [authedApiJson, fetchReportPreviewOnly, todayDateKey]
   );
+
+  const handleStartNow = useCallback(async () => {
+    if (startNowBusy) return;
+    setStartNowBusy(true);
+    setGlobalError(null);
+    try {
+      const started = await authedApiJson<{ dateKey: string; endsAt: string }>(
+        '/api/day/start-now',
+        { method: 'POST' }
+      );
+      const targetKey = started.dateKey || todayDateKey;
+      if (targetKey !== todayDateKey) {
+        setTodayDateKey(targetKey);
+        setSelectedDateKey((prev) => (prev === todayDateKey ? targetKey : prev));
+        setReportDateKey((prev) => (prev === todayDateKey ? targetKey : prev));
+      }
+      await Promise.all([
+        fetchStopwatch(false),
+        fetchCalendarRange(
+          selectedDateKey === todayDateKey ? targetKey : selectedDateKey,
+          calendarMode,
+          targetKey
+        ),
+        fetchReportPreviewOnly(targetKey),
+      ]);
+    } catch (error) {
+      handleApiError(error, 'تعذر فتح اليوم من الآن');
+    } finally {
+      setStartNowBusy(false);
+    }
+  }, [
+    authedApiJson,
+    calendarMode,
+    fetchCalendarRange,
+    fetchReportPreviewOnly,
+    fetchStopwatch,
+    handleApiError,
+    selectedDateKey,
+    startNowBusy,
+    todayDateKey,
+  ]);
 
   const buildOptimisticStopwatchSnapshot = useCallback(
     (
@@ -1833,13 +1881,15 @@ export function DashboardClient() {
         onChangeTab={handleChangeTab}
         onOpenMonitoring={() => handleChangeTab('reports')}
         onOpenReportScreenshot={handleOpenReportScreenshot}
+        onStartNow={handleStartNow}
+        startNowBusy={startNowBusy}
         onToggleTheme={handleToggleTheme}
         onLogout={handleLogout}
         onSubmitExcuse={handleSubmitExcuse}
       />
 
-      {/* Mobile Compact Sticky Stopwatch Bar */}
-      {activeTab !== 'focus' && (
+      {/* Mobile Compact Sticky Stopwatch Bar (hidden on read-only review tabs) */}
+      {activeTab !== 'focus' && activeTab !== 'reports' && (
         <StopwatchSidebar
           variant="mobile-bar"
           snapshot={stopwatch}
@@ -1889,16 +1939,13 @@ export function DashboardClient() {
 
       {/* Main Content */}
       <main className="flex-1 max-w-[1600px] w-full mx-auto px-3 sm:px-5 py-4 pb-24 md:pb-8">
-        {todayHabits && (
-          <DayStrip habits={todayHabits} studySeconds={liveXpSeconds} onToggle={toggleTodayHabit} />
-        )}
         {/* Desktop Calendar-First (75% Calendar + 25% Sticky Sidebar) */}
         {(activeTab === 'calendar' || activeTab === 'focus') && (
           <>
             <div
               className={`${
-                activeTab === 'focus' ? 'hidden md:grid' : 'grid'
-              } grid-cols-1 md:grid-cols-[360px_minmax(0,1fr)] gap-5 items-start`}
+                activeTab === 'focus' ? 'hidden lg:grid' : 'grid'
+              } grid-cols-1 lg:grid-cols-[320px_minmax(0,1fr)] gap-4 items-start`}
             >
               <CalendarCanvas
                 mode={calendarMode}
@@ -1921,7 +1968,7 @@ export function DashboardClient() {
                 onPauseStopwatch={handlePauseFromCalendar}
               />
 
-              <div className="hidden md:block md:order-first md:z-40 md:sticky md:top-24 md:max-h-[calc(100vh-7rem)] md:overflow-y-auto mizan-scroll">
+              <div className="hidden lg:block lg:order-first lg:z-40 lg:sticky lg:top-24 lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto mizan-scroll">
                 <StopwatchSidebar
                   variant="sidebar"
                   snapshot={stopwatch}

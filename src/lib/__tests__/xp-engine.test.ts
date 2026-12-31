@@ -203,4 +203,34 @@ describe('xp-engine', () => {
     const summary = await getXpSummary('2026-12-06', db);
     expect(summary.todayEarnedXp).toBe(32);
   });
+
+  it('keeps awarding study-block XP after the target bonus (E-01 regression)', async () => {
+    const db = createFakeXpDb();
+    const date = '2026-12-07';
+    const targetMin = 60;
+
+    // Reach target: 12 blocks (12 XP) + one-time 20 bonus = 32 XP.
+    await syncStudyDayXp(date, 60 * 60, targetMin, db);
+
+    // 15 extra minutes -> 3 more blocks. The bonus must not be counted as
+    // already-awarded block XP, otherwise `15 > (12 + 20)` is false and these
+    // minutes award 0 XP (the original bug).
+    const after75 = await syncStudyDayXp(date, 75 * 60, targetMin, db);
+    expect(after75.totalXp).toBe(35);
+
+    // Idempotent replay of the same payload stays at 35.
+    const replay = await syncStudyDayXp(date, 75 * 60, targetMin, db);
+    expect(replay.totalXp).toBe(35);
+
+    const blockXp = db._ledger
+      .filter((r) => r.sourceType === 'study_minute')
+      .reduce((sum, r) => sum + r.deltaXp, 0);
+    const bonusRows = db._ledger.filter((r) => r.sourceType === 'study_target_bonus');
+    expect(blockXp).toBe(15);
+    expect(bonusRows).toHaveLength(1);
+    expect(bonusRows[0].deltaXp).toBe(20);
+
+    const summary = await getXpSummary(date, db);
+    expect(summary.todayEarnedXp).toBe(35);
+  });
 });

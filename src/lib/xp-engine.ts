@@ -298,7 +298,10 @@ export async function syncStudyDayXp(
       {
         idempotencyKey: `study_target:${dateKey}`,
         dateKey,
-        sourceType: 'study_minute',
+        // Distinct source so the one-time +20 bonus is never summed into the
+        // incremental 5-minute study-block baseline (which would block XP for
+        // extra minutes after the daily target — audit finding E-01).
+        sourceType: 'study_target_bonus',
         deltaXp: 20,
         reasonAr: 'تحقيق هدف المذاكرة اليومي',
       },

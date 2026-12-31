@@ -28,6 +28,7 @@ export type WorkoutType = 'gym' | 'boxing' | 'running' | 'home' | 'mobility' | '
 export type WorkoutIntensity = 'low' | 'medium' | 'high';
 export type XpSourceType =
   | 'study_minute'
+  | 'study_target_bonus'
   | 'milestone'
   | 'habit'
   | 'top_task'

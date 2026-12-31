@@ -95,25 +95,99 @@ export function buildFriendConsentKeyboard(alertId: string): TelegramInlineKeybo
   };
 }
 
-/** Builds the private 3-tap «يوم حد أدنى 30 ثانية» keyboard (owner chat only). */
-export function buildMinimalCheckinKeyboard(): TelegramInlineKeyboardMarkup {
+export type MinimalPrayerValue = 'done' | 'partial' | 'missed';
+export type MinimalWorkValue = 'done' | 'little' | 'no';
+
+export interface MinimalCheckinSelection {
+  prayers?: MinimalPrayerValue;
+  workOrStudy?: MinimalWorkValue;
+}
+
+const MINIMAL_PRAYER_VALUES = ['done', 'partial', 'missed'] as const;
+const MINIMAL_WORK_VALUES = ['done', 'little', 'no'] as const;
+
+function encodeOther(value: string | undefined): string {
+  return value ?? '-';
+}
+
+function mark(selected: string | undefined, value: string): string {
+  return selected === value ? '● ' : '';
+}
+
+/**
+ * Builds the private 3-tap «يوم حد أدنى 30 ثانية» keyboard (owner chat only).
+ * The current two-dimension selection is encoded into every button's
+ * callback_data so the stateless webhook handler can re-render the keyboard
+ * and finally persist the REAL choices instead of fabricating `done/done`.
+ */
+export function buildMinimalCheckinKeyboard(
+  selection: MinimalCheckinSelection = {}
+): TelegramInlineKeyboardMarkup {
+  const { prayers, workOrStudy } = selection;
+  const ready = Boolean(prayers && workOrStudy);
   return {
     inline_keyboard: [
       [
-        { text: 'صلاة: تمام', callback_data: 'mu_mp:done' },
-        { text: 'صلاة: نص', callback_data: 'mu_mp:partial' },
-        { text: 'صلاة: قصّرت', callback_data: 'mu_mp:missed' },
+        { text: `${mark(prayers, 'done')}صلاة: تمام`, callback_data: `mu_mp:done|${encodeOther(workOrStudy)}` },
+        { text: `${mark(prayers, 'partial')}صلاة: نص`, callback_data: `mu_mp:partial|${encodeOther(workOrStudy)}` },
+        { text: `${mark(prayers, 'missed')}صلاة: قصّرت`, callback_data: `mu_mp:missed|${encodeOther(workOrStudy)}` },
       ],
       [
-        { text: 'شغل: أنجزت', callback_data: 'mu_mw:done' },
-        { text: 'شغل: قليل', callback_data: 'mu_mw:little' },
-        { text: 'شغل: لأ', callback_data: 'mu_mw:no' },
+        { text: `${mark(workOrStudy, 'done')}شغل: أنجزت`, callback_data: `mu_mw:done|${encodeOther(prayers)}` },
+        { text: `${mark(workOrStudy, 'little')}شغل: قليل`, callback_data: `mu_mw:little|${encodeOther(prayers)}` },
+        { text: `${mark(workOrStudy, 'no')}شغل: لأ`, callback_data: `mu_mw:no|${encodeOther(prayers)}` },
       ],
       [
-        { text: '✅ حفظ الحد الأدنى', callback_data: 'mu_min_save' },
+        {
+          text: ready ? '✅ حفظ الحد الأدنى' : '✅ حفظ الحد الأدنى (اختر البندين)',
+          callback_data: ready ? `mu_min_save|${prayers}|${workOrStudy}` : 'mu_min_save',
+        },
       ],
     ],
   };
+}
+
+export type ParsedMinimalCallback =
+  | { kind: 'prayer'; value: MinimalPrayerValue; workOrStudy?: MinimalWorkValue }
+  | { kind: 'work'; value: MinimalWorkValue; prayers?: MinimalPrayerValue }
+  | { kind: 'save'; prayers?: MinimalPrayerValue; workOrStudy?: MinimalWorkValue };
+
+function asPrayer(value: string | undefined): MinimalPrayerValue | undefined {
+  return value && (MINIMAL_PRAYER_VALUES as readonly string[]).includes(value)
+    ? (value as MinimalPrayerValue)
+    : undefined;
+}
+
+function asWork(value: string | undefined): MinimalWorkValue | undefined {
+  return value && (MINIMAL_WORK_VALUES as readonly string[]).includes(value)
+    ? (value as MinimalWorkValue)
+    : undefined;
+}
+
+/**
+ * Parses minimal-check-in callbacks. Accepts both the legacy single-value
+ * buttons (`mu_mp:done`) and the state-carrying forms
+ * (`mu_mp:partial|little`, `mu_min_save|partial|little`).
+ */
+export function parseMinimalCheckinCallback(action: string): ParsedMinimalCallback | null {
+  if (action === 'mu_min_save') return { kind: 'save' };
+  if (action.startsWith('mu_min_save|')) {
+    const [, prayerRaw, workRaw] = action.split('|');
+    return { kind: 'save', prayers: asPrayer(prayerRaw), workOrStudy: asWork(workRaw) };
+  }
+  if (action.startsWith('mu_mp:')) {
+    const [value, workRaw] = action.slice('mu_mp:'.length).split('|');
+    const prayer = asPrayer(value);
+    if (!prayer) return null;
+    return { kind: 'prayer', value: prayer, workOrStudy: asWork(workRaw) };
+  }
+  if (action.startsWith('mu_mw:')) {
+    const [value, prayerRaw] = action.slice('mu_mw:'.length).split('|');
+    const work = asWork(value);
+    if (!work) return null;
+    return { kind: 'work', value: work, prayers: asPrayer(prayerRaw) };
+  }
+  return null;
 }
 
 /** Builds the inline action keyboard attached to 10-minute idle accountability pings. */

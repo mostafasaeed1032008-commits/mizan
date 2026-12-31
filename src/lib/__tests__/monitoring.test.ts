@@ -986,11 +986,55 @@ describe('monitoring state machine & endpoint guards', () => {
           id: 'cb-min-save',
           from: { id: 1001 },
           message: { message_id: 62, chat: { id: 1001 } },
+          data: 'mu_min_save|partial|little',
+        },
+      },
+      deps
+    );
+    expect(minSaveSpy).toHaveBeenCalledTimes(1);
+    expect(minSaveSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ prayers: 'partial', workOrStudy: 'little' })
+    );
+
+    // A bare/incomplete save must NOT fabricate done/done or persist again.
+    await handleTelegramUpdate(
+      {
+        update_id: 109,
+        callback_query: {
+          id: 'cb-min-incomplete',
+          from: { id: 1001 },
+          message: { message_id: 62, chat: { id: 1001 } },
           data: 'mu_min_save',
         },
       },
       deps
     );
+    expect(minSaveSpy).toHaveBeenCalledTimes(1);
+
+    // An option tap merges the other dimension carried in callback_data and
+    // re-renders the keyboard with a fully-encoded save button.
+    const editMarkupSpy = vi.fn(
+      async (_chatId: string, _messageId: number, _markup: unknown) => true
+    );
+    (deps as { editMessageReplyMarkup?: unknown }).editMessageReplyMarkup = editMarkupSpy;
+    await handleTelegramUpdate(
+      {
+        update_id: 110,
+        callback_query: {
+          id: 'cb-min-tap',
+          from: { id: 1001 },
+          message: { message_id: 63, chat: { id: 1001 } },
+          data: 'mu_mp:missed|no',
+        },
+      },
+      deps
+    );
+    expect(editMarkupSpy).toHaveBeenCalledTimes(1);
+    const renderedMarkup = editMarkupSpy.mock.calls[0][2] as {
+      inline_keyboard: Array<Array<{ callback_data: string }>>;
+    };
+    expect(renderedMarkup.inline_keyboard[2][0].callback_data).toBe('mu_min_save|missed|no');
+    // Tapping options alone never persists.
     expect(minSaveSpy).toHaveBeenCalledTimes(1);
 
     // 6. Legacy block_1 friend escalation is suppressed when legacyFriendAlertsEnabled=false

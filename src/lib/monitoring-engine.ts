@@ -64,6 +64,7 @@ import {
   buildCompanionMenuKeyboard,
   buildFriendAlertKeyboard,
   buildMinimalCheckinKeyboard,
+  parseMinimalCheckinCallback,
   buildRunawayPingKeyboard,
   buildStrictPingKeyboard,
   editMessageReplyMarkup,
@@ -171,6 +172,8 @@ export interface MonitoringDeps {
   }): Promise<boolean>;
   saveReportTelegramMessageId(input: { dateKey: string; messageId: number }): Promise<void>;
   answerCallback(callbackQueryId: string, text?: string): Promise<void>;
+  /** Optional inline-keyboard editor; production wires the Telegram API. */
+  editMessageReplyMarkup?: typeof editMessageReplyMarkup;
   startStopwatchFromBot(now: Date): Promise<void>;
   pauseStopwatchFromBot(now: Date): Promise<void>;
   heartbeatStopwatchFromBot(now: Date): Promise<void>;
@@ -704,21 +707,42 @@ export async function handleTelegramUpdate(
       );
       return;
     }
-    if (action.startsWith('mu_mp:') || action.startsWith('mu_mw:') || action === 'mu_min_save') {
-      if (action === 'mu_min_save') {
+    const minimalCheckin = parseMinimalCheckinCallback(action);
+    if (minimalCheckin) {
+      if (minimalCheckin.kind === 'save') {
+        if (!minimalCheckin.prayers || !minimalCheckin.workOrStudy) {
+          // Never fabricate done/done: an incomplete selection only prompts.
+          await deps.answerCallback(query.id, 'اختار حالة الصلاة وحالة الشغل الأول 🙏');
+          return;
+        }
         if (deps.saveMinimalCheckinFromBot) {
           await deps.saveMinimalCheckinFromBot({
-            prayers: 'done',
-            workOrStudy: 'done',
+            prayers: minimalCheckin.prayers,
+            workOrStudy: minimalCheckin.workOrStudy,
             now,
           });
         }
+        const prayerLabels: Record<string, string> = { done: 'تمام', partial: 'نص', missed: 'قصّرت' };
+        const workLabels: Record<string, string> = { done: 'أنجزت', little: 'قليل', no: 'لأ' };
         await deps.answerCallback(query.id, '✅ تم حفظ يوم الحد الأدنى');
         await deps.sendUser(
-          '✅ تم تسجيل يوم الحد الأدنى في ميزان (خاص بيك 100% — تبقى الفروع «—» بدون درجات وهمية).'
+          `✅ تم تسجيل يوم الحد الأدنى (صلاة: ${prayerLabels[minimalCheckin.prayers]} • شغل: ${workLabels[minimalCheckin.workOrStudy]}). الفروع تبقى «—» بدون درجات وهمية.`
         );
-      } else {
-        await deps.answerCallback(query.id, 'تم الاختيار ✓ — اضغط حفظ الحد الأدنى');
+        return;
+      }
+
+      // Option tap: merge the tapped dimension with the other dimension carried
+      // in the callback_data, acknowledge, and re-render the marked keyboard.
+      const nextSelection =
+        minimalCheckin.kind === 'prayer'
+          ? { prayers: minimalCheckin.value, workOrStudy: minimalCheckin.workOrStudy }
+          : { prayers: minimalCheckin.prayers, workOrStudy: minimalCheckin.value };
+      await deps.answerCallback(query.id, 'تم الاختيار ✓');
+      const messageId = query.message?.message_id;
+      if (messageId && deps.editMessageReplyMarkup) {
+        await deps
+          .editMessageReplyMarkup(chatId, messageId, buildMinimalCheckinKeyboard(nextSelection))
+          .catch(() => {});
       }
       return;
     }
@@ -1412,6 +1436,8 @@ export function createProductionMonitoringDeps(
         fetchImpl: options.fetchImpl,
       });
     },
+
+    editMessageReplyMarkup,
 
     async startStopwatchFromBot(now) {
       await startStopwatch({}, now, { db, fetchImpl: options.fetchImpl });

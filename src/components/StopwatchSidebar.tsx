@@ -278,7 +278,7 @@ export function StopwatchSidebar({
     }
 
     if (!snapshot) return;
-    const todayKey = getCairoDateKey(new Date(nowMs ?? Date.now()));
+    const todayKey = snapshot.dateKey;
     if (snapshot.dateKey > todayKey) {
       setManualError('لا يمكن تسجيل ساعات مذاكرة ليوم لم يأتِ بعد');
       return;
@@ -301,8 +301,9 @@ export function StopwatchSidebar({
     }
   }
 
-  // Compute compact habits stats & time locks
-  const effectiveTodayKey = getCairoDateKey(new Date(nowMs ?? fallbackNowMs));
+  // Compute compact habits stats & time locks (server logical day when available)
+  const effectiveTodayKey =
+    snapshot?.dateKey ?? getCairoDateKey(new Date(nowMs ?? fallbackNowMs));
   const effectiveHabitsDateKey = habitsData?.dateKey ?? snapshot?.dateKey ?? effectiveTodayKey;
   const nowMinCairo = getCairoMinutes(new Date(nowMs ?? fallbackNowMs));
   const isFutureHabitsDay = effectiveHabitsDateKey > effectiveTodayKey;

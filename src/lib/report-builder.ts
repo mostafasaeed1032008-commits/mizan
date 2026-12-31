@@ -12,10 +12,11 @@ import {
 import { ensureSeeded } from '@/db/seed';
 import {
   applyShiftedDayToPrayerDay,
-  getActiveShiftedDay,
+  getLogicalDayEnd,
+  getLogicalDayEndFromPrayerDay,
   parseStoredShiftedDay,
-  resolveEffectiveDateKey,
-} from './day-window';
+  resolveLogicalDay,
+} from './logical-day';
 import { ensurePrayerDay } from './prayer-day-service';
 import {
   buildNightlyReportText,
@@ -172,7 +173,13 @@ export async function assembleNightlyReportData(
   const settings = settingsRows[0];
   const storedShifted = parseStoredShiftedDay(settings);
   const shiftedForDate = storedShifted?.dateKey === validDate ? storedShifted : null;
-  const todayKey = resolveEffectiveDateKey(now, getActiveShiftedDay(storedShifted, now));
+  const todayKey = (
+    await resolveLogicalDay(now, {
+      db,
+      prefetchedSettings: settings,
+      fetchImpl: options.fetchImpl,
+    })
+  ).key;
 
   const [basePrayerDay, sessionRows, neglectRows, reportRows] = await Promise.all([
     ensurePrayerDay(validDate, { db, fetchImpl: options.fetchImpl }),
@@ -196,6 +203,11 @@ export async function assembleNightlyReportData(
   const prayerDay = shiftedForDate
     ? applyShiftedDayToPrayerDay(basePrayerDay, shiftedForDate)
     : basePrayerDay;
+  // Unclosed sessions are capped at the end of their logical day (next Fajr
+  // for canonical days, the shifted window Fajr for «ابدأ من الآن» days).
+  const logicalDayEndForTarget = shiftedForDate
+    ? shiftedForDate.endsAt
+    : getLogicalDayEndFromPrayerDay(validDate, basePrayerDay, settings);
 
   const targetMinutes = settings?.dailyXpTargetMin ?? 360;
   const resolvedReportMin = shiftedForDate
@@ -253,7 +265,8 @@ export async function assembleNightlyReportData(
       session.endedAt,
       now,
       todayKey,
-      existingReport?.sentAt ?? null
+      existingReport?.sentAt ?? null,
+      logicalDayEndForTarget
     );
     soloXpSeconds += seconds;
 
@@ -329,8 +342,13 @@ export async function getNightlyReportPreview(
     .from(appSettings)
     .where(eq(appSettings.id, 1))
     .limit(1);
-  const storedShifted = parseStoredShiftedDay(settingsRows[0]);
-  const todayKey = resolveEffectiveDateKey(now, getActiveShiftedDay(storedShifted, now));
+  const todayKey = (
+    await resolveLogicalDay(now, {
+      db,
+      prefetchedSettings: settingsRows[0],
+      fetchImpl: options.fetchImpl,
+    })
+  ).key;
   const targetDateKey = dateKey ? validateDateKeyOrThrow(dateKey) : todayKey;
 
   const assembled = await assembleNightlyReportData(targetDateKey, {
@@ -367,17 +385,29 @@ export async function getNightlyReportPreview(
     }
   }
 
+  const dayEndCache = new Map<string, Date>();
+  const resolveDayEnd = (key: string): Date => {
+    let value = dayEndCache.get(key);
+    if (!value) {
+      value = getLogicalDayEnd(key, settingsRows[0]);
+      dayEndCache.set(key, value);
+    }
+    return value;
+  };
   const xpByDate = new Map<string, number>();
   const targetDaySessionInputs: Array<{ subjectId: string | null; durationSeconds: number }> = [];
   for (const session of weekSessions) {
     if (session.date < startWeekKey || session.date > targetDateKey) continue;
+    const dayEndAt =
+      session.endedAt === null && session.date < todayKey ? resolveDayEnd(session.date) : null;
     const secs = computeBoundedSessionSeconds(
       session.date,
       session.startedAt,
       session.endedAt,
       now,
       todayKey,
-      reportSentAtByDate.get(session.date) ?? null
+      reportSentAtByDate.get(session.date) ?? null,
+      dayEndAt
     );
     xpByDate.set(session.date, (xpByDate.get(session.date) ?? 0) + secs);
     if (session.date === targetDateKey) {
@@ -461,10 +491,13 @@ export async function getReportsArchive(
     .from(appSettings)
     .where(eq(appSettings.id, 1))
     .limit(1);
-  const todayKey = resolveEffectiveDateKey(
-    now,
-    getActiveShiftedDay(parseStoredShiftedDay(settingsRows[0]), now)
-  );
+  const todayKey = (
+    await resolveLogicalDay(now, {
+      db,
+      prefetchedSettings: settingsRows[0],
+      fetchImpl: options.fetchImpl,
+    })
+  ).key;
   const startKey = addDaysToDateKey(todayKey, -(limitDays - 1));
 
   const [reportRows, sessionRows, neglectRows, prayerDayRows] = await Promise.all([
@@ -494,18 +527,30 @@ export async function getReportsArchive(
     }
   }
 
+  const archiveDayEndCache = new Map<string, Date>();
+  const resolveArchiveDayEnd = (key: string): Date => {
+    let value = archiveDayEndCache.get(key);
+    if (!value) {
+      value = getLogicalDayEnd(key, settingsRows[0]);
+      archiveDayEndCache.set(key, value);
+    }
+    return value;
+  };
   const xpByDate = new Map<string, number>();
   const sessionsCountByDate = new Map<string, number>();
   for (const s of sessionRows) {
     if (s.date < startKey || s.date > todayKey) continue;
     const rep = reportByDate.get(s.date);
+    const dayEndAt =
+      s.endedAt === null && s.date < todayKey ? resolveArchiveDayEnd(s.date) : null;
     const secs = computeBoundedSessionSeconds(
       s.date,
       s.startedAt,
       s.endedAt,
       now,
       todayKey,
-      rep?.sentAt ?? null
+      rep?.sentAt ?? null,
+      dayEndAt
     );
     xpByDate.set(s.date, (xpByDate.get(s.date) ?? 0) + secs);
     sessionsCountByDate.set(s.date, (sessionsCountByDate.get(s.date) ?? 0) + 1);

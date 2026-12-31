@@ -1,6 +1,7 @@
 import { desc, eq } from 'drizzle-orm';
 import { getDb, xpLedger, xpState, type Database, type XpSourceType } from '@/db';
-import { addDaysToDateKey, getCairoDateKey } from './time';
+import { resolveLogicalDayKey } from './logical-day';
+import { addDaysToDateKey } from './time';
 
 export interface XpSummary {
   totalXp: number;
@@ -155,11 +156,12 @@ function toSummary(
 
 /** Loads current owner XP summary and today's earned XP from Neon Postgres. */
 export async function getXpSummary(
-  dateKey: string = getCairoDateKey(),
+  dateKey?: string,
   db: Database = getDb()
 ): Promise<XpSummary> {
+  const effectiveDateKey = dateKey ?? (await resolveLogicalDayKey(new Date(), { db }));
   const stateRow = await ensureXpStateRow(db);
-  const todayEarnedXp = await readTodayEarnedXp(db, dateKey);
+  const todayEarnedXp = await readTodayEarnedXp(db, effectiveDateKey);
   return toSummary(stateRow, todayEarnedXp);
 }
 

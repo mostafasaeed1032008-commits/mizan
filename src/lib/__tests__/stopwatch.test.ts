@@ -570,7 +570,7 @@ describe('stopwatch cloud session lifecycle', () => {
     expect(db.sessionRows()).toHaveLength(1);
   });
 
-  it('closes an orphaned open session from an earlier date at 23:59:59 Cairo before starting today', async () => {
+  it('closes an orphaned open session from an earlier logical day at next Fajr before starting today', async () => {
     const db = createInMemoryStopwatchDb({
       sessions: [
         {
@@ -598,8 +598,8 @@ describe('stopwatch cloud session lifecycle', () => {
     const rows = db.sessionRows();
     expect(rows).toHaveLength(2);
     const orphan = rows.find((r) => r.date === '2026-11-28')!;
-    // 23:59:59 Cairo on 2026-11-28 (+02:00) = 2026-11-28T21:59:59Z
-    expect(orphan.endedAt?.toISOString()).toBe('2026-11-28T21:59:59.000Z');
+    // Next Fajr 05:05 Cairo on 2026-11-29 (+02:00) = 2026-11-29T03:05:00Z
+    expect(orphan.endedAt?.toISOString()).toBe('2026-11-29T03:05:00.000Z');
     expect(snap.activeSession?.date).toBe('2026-11-29');
     expect(snap.todayXpSeconds).toBe(0);
   });

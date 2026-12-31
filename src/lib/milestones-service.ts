@@ -7,8 +7,8 @@ import {
   type Database,
 } from '@/db';
 import { ensureSeeded } from '@/db/seed';
+import { resolveLogicalDayKey } from './logical-day';
 import { MEME_STICKER_CATALOG, pickRewardSticker } from './stickers';
-import { getCairoDateKey } from './time';
 import { awardXpEvent, runXpHookBestEffort } from './xp-engine';
 import type {
   EarnedStickerItem,
@@ -147,8 +147,8 @@ export async function completeSolveMilestone(
   const subjectId = normalizeSubjectId(input.subjectId);
   const stage = assertStage(input.stage);
   const now = options.now ?? new Date();
-  const todayKey = getCairoDateKey(now);
   const db = options.db ?? getDb();
+  const todayKey = await resolveLogicalDayKey(now, { db });
 
   await ensureSeeded(db);
 
@@ -299,8 +299,8 @@ export async function startNewMilestoneRun(
 ): Promise<MilestonesStatePayload> {
   const subjectId = normalizeSubjectId(input.subjectId);
   const now = options.now ?? new Date();
-  const todayKey = getCairoDateKey(now);
   const db = options.db ?? getDb();
+  const todayKey = await resolveLogicalDayKey(now, { db });
 
   await ensureSeeded(db);
 

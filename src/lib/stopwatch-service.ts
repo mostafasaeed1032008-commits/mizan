@@ -14,11 +14,11 @@ import { expandRecurringBlocksForDate } from './calendar-service';
 import { selectMatchingStudyPlanBlockId } from './calendar-sync';
 import {
   applyShiftedDayToPrayerDay,
-  getActiveShiftedDay,
   getLogicalMinutes,
   parseStoredShiftedDay,
-  resolveEffectiveDateKey,
-} from './day-window';
+  resolveLogicalDay,
+  resolveLogicalDayEndForDate,
+} from './logical-day';
 import { ensurePrayerDay, type PrayerDayResult } from './prayer-day-service';
 import { runXpHookBestEffort, syncStudyDayXp } from './xp-engine';
 import {
@@ -26,7 +26,6 @@ import {
   cairoDateTimeToUtc,
   computeBoundedSessionEnd,
   computeBoundedSessionSeconds,
-  getCairoDateKey,
 } from './time';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -321,23 +320,26 @@ function computeOrphanCloseDate(
   orphanDateKey: string,
   startedAt: Date,
   now: Date,
-  reportSentAt?: Date | null
+  reportSentAt: Date | null | undefined,
+  dayEndAt: Date
 ): Date {
-  // Always bound as a past date relative to `orphanDateKey + 1` so 23:59:59 Cairo cap applies.
+  // Bound as a past logical day: cap at its Fajr end (or `reportSentAt` if earlier).
   return computeBoundedSessionEnd(
     orphanDateKey,
     startedAt,
     null,
     now,
     addDaysToDateKey(orphanDateKey, 1),
-    reportSentAt
+    reportSentAt,
+    dayEndAt
   );
 }
 
 async function closeOrphanOpenSession(
   db: Database,
   openRow: typeof studySessions.$inferSelect,
-  now: Date
+  now: Date,
+  dayEndAt: Date
 ): Promise<void> {
   const [reportRow] = await db
     .select({ sentAt: dailyReports.sentAt })
@@ -349,13 +351,28 @@ async function closeOrphanOpenSession(
     openRow.date,
     openRow.startedAt,
     now,
-    reportRow?.sentAt ?? null
+    reportRow?.sentAt ?? null,
+    dayEndAt
   );
 
   await db
     .update(studySessions)
     .set({ endedAt: closeAt })
     .where(and(eq(studySessions.id, openRow.id), isNull(studySessions.endedAt)));
+}
+
+async function resolveOrphanDayEnd(
+  db: Database,
+  orphanDateKey: string,
+  settingsRow: typeof appSettings.$inferSelect | undefined,
+  fetchImpl?: typeof fetch
+): Promise<Date> {
+  return resolveLogicalDayEndForDate(orphanDateKey, {
+    db,
+    prefetchedSettings: settingsRow,
+    fetchImpl,
+    ensurePrayerDayImpl: ensurePrayerDay,
+  });
 }
 
 function extractExecutedRows(result: unknown): unknown[] {
@@ -405,7 +422,8 @@ function mapSessionRow(
   subjectMap: Map<string, typeof subjects.$inferSelect>,
   now: Date,
   todayDateKey: string,
-  reportSentAt: Date | null
+  reportSentAt: Date | null,
+  dayEndAt: Date | null = null
 ): StopwatchSessionItem {
   const subject = row.subjectId ? subjectMap.get(row.subjectId) ?? null : null;
   const durationSeconds = computeBoundedSessionSeconds(
@@ -414,7 +432,8 @@ function mapSessionRow(
     row.endedAt,
     now,
     todayDateKey,
-    reportSentAt
+    reportSentAt,
+    dayEndAt
   );
 
   return {
@@ -458,8 +477,17 @@ export async function getStopwatchSnapshot(
     .limit(1);
   const settingsRow = settingsRows[0];
   const storedShifted = parseStoredShiftedDay(settingsRow);
-  const activeShifted = getActiveShiftedDay(storedShifted, now);
-  const todayDateKey = resolveEffectiveDateKey(now, activeShifted);
+  const logicalDay = await resolveLogicalDay(now, {
+    db,
+    prefetchedSettings: settingsRow,
+    fetchImpl: options.fetchImpl,
+  });
+  const activeShifted = logicalDay.activeShifted;
+  const todayDateKey = logicalDay.key;
+  const prefetchedTodayPrayerDay =
+    logicalDay.todayPrayerDay && logicalDay.todayPrayerDay.date === todayDateKey
+      ? logicalDay.todayPrayerDay
+      : null;
   const targetDateKey = dateKey !== undefined ? assertValidDateKey(dateKey) : todayDateKey;
 
   const isTargetToday = targetDateKey === todayDateKey;
@@ -472,7 +500,9 @@ export async function getStopwatchSnapshot(
       .orderBy(asc(studySessions.startedAt)),
     findDailyReportForDate(db, targetDateKey),
     isTargetToday
-      ? ensurePrayerDay(targetDateKey, { db, fetchImpl: options.fetchImpl })
+      ? prefetchedTodayPrayerDay
+        ? Promise.resolve(prefetchedTodayPrayerDay)
+        : ensurePrayerDay(targetDateKey, { db, fetchImpl: options.fetchImpl })
       : Promise.resolve(null),
   ]);
 
@@ -487,8 +517,23 @@ export async function getStopwatchSnapshot(
   const sortedRaw = [...rawSessions].sort(
     (a, b) => a.startedAt.getTime() - b.startedAt.getTime()
   );
+  let pastDayEnd: Date | null = null;
+  if (
+    isTargetToday === false &&
+    targetDateKey < todayDateKey &&
+    sortedRaw.some((row) => row.endedAt === null)
+  ) {
+    pastDayEnd = await resolveOrphanDayEnd(db, targetDateKey, settingsRow, options.fetchImpl);
+  }
   const sessions = sortedRaw.map((row) =>
-    mapSessionRow(row, subjectMap, now, todayDateKey, reportSentAt)
+    mapSessionRow(
+      row,
+      subjectMap,
+      now,
+      todayDateKey,
+      reportSentAt,
+      row.endedAt === null ? pastDayEnd : null
+    )
   );
   const activeSession = isTargetToday ? (sessions.find((s) => s.isActive) ?? null) : null;
   const todayXpSeconds = sessions.reduce((acc, s) => acc + s.durationSeconds, 0);
@@ -532,8 +577,13 @@ export async function startStopwatch(
     .from(appSettings)
     .where(eq(appSettings.id, 1))
     .limit(1);
-  const activeShifted = getActiveShiftedDay(parseStoredShiftedDay(settingsRows[0]), now);
-  const todayDateKey = resolveEffectiveDateKey(now, activeShifted);
+  const logicalDay = await resolveLogicalDay(now, {
+    db,
+    prefetchedSettings: settingsRows[0],
+    fetchImpl: options.fetchImpl,
+  });
+  const activeShifted = logicalDay.activeShifted;
+  const todayDateKey = logicalDay.key;
   const nowMinutes = getLogicalMinutes(now, todayDateKey);
 
   const subjectId = normalizeSubjectId(input.subjectId);
@@ -557,14 +607,22 @@ export async function startStopwatch(
       }
       return getStopwatchSnapshot(todayDateKey, { ...options, db, now });
     }
-    await closeOrphanOpenSession(db, existingOpen, now);
+    const orphanDayEnd = await resolveOrphanDayEnd(
+      db,
+      existingOpen.date,
+      settingsRows[0],
+      options.fetchImpl
+    );
+    await closeOrphanOpenSession(db, existingOpen, now, orphanDayEnd);
   }
 
   const [basePrayerDay, calendarBlockId] = await Promise.all([
-    ensurePrayerDay(todayDateKey, {
-      db,
-      fetchImpl: options.fetchImpl,
-    }),
+    logicalDay.todayPrayerDay && logicalDay.todayPrayerDay.date === todayDateKey
+      ? Promise.resolve(logicalDay.todayPrayerDay)
+      : ensurePrayerDay(todayDateKey, {
+          db,
+          fetchImpl: options.fetchImpl,
+        }),
     resolveCalendarBlockIdForSession(
       db,
       todayDateKey,
@@ -602,8 +660,14 @@ export async function startStopwatch(
       if (!racerOpen || racerOpen.date === todayDateKey || attempt === 1) {
         return getStopwatchSnapshot(todayDateKey, { ...options, db, now });
       }
-      // Close an orphaned earlier-date session discovered during a midnight race, then retry once
-      await closeOrphanOpenSession(db, racerOpen, now);
+      // Close an orphaned earlier-date session discovered during a day-boundary race, then retry once
+      const racerDayEnd = await resolveOrphanDayEnd(
+        db,
+        racerOpen.date,
+        settingsRows[0],
+        options.fetchImpl
+      );
+      await closeOrphanOpenSession(db, racerOpen, now, racerDayEnd);
     }
   }
 
@@ -627,10 +691,13 @@ export async function pauseStopwatch(
     .from(appSettings)
     .where(eq(appSettings.id, 1))
     .limit(1);
-  const todayDateKey = resolveEffectiveDateKey(
-    now,
-    getActiveShiftedDay(parseStoredShiftedDay(settingsRows[0]), now)
-  );
+  const todayDateKey = (
+    await resolveLogicalDay(now, {
+      db,
+      prefetchedSettings: settingsRows[0],
+      fetchImpl: options.fetchImpl,
+    })
+  ).key;
 
   const openRow = await findOpenStudySession(db);
   if (!openRow) {
@@ -675,8 +742,13 @@ export async function lapStopwatch(
     .from(appSettings)
     .where(eq(appSettings.id, 1))
     .limit(1);
-  const activeShifted = getActiveShiftedDay(parseStoredShiftedDay(settingsRows[0]), now);
-  const todayDateKey = resolveEffectiveDateKey(now, activeShifted);
+  const logicalDay = await resolveLogicalDay(now, {
+    db,
+    prefetchedSettings: settingsRows[0],
+    fetchImpl: options.fetchImpl,
+  });
+  const activeShifted = logicalDay.activeShifted;
+  const todayDateKey = logicalDay.key;
 
   const openRow = await findOpenStudySession(db);
   if (!openRow) {
@@ -800,8 +872,13 @@ export async function addManualAdjustment(
     .from(appSettings)
     .where(eq(appSettings.id, 1))
     .limit(1);
-  const activeShifted = getActiveShiftedDay(parseStoredShiftedDay(settingsRows[0]), now);
-  const todayDateKey = resolveEffectiveDateKey(now, activeShifted);
+  const logicalDay = await resolveLogicalDay(now, {
+    db,
+    prefetchedSettings: settingsRows[0],
+    fetchImpl: options.fetchImpl,
+  });
+  const activeShifted = logicalDay.activeShifted;
+  const todayDateKey = logicalDay.key;
 
   const dateKey = assertValidDateKey(input.dateKey);
   const hasReport = await hasDailyReportForDate(db, dateKey);
@@ -880,10 +957,13 @@ export async function heartbeatStopwatch(
     .from(appSettings)
     .where(eq(appSettings.id, 1))
     .limit(1);
-  const todayDateKey = resolveEffectiveDateKey(
-    now,
-    getActiveShiftedDay(parseStoredShiftedDay(settingsRows[0]), now)
-  );
+  const todayDateKey = (
+    await resolveLogicalDay(now, {
+      db,
+      prefetchedSettings: settingsRows[0],
+      fetchImpl: options.fetchImpl,
+    })
+  ).key;
 
   const openRow = await findOpenStudySession(db);
   if (openRow && openRow.date >= todayDateKey) {
@@ -921,18 +1001,14 @@ export async function lockAndCloseAtReportTime(
 
   let autoPaused = false;
   if (openForDay) {
-    const todayDateKey = options.dayEndAt
-      ? validDateKey
-      : getCairoDateKey(now);
-    const boundedEnd = options.dayEndAt
-      ? new Date(Math.min(options.dayEndAt.getTime(), now.getTime()))
-      : computeBoundedSessionEnd(
-          validDateKey,
-          openForDay.startedAt,
-          null,
-          now,
-          todayDateKey
-        );
+    const dayEndAt =
+      options.dayEndAt ??
+      (await resolveLogicalDayEndForDate(validDateKey, {
+        db,
+        fetchImpl: options.fetchImpl,
+        ensurePrayerDayImpl: ensurePrayerDay,
+      }));
+    const boundedEnd = new Date(Math.min(dayEndAt.getTime(), now.getTime()));
     const effectiveEnd =
       boundedEnd.getTime() < openForDay.startedAt.getTime() ? openForDay.startedAt : boundedEnd;
     const updated = await db

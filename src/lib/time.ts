@@ -167,8 +167,10 @@ export function cairoDateTimeToUtc(dateKey: string, minutes: number): Date {
 
 /**
  * Resolves the effective end timestamp of a study session. Unclosed sessions
- * from past Cairo dates (`sessionDateKey < todayKey`) are capped at 23:59:59 Cairo
- * (or `reportSentAt` if earlier) so historical totals never overflow past midnight.
+ * from past logical days (`sessionDateKey < todayKey`) are capped at that day's
+ * end (`dayEndAt`, i.e. next Fajr / shifted-day Fajr; falls back to 23:59:59 Cairo
+ * when omitted) and at `reportSentAt` when earlier, so historical totals never
+ * overflow into the next logical day.
  */
 export function computeBoundedSessionEnd(
   sessionDateKey: string,
@@ -176,7 +178,8 @@ export function computeBoundedSessionEnd(
   endedAt: Date | null,
   now: Date,
   todayKey: string,
-  reportSentAt?: Date | null
+  reportSentAt?: Date | null,
+  dayEndAt?: Date | null
 ): Date {
   if (endedAt) {
     return endedAt;
@@ -185,8 +188,9 @@ export function computeBoundedSessionEnd(
     return now;
   }
 
-  const endOfDayMs = cairoDateTimeToUtc(sessionDateKey, 1439).getTime() + 59_000;
-  let maxCloseMs = Math.min(endOfDayMs, now.getTime());
+  const fallbackEndOfDayMs = cairoDateTimeToUtc(sessionDateKey, 1439).getTime() + 59_000;
+  const logicalDayEndMs = dayEndAt ? dayEndAt.getTime() : fallbackEndOfDayMs;
+  let maxCloseMs = Math.min(logicalDayEndMs, now.getTime());
   if (reportSentAt) {
     maxCloseMs = Math.min(maxCloseMs, reportSentAt.getTime());
   }
@@ -200,7 +204,8 @@ export function computeBoundedSessionSeconds(
   endedAt: Date | null,
   now: Date,
   todayKey: string,
-  reportSentAt?: Date | null
+  reportSentAt?: Date | null,
+  dayEndAt?: Date | null
 ): number {
   const effectiveEnd = computeBoundedSessionEnd(
     sessionDateKey,
@@ -208,7 +213,8 @@ export function computeBoundedSessionSeconds(
     endedAt,
     now,
     todayKey,
-    reportSentAt
+    reportSentAt,
+    dayEndAt
   );
   return Math.max(0, Math.floor((effectiveEnd.getTime() - startedAt.getTime()) / 1000));
 }

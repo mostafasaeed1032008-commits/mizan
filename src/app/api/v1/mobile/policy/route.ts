@@ -1,29 +1,37 @@
 import { NextResponse } from 'next/server';
 import { authenticateMobileDevice } from '@/lib/mobile-auth';
-import { resolveMuhasabaDateKey } from '@/lib/muhasaba/day-key';
 import { ensureConsequenceState } from '@/lib/muhasaba/consequences';
+import { resolveLogicalDay } from '@/lib/logical-day';
 import { ensurePrayerDay } from '@/lib/prayer-day-service';
-import { addDaysToDateKey, cairoDateTimeToUtc, getCairoDateKey } from '@/lib/time';
+import { addDaysToDateKey, cairoDateTimeToUtc } from '@/lib/time';
 
 export const OFFLINE_DOZE_GRACE_HOURS = 48;
 
 export async function buildMobilePolicyPayload(now: Date = new Date()) {
-  const [{ dateKey }, state] = await Promise.all([
-    resolveMuhasabaDateKey(now),
+  const [logicalDay, state] = await Promise.all([
+    resolveLogicalDay(now, { ensurePrayerDayImpl: ensurePrayerDay }),
     ensureConsequenceState(),
   ]);
+  const dateKey = logicalDay.key;
 
   let nightCurfewAt: string | null = null;
   let curfewActive = false;
   try {
-    const day = await ensurePrayerDay(getCairoDateKey(now));
+    const day =
+      logicalDay.todayPrayerDay && logicalDay.todayPrayerDay.date === dateKey
+        ? logicalDay.todayPrayerDay
+        : await ensurePrayerDay(dateKey);
     const rawCurfewMin = day.sleepMin - state.nightCurfewOffsetMin;
     const dayShift = Math.floor(rawCurfewMin / 1440);
     const normalizedMin = ((rawCurfewMin % 1440) + 1440) % 1440;
     const curfewDateKey = dayShift !== 0 ? addDaysToDateKey(day.date, dayShift) : day.date;
     const curfewDate = cairoDateTimeToUtc(curfewDateKey, normalizedMin);
     nightCurfewAt = curfewDate.toISOString();
-    curfewActive = now.getTime() >= curfewDate.getTime();
+    // Curfew stays active from its start until the logical day ends at Fajr,
+    // even across Cairo midnight (pre-Fajr still belongs to the previous day).
+    curfewActive =
+      now.getTime() >= curfewDate.getTime() &&
+      (!logicalDay.dayEndsAt || now.getTime() < logicalDay.dayEndsAt.getTime());
   } catch {
     nightCurfewAt = null;
   }

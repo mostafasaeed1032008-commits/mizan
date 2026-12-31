@@ -679,20 +679,26 @@ export function DashboardClient() {
 
   // Smart live timer: 1s tick ONLY when stopwatch is actively running; quiet 15s tick when idle
   const isStopwatchRunning = Boolean(stopwatch?.activeSession);
+  const lastCairoDateRef = useRef<string | null>(null);
   useEffect(() => {
+    if (lastCairoDateRef.current === null) {
+      lastCairoDateRef.current = getCairoDateKey();
+    }
     const tickIntervalMs = isStopwatchRunning ? 1000 : 15_000;
     const id = window.setInterval(() => {
       const now = Date.now();
       setNowMs(now);
       const currentCairoKey = getCairoDateKey(new Date(now));
-      if (currentCairoKey !== todayDateKey) {
-        // Ask the server for the effective logical day: a shifted «ابدأ من الآن»
-        // window keeps the previous date key until its Fajr report is sent.
+      if (currentCairoKey !== lastCairoDateRef.current) {
+        lastCairoDateRef.current = currentCairoKey;
+        // Cairo midnight crossed: ask the server for the unified logical day
+        // (a Fajr-to-Fajr day / shifted «ابدأ من الآن» window keeps the
+        // previous key until its Fajr boundary). Never poll every tick.
         void fetchStopwatch(false);
       }
     }, tickIntervalMs);
     return () => window.clearInterval(id);
-  }, [isStopwatchRunning, todayDateKey, fetchStopwatch]);
+  }, [isStopwatchRunning, fetchStopwatch]);
 
   // 30-second background sync + visibilitychange resync (heartbeat only when visible & running)
   useEffect(() => {

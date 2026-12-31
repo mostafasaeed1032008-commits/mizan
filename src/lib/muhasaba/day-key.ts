@@ -1,26 +1,19 @@
-import type { Database } from '@/db';
-import { ensurePrayerDay, type PrayerDayResult } from '@/lib/prayer-day-service';
-import { computeAdhanFallback, type PrayerConfig } from '@/lib/prayer-times';
-import { addDaysToDateKey, getCairoDateKey, getCairoMinutes } from '@/lib/time';
-
-const DEFAULT_FALLBACK_PRAYER_CFG: PrayerConfig = {
-  lat: 31.1839,
-  lng: 30.5242,
-  method: 5,
-  globalOffsetMin: 0,
-};
+import { getDb, type Database } from '@/db';
+import {
+  DEFAULT_FALLBACK_PRAYER_CFG,
+  getFajrDateKey,
+  resolveLogicalDay,
+} from '@/lib/logical-day';
+import type { PrayerDayResult } from '@/lib/prayer-day-service';
+import type { PrayerConfig } from '@/lib/prayer-times';
 
 /**
- * Pure Fajr-to-Fajr logical date resolver for the Muhasaba Engine.
+ * Pure Fajr-to-Fajr logical date resolver (kept for callers/tests of the
+ * Muhasaba engine; the canonical implementation lives in `@/lib/logical-day`).
  * Before today's Fajr in Africa/Cairo, returns yesterday's dateKey.
  */
 export function getMuhasabaDateKey(now: Date, todayFajrMin: number): string {
-  const cairoDateKey = getCairoDateKey(now);
-  const cairoMinutes = getCairoMinutes(now);
-  if (cairoMinutes < todayFajrMin) {
-    return addDaysToDateKey(cairoDateKey, -1);
-  }
-  return cairoDateKey;
+  return getFajrDateKey(now, todayFajrMin);
 }
 
 export interface ResolveMuhasabaDateKeyOptions {
@@ -33,27 +26,22 @@ export interface ResolveMuhasabaDateKeyOptions {
 }
 
 /**
- * Resolves the active Muhasaba Fajr-to-Fajr `dateKey` and today's `fajrMin`
- * via `ensurePrayerDay`, falling back cleanly to local `adhan` computation.
+ * Resolves the unified logical date key (Fajr-to-Fajr plus shifted-day override)
+ * and today's `fajrMin`. Kept as a thin compatibility wrapper over
+ * `resolveLogicalDay`; new code should import `resolveLogicalDay` directly.
  */
 export async function resolveMuhasabaDateKey(
   now: Date = new Date(),
   options: ResolveMuhasabaDateKeyOptions = {},
 ): Promise<{ dateKey: string; fajrMin: number }> {
-  const cairoDateKey = getCairoDateKey(now);
-  const ensureFn = options.ensurePrayerDayImpl ?? ensurePrayerDay;
-  let fajrMin: number;
-
-  try {
-    const day = await ensureFn(cairoDateKey, options.db ? { db: options.db } : {});
-    fajrMin = day.prayers.fajr;
-  } catch {
-    const fallbackCfg = options.fallbackCfg ?? DEFAULT_FALLBACK_PRAYER_CFG;
-    fajrMin = computeAdhanFallback(cairoDateKey, fallbackCfg).fajr;
-  }
-
-  return {
-    dateKey: getMuhasabaDateKey(now, fajrMin),
-    fajrMin,
-  };
+  // Unit tests inject a custom ensurePrayerDayImpl without a database; in that
+  // case do not touch the default DB just to read shifted-day settings.
+  const useDefaultDb = !options.db && !options.ensurePrayerDayImpl;
+  const db = options.db ?? (useDefaultDb ? getDb() : undefined);
+  const logical = await resolveLogicalDay(now, {
+    db,
+    ensurePrayerDayImpl: options.ensurePrayerDayImpl,
+    fallbackCfg: options.fallbackCfg ?? DEFAULT_FALLBACK_PRAYER_CFG,
+  });
+  return { dateKey: logical.key, fajrMin: logical.fajrMin };
 }

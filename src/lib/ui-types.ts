@@ -488,6 +488,10 @@ export function formatArabicHijriDate(dateKey: string): string {
   return '';
 }
 
+/**
+ * Weekday names indexed by JS `getUTCDay()` / stored `recurrenceDays` values
+ * (0 = Sunday … 6 = Saturday). For display use `WEEKDAY_ORDER_SATURDAY_FIRST`.
+ */
 export const ARABIC_WEEKDAYS = [
   'الأحد',
   'الاثنين',
@@ -497,6 +501,12 @@ export const ARABIC_WEEKDAYS = [
   'الجمعة',
   'السبت',
 ] as const;
+
+/**
+ * Unified Egyptian-week display order (Saturday → Friday), matching the
+ * calendar grid and `getWeekRangeForDateKey`. Values are stored weekday indices.
+ */
+export const WEEKDAY_ORDER_SATURDAY_FIRST = [6, 0, 1, 2, 3, 4, 5] as const;
 
 export function getWeekdayIndex(dateKey: string): number {
   const [y, m, d] = dateKey.split('-').map(Number);

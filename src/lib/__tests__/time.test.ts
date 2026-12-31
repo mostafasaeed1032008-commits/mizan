@@ -3,6 +3,8 @@ import {
   CAIRO_TZ,
   addDaysToDateKey,
   cairoDateTimeToUtc,
+  computeBoundedSessionEnd,
+  computeBoundedSessionSeconds,
   formatMinutesToHHMM,
   getCairoDateKey,
   getCairoMinutes,
@@ -56,6 +58,52 @@ describe('Africa/Cairo time helpers', () => {
     expect(addDaysToDateKey('2026-12-31', 1)).toBe('2027-01-01');
     expect(addDaysToDateKey('2026-03-01', -1)).toBe('2026-02-28');
     expect(addDaysToDateKey('2024-03-01', -1)).toBe('2024-02-29');
+  });
+
+  it('caps unclosed past-day sessions at the logical day end (next Fajr), not midnight', () => {
+    const startedAt = new Date('2026-12-01T21:06:12Z'); // 23:06:12 Cairo Dec 1
+    const now = new Date('2026-12-02T04:00:00Z'); // 06:00 Cairo Dec 2
+    const fajrDayEnd = new Date('2026-12-02T03:06:00Z'); // 05:06 Cairo Dec 2
+
+    expect(
+      computeBoundedSessionEnd('2026-12-01', startedAt, null, now, '2026-12-02', null, fajrDayEnd)
+    ).toEqual(fajrDayEnd);
+    expect(
+      computeBoundedSessionSeconds(
+        '2026-12-01',
+        startedAt,
+        null,
+        now,
+        '2026-12-02',
+        null,
+        fajrDayEnd
+      )
+    ).toBe(Math.floor((fajrDayEnd.getTime() - startedAt.getTime()) / 1000));
+
+    // Pre-Fajr `now` is still inside the logical day: no cap yet.
+    const preFajrNow = new Date('2026-12-02T00:30:00Z'); // 02:30 Cairo
+    expect(
+      computeBoundedSessionEnd(
+        '2026-12-01',
+        startedAt,
+        null,
+        preFajrNow,
+        '2026-12-01',
+        null,
+        fajrDayEnd
+      )
+    ).toEqual(preFajrNow);
+
+    // Report sent earlier than Fajr still caps the session at sentAt.
+    const sentAt = new Date('2026-12-01T22:00:00Z');
+    expect(
+      computeBoundedSessionEnd('2026-12-01', startedAt, null, now, '2026-12-02', sentAt, fajrDayEnd)
+    ).toEqual(sentAt);
+
+    // Without an explicit logical day end, falls back to 23:59:59 Cairo.
+    expect(
+      computeBoundedSessionEnd('2026-12-01', startedAt, null, now, '2026-12-02').toISOString()
+    ).toBe('2026-12-01T21:59:59.000Z');
   });
 
   it('parses and formats HH:MM strings reliably', () => {

@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server';
 import { isAuthenticatedRequest } from '@/lib/auth';
 import { handleHabitsError, parseRequiredJsonObject } from '@/lib/habits-http';
+import { getEffectiveDateKey } from '@/lib/day-window';
 import { upsertTopTasks } from '@/lib/habits-service';
-import { addDaysToDateKey, getCairoDateKey } from '@/lib/time';
+import { addDaysToDateKey } from '@/lib/time';
 
 async function handleUpsert(request: Request) {
   if (!(await isAuthenticatedRequest())) {
@@ -19,7 +20,7 @@ async function handleUpsert(request: Request) {
       ? parsed.forDate
       : parsed.date !== undefined
         ? parsed.date
-        : addDaysToDateKey(getCairoDateKey(), 1);
+        : addDaysToDateKey(await getEffectiveDateKey(), 1);
 
   try {
     const tasks = await upsertTopTasks(forDate as string, parsed.titles as string[]);

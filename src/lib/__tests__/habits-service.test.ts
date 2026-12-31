@@ -44,6 +44,7 @@ function createInMemoryHabitsDb(seed?: {
   prayerRows?: PrayerDayRow[];
   monitoringRows?: MonitoringRow[];
   reportRows?: DailyReportRow[];
+  shiftedDay?: { dateKey: string; startedAt: Date; endsAt: Date } | null;
 }) {
   const habitRows: HabitRow[] = (seed?.habitRows ?? []).map((h) => ({ ...h }));
   const habitLogRows: HabitLogRow[] = (seed?.habitLogRows ?? []).map((l) => ({ ...l }));
@@ -72,6 +73,9 @@ function createInMemoryHabitsDb(seed?: {
     friendTelegramChatId: null,
     pairTokenUser: null,
     pairTokenFriend: null,
+    shiftedDayDate: seed?.shiftedDay?.dateKey ?? null,
+    shiftedDayStartedAt: seed?.shiftedDay?.startedAt ?? null,
+    shiftedDayEndsAt: seed?.shiftedDay?.endsAt ?? null,
   };
 
   let idSeq = 1;
@@ -645,7 +649,36 @@ describe('setDayExcuse lock and monitoring state clearing', () => {
         { dateKey: '2026-11-29', isExcused: true, reason: 'سبب' },
         { db, fetchImpl, now }
       )
-    ).rejects.toThrow(ExcuseLockedError);
+    ).rejects.toMatchObject({ name: 'ExcuseLockedError', reason: 'report_sent' });
+  });
+
+  it('allows setting an excuse after midnight inside an active shifted day (C-04)', async () => {
+    const shiftedDay = {
+      dateKey: '2026-12-31',
+      // 22:00 Cairo on Dec 31 (+02:00)
+      startedAt: new Date('2026-12-31T20:00:00Z'),
+      // 05:20 Cairo on Jan 1 (+02:00)
+      endsAt: new Date('2027-01-01T03:20:00Z'),
+    };
+    const db = createInMemoryHabitsDb({ shiftedDay });
+    const afterMidnight = new Date('2026-12-31T23:30:00Z'); // 01:30 Cairo Jan 1
+
+    const res = await setDayExcuse(
+      { dateKey: '2026-12-31', isExcused: true, reason: 'سهر وتعب' },
+      { db, fetchImpl: makeAladhanFetchMock(), now: afterMidnight }
+    );
+    expect(res.dateKey).toBe('2026-12-31');
+    expect(res.isExcused).toBe(true);
+    expect(res.excuseReason).toBe('سهر وتعب');
+    expect(db.prayerRows.get('2026-12-31')?.isExcused).toBe(true);
+
+    // A different day key in the same moment is rejected as not today (not as report-sent).
+    await expect(
+      setDayExcuse(
+        { dateKey: '2027-01-01', isExcused: true, reason: 'سبب' },
+        { db, fetchImpl: makeAladhanFetchMock(), now: afterMidnight }
+      )
+    ).rejects.toMatchObject({ name: 'ExcuseLockedError', reason: 'not_today' });
   });
 
   it('prevents marking future-date tasks/habits and pre-Adhan prayers while allowing today planning/unchecking', async () => {

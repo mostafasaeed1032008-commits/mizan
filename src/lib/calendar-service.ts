@@ -11,12 +11,17 @@ import {
 import { ensureSeeded } from '@/db/seed';
 import {
   applyShiftedDayToPrayerDay,
-  getActiveShiftedDay,
+  getLogicalDayEndFromPrayerDay,
   parseStoredShiftedDay,
-  resolveEffectiveDateKey,
-} from './day-window';
+  resolveLogicalDayKey,
+} from './logical-day';
 import { ensurePrayerDaysBatch, type PrayerDayResult } from './prayer-day-service';
-import { addDaysToDateKey, getCairoDateKey, getCairoMinutes } from './time';
+import {
+  addDaysToDateKey,
+  computeBoundedSessionEnd,
+  getCairoDateKey,
+  getCairoMinutes,
+} from './time';
 
 export const MAX_CALENDAR_RANGE_DAYS = 42;
 
@@ -282,9 +287,22 @@ export function expandRecurringBlocksForDate(
 
 function mapStudySessionToCalendar(
   row: typeof studySessions.$inferSelect,
-  now: Date
+  now: Date,
+  effectiveDateKey: string,
+  dayEndAt: Date | null
 ): CalendarStudySessionItem {
-  const effectiveEnd = row.endedAt ?? now;
+  // Unclosed sessions from past logical days are capped at that day's Fajr end
+  // (never overflowing into the next logical day); open sessions on the current
+  // logical day are shown up to `now`.
+  const effectiveEnd = computeBoundedSessionEnd(
+    row.date,
+    row.startedAt,
+    row.endedAt,
+    now,
+    effectiveDateKey,
+    null,
+    dayEndAt
+  );
   const startDateKey = getCairoDateKey(row.startedAt);
   const endDateKey = getCairoDateKey(effectiveEnd);
 
@@ -379,14 +397,23 @@ export async function getCalendarRangePayload(
 
   const settingsRow = settingsRows[0];
   const storedShifted = parseStoredShiftedDay(settingsRow);
-  const effectiveDateKey = resolveEffectiveDateKey(
-    now,
-    getActiveShiftedDay(storedShifted, now)
-  );
+  const effectiveDateKey = await resolveLogicalDayKey(now, {
+    db,
+    prefetchedSettings: settingsRow,
+    fetchImpl: options.fetchImpl,
+  });
+
+  const prayerDayByDate = new Map<string, PrayerDayResult>();
+  dates.forEach((dateKey, idx) => prayerDayByDate.set(dateKey, prayerDaysResult[idx]));
 
   const sessionsByDate = new Map<string, CalendarStudySessionItem[]>();
   for (const session of rawSessions) {
-    const mapped = mapStudySessionToCalendar(session, now);
+    const dayEndAt = getLogicalDayEndFromPrayerDay(
+      session.date,
+      prayerDayByDate.get(session.date) ?? null,
+      settingsRow
+    );
+    const mapped = mapStudySessionToCalendar(session, now, effectiveDateKey, dayEndAt);
     const list = sessionsByDate.get(session.date);
     if (list) {
       list.push(mapped);

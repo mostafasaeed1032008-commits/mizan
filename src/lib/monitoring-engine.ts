@@ -30,13 +30,10 @@ import { computeDayEvaluationSummary, isMinimalDayWithinWeeklyCap } from './muha
 import { createCalendarBlock, expandRecurringBlocksForDate } from './calendar-service';
 import {
   applyShiftedDayToPrayerDay,
-  getActiveShiftedDay,
-  getEffectiveDateKey,
   getLogicalMinutes,
-  getPendingShiftedDay,
   parseStoredShiftedDay,
-  resolveEffectiveDateKey,
 } from './day-window';
+import { getLogicalDayEnd, resolveLogicalDay } from './logical-day';
 import { ExcuseLockedError, setDayExcuse } from './habits-service';
 import { ensurePrayerDay } from './prayer-day-service';
 import { sendWebPushToAll, type PushPayload } from './push';
@@ -183,7 +180,7 @@ export interface MonitoringDeps {
     startMin: number;
     endMin: number;
   }): Promise<void>;
-  startExcusePrompt(now: Date): Promise<void>;
+  startExcusePrompt(now: Date, dateKey?: string): Promise<void>;
   confirmExcuseFromBot(input: {
     dateKey: string;
     reason: string;
@@ -811,7 +808,7 @@ export async function handleTelegramUpdate(
           return;
         }
 
-        await deps.startExcusePrompt(now);
+        await deps.startExcusePrompt(now, ctx.dateKey);
         await deps.answerCallback(query.id, 'اكتب سبب العذر خلال 10 دقائق');
         await deps.sendUser(
           '🤒 اكتب سبب العذر / التعب في رسالة نصية الآن (خلال 10 دقائق) ليتم اعتماد يوم العذر:'
@@ -1042,7 +1039,13 @@ export async function handleTelegramUpdate(
         );
       } catch (error) {
         if (error instanceof ExcuseLockedError) {
-          await deps.sendUser('🔒 تم إرسال التقرير الليلي بالفعل وإغلاق اليوم.');
+          if (error.reason === 'not_today') {
+            await deps.sendUser(
+              '⚠️ مش ممكن نسجّل عذر على اليوم ده — العذر متاح ليومك الحالي بس.'
+            );
+          } else {
+            await deps.sendUser('🔒 تم إرسال التقرير الليلي بالفعل وإغلاق اليوم.');
+          }
         } else {
           throw error;
         }
@@ -1054,7 +1057,8 @@ export async function handleTelegramUpdate(
 async function closeOrphanPreviousSession(
   db: Database,
   openRow: typeof studySessions.$inferSelect,
-  now: Date
+  now: Date,
+  dayEndAt: Date
 ): Promise<void> {
   const [reportRow] = await db
     .select({ sentAt: dailyReports.sentAt })
@@ -1062,8 +1066,7 @@ async function closeOrphanPreviousSession(
     .where(eq(dailyReports.date, openRow.date))
     .limit(1);
 
-  const endOfDayMs = cairoDateTimeToUtc(openRow.date, 1439).getTime() + 59_000;
-  let closeMs = Math.min(endOfDayMs, now.getTime());
+  let closeMs = Math.min(dayEndAt.getTime(), now.getTime());
   if (reportRow?.sentAt) {
     closeMs = Math.min(closeMs, reportRow.sentAt.getTime());
   }
@@ -1122,34 +1125,28 @@ export function createProductionMonitoringDeps(
       }
 
       const storedShifted = parseStoredShiftedDay(settings);
-      const activeShifted = getActiveShiftedDay(storedShifted, now);
-      const pendingShifted = activeShifted
-        ? null
-        : getPendingShiftedDay(storedShifted, now);
-
-      let dateKey = resolveEffectiveDateKey(now, activeShifted);
-      let dayEndsAt: Date | null = activeShifted?.endsAt ?? null;
-
-      // Keep reporting the shifted day right after Fajr until its report is reserved.
-      if (pendingShifted) {
-        const [pendingReport] = await db
-          .select({ id: dailyReports.id })
-          .from(dailyReports)
-          .where(eq(dailyReports.date, pendingShifted.dateKey))
-          .limit(1);
-        if (!pendingReport) {
-          dateKey = pendingShifted.dateKey;
-          dayEndsAt = pendingShifted.endsAt;
-        }
-      }
+      // Unified logical day (Fajr-to-Fajr, active/pending shifted window aware).
+      const logicalDay = await resolveLogicalDay(now, {
+        db,
+        prefetchedSettings: settings,
+        ensurePrayerDayImpl: ensurePrayerDay,
+        fetchImpl: options.fetchImpl,
+      });
+      const dateKey = logicalDay.key;
+      // Only shifted «ابدأ من الآن» days force the report at an exact timestamp;
+      // canonical Fajr-to-Fajr days keep the configured report time / before-sleep rule.
+      const dayEndsAt = logicalDay.source === 'shift' ? logicalDay.dayEndsAt : null;
 
       currentDateKey = dateKey;
       const nowMinutes = getLogicalMinutes(now, dateKey);
 
-      const basePrayerDay = await ensurePrayerDay(dateKey, {
-        db,
-        fetchImpl: options.fetchImpl,
-      });
+      const basePrayerDay =
+        logicalDay.todayPrayerDay && logicalDay.todayPrayerDay.date === dateKey
+          ? logicalDay.todayPrayerDay
+          : await ensurePrayerDay(dateKey, {
+              db,
+              fetchImpl: options.fetchImpl,
+            });
       const prayerDay =
         storedShifted && storedShifted.dateKey === dateKey
           ? applyShiftedDayToPrayerDay(basePrayerDay, storedShifted)
@@ -1186,7 +1183,12 @@ export function createProductionMonitoringDeps(
 
       let openSession: typeof studySessions.$inferSelect | null = openRows[0] ?? null;
       if (openSession && openSession.date < dateKey) {
-        await closeOrphanPreviousSession(db, openSession, now);
+        await closeOrphanPreviousSession(
+          db,
+          openSession,
+          now,
+          getLogicalDayEnd(openSession.date, settings)
+        );
         openSession = null;
       }
 
@@ -1451,7 +1453,7 @@ export function createProductionMonitoringDeps(
           excusePromptSentAt: null,
           breakUntil: null,
         })
-        .where(eq(monitoringState.date, await getEffectiveDateKey(now, { db })));
+        .where(eq(monitoringState.date, currentDateKey));
     },
 
     async pauseStopwatchFromBot(now) {
@@ -1463,7 +1465,7 @@ export function createProductionMonitoringDeps(
       await db
         .update(monitoringState)
         .set({ lastRunawayPingAt: now })
-        .where(eq(monitoringState.date, await getEffectiveDateKey(now, { db })));
+        .where(eq(monitoringState.date, currentDateKey));
     },
 
     async setBreakUntil(until) {
@@ -1504,9 +1506,9 @@ export function createProductionMonitoringDeps(
         .where(eq(monitoringState.date, dateKey));
     },
 
-    async startExcusePrompt(now) {
+    async startExcusePrompt(now, dateKey) {
       const expireBefore = new Date(now.getTime() - EXCUSE_PROMPT_TIMEOUT_MS);
-      const effectiveDateKey = await getEffectiveDateKey(now, { db });
+      const effectiveDateKey = dateKey ?? currentDateKey;
       await db
         .update(monitoringState)
         .set({
@@ -1586,7 +1588,7 @@ export function createProductionMonitoringDeps(
     },
 
     async replyWithStatusSummary({ chatId, now }) {
-      const snap = await getStopwatchSnapshot(await getEffectiveDateKey(now, { db }), {
+      const snap = await getStopwatchSnapshot(currentDateKey, {
         db,
         now,
         fetchImpl: options.fetchImpl,
@@ -1720,7 +1722,7 @@ export function createProductionMonitoringDeps(
     },
 
     async startMuhasabaJournalPrompt(now) {
-      const effectiveDateKey = await getEffectiveDateKey(now, { db });
+      const effectiveDateKey = currentDateKey;
       await db
         .insert(monitoringState)
         .values({ date: effectiveDateKey })
@@ -2102,21 +2104,29 @@ export async function catchUpMissedPreviousDayReport(
   options: ProductionMonitoringOptions = {}
 ): Promise<{ caughtUp: boolean; dateKey: string }> {
   const db = options.db ?? getDb();
-  const todayKey = getCairoDateKey(now);
-  const yesterdayKey = addDaysToDateKey(todayKey, -1);
 
   await ensureSeeded(db);
 
   const settingsRows = await db
-    .select({ shiftedDayDate: appSettings.shiftedDayDate, shiftedDayStartedAt: appSettings.shiftedDayStartedAt, shiftedDayEndsAt: appSettings.shiftedDayEndsAt })
+    .select()
     .from(appSettings)
     .where(eq(appSettings.id, 1))
     .limit(1);
-  const storedShifted = parseStoredShiftedDay(settingsRows[0]);
-  if (getActiveShiftedDay(storedShifted, now)) {
-    // The shifted day is still running (possibly past midnight); do not finalize it early.
-    return { caughtUp: false, dateKey: yesterdayKey };
-  }
+  const settings = settingsRows[0] ?? null;
+  const storedShifted = parseStoredShiftedDay(settings);
+
+  // Unified logical day (Fajr-to-Fajr + shifted window): the previous logical
+  // day is always `key - 1`, never blindly Cairo-today minus one (which would
+  // finalize the still-running day between midnight and Fajr).
+  const logicalDay = await resolveLogicalDay(now, {
+    db,
+    prefetchedSettings: settings,
+    ensurePrayerDayImpl: ensurePrayerDay,
+    fetchImpl: options.fetchImpl,
+  });
+  const yesterdayKey = addDaysToDateKey(logicalDay.key, -1);
+  // If yesterday itself was a shifted day that ended at Fajr today, clip its
+  // open session at that exact boundary.
   const shiftedEndsAt =
     storedShifted?.dateKey === yesterdayKey ? storedShifted.endsAt : null;
 
@@ -2213,8 +2223,6 @@ export async function autoCheckOverdueReportDelivery(
   options: ProductionMonitoringOptions = {}
 ): Promise<{ caughtUpYesterday: boolean; sentToday: boolean }> {
   const db = options.db ?? getDb();
-  const cairoTodayKey = getCairoDateKey(now);
-  const nowMinutes = getCairoMinutes(now);
 
   await ensureSeeded(db);
 
@@ -2224,16 +2232,25 @@ export async function autoCheckOverdueReportDelivery(
     .where(eq(appSettings.id, 1))
     .limit(1);
   const settings = settingsRows[0];
-  const storedShifted = parseStoredShiftedDay(settings);
-  const activeShifted = getActiveShiftedDay(storedShifted, now);
-  const pendingShifted = activeShifted ? null : getPendingShiftedDay(storedShifted, now);
 
-  const catchUpRes = activeShifted
-    ? { caughtUp: false, dateKey: addDaysToDateKey(cairoTodayKey, -1) }
-    : await catchUpMissedPreviousDayReport(now, { ...options, db });
+  // Unified logical day (Fajr-to-Fajr + shifted window). Between midnight and
+  // Fajr this still points at yesterday's logical day, so the overdue check
+  // never starts a new day's report early.
+  const logicalDay = await resolveLogicalDay(now, {
+    db,
+    prefetchedSettings: settings,
+    ensurePrayerDayImpl: ensurePrayerDay,
+    fetchImpl: options.fetchImpl,
+  });
+  const nowMinutes = getLogicalMinutes(now, logicalDay.key);
 
-  const shiftedDay = activeShifted ?? pendingShifted;
-  const targetDateKey = shiftedDay?.dateKey ?? cairoTodayKey;
+  const catchUpRes = await catchUpMissedPreviousDayReport(now, { ...options, db });
+
+  const targetDateKey = logicalDay.key;
+  const shiftedDay =
+    logicalDay.source === 'shift'
+      ? (logicalDay.activeShifted ?? logicalDay.pendingShifted)
+      : null;
 
   const [existingReport] = await db
     .select({ id: dailyReports.id })

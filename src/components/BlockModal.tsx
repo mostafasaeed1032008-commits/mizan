@@ -5,6 +5,7 @@ import { Trash2, X } from 'lucide-react';
 import { formatMinutesToHHMM, parseHHMM } from '@/lib/time';
 import {
   ARABIC_WEEKDAYS,
+  WEEKDAY_ORDER_SATURDAY_FIRST,
   type CalendarBlockKind,
   type CalendarBlockRow,
   type SubjectItem,
@@ -297,13 +298,14 @@ export function BlockModal({
                   أيام التكرار الأسبوعي
                 </span>
                 <div className="flex flex-wrap gap-1.5">
-                  {ARABIC_WEEKDAYS.map((dayName, idx) => {
-                    const selected = recurrenceDays.includes(idx);
+                  {WEEKDAY_ORDER_SATURDAY_FIRST.map((dayIndex) => {
+                    const dayName = ARABIC_WEEKDAYS[dayIndex];
+                    const selected = recurrenceDays.includes(dayIndex);
                     return (
                       <button
-                        key={dayName}
+                        key={dayIndex}
                         type="button"
-                        onClick={() => toggleWeekday(idx)}
+                        onClick={() => toggleWeekday(dayIndex)}
                         className={`px-2.5 py-1 rounded-lg text-xs font-semibold border cursor-pointer transition ${
                           selected
                             ? 'tone-purple'

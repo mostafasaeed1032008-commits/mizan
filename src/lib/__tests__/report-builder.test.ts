@@ -336,7 +336,7 @@ describe('nightly friend report builder', () => {
     expect(resolveNightlyReportMinutes('fixed', 'invalid', 1500)).toBe(1435);
   });
 
-  it('caps unclosed past-day sessions at 23:59:59 Cairo, returns subjectBreakdown, and lists historical archive items newest-first', async () => {
+  it('keeps pre-Fajr sessions on the logical day and caps past-day unclosed sessions at next Fajr, returning subjectBreakdown and newest-first archive', async () => {
     const { db, reportRows } = createInMemoryReportDbWithHandles();
     const subjectRows = [
       { id: 'sub-phy', key: null, name: 'فيزياء', color: '#3b82f6', sortOrder: 1, isArchived: false },
@@ -422,22 +422,53 @@ describe('nightly friend report builder', () => {
       },
     } as unknown as Database;
 
-    // 2026-12-02 02:30 Cairo (= 00:30Z): past session t2 MUST cap at 23:59:59 Cairo (21:59:59Z -> 3227s)
-    const now = new Date('2026-12-02T00:30:00Z');
-    const tuesdayPreview = await getNightlyReportPreview('2026-12-01', { db: customDb, now });
+    // 2026-12-02 02:30 Cairo (= 2026-12-02T00:30Z): still before Fajr (05:06 Cairo),
+    // so the logical day is still 2026-12-01 and the open session counts up to `now`.
+    const preFajrNow = new Date('2026-12-02T00:30:00Z');
+    const preFajrPreview = await getNightlyReportPreview('2026-12-01', {
+      db: customDb,
+      now: preFajrNow,
+    });
 
-    expect(tuesdayPreview.data.soloXpSeconds).toBe(3600 + 3227);
+    const openUntilPreFajr = Math.floor(
+      (preFajrNow.getTime() - new Date('2026-12-01T21:06:12Z').getTime()) / 1000
+    );
+    expect(preFajrPreview.data.soloXpSeconds).toBe(3600 + openUntilPreFajr);
+    expect(preFajrPreview.isLocked).toBe(false);
+    expect(preFajrPreview.reportSent).toBe(false);
+    expect(preFajrPreview.subjectBreakdown).toEqual([
+      expect.objectContaining({ name: 'فيزياء', seconds: openUntilPreFajr }),
+      expect.objectContaining({ name: 'لغة إنجليزية', seconds: 3600 }),
+    ]);
+
+    // The archive's newest day is still 2026-12-01 before Fajr (2026-12-02 has not begun).
+    const preFajrArchive = await getReportsArchive({ db: customDb, now: preFajrNow });
+    expect(preFajrArchive.map((a) => a.dateKey)).toEqual(['2026-12-01', '2026-11-29']);
+
+    // 2026-12-02 06:00 Cairo (= 2026-12-02T04:00Z): after Fajr (05:06 Cairo = 03:06Z).
+    // The unclosed session is capped at the Fajr day end (not 23:59:59 Cairo).
+    const afterFajrNow = new Date('2026-12-02T04:00:00Z');
+    const fajrDayEnd = new Date('2026-12-02T03:06:00Z');
+    const cappedSeconds = Math.floor(
+      (fajrDayEnd.getTime() - new Date('2026-12-01T21:06:12Z').getTime()) / 1000
+    );
+    const tuesdayPreview = await getNightlyReportPreview('2026-12-01', {
+      db: customDb,
+      now: afterFajrNow,
+    });
+
+    expect(tuesdayPreview.data.soloXpSeconds).toBe(3600 + cappedSeconds);
     expect(tuesdayPreview.isLocked).toBe(true);
     expect(tuesdayPreview.reportSent).toBe(false);
     expect(tuesdayPreview.subjectBreakdown).toEqual([
+      expect.objectContaining({ name: 'فيزياء', seconds: cappedSeconds }),
       expect.objectContaining({ name: 'لغة إنجليزية', seconds: 3600 }),
-      expect.objectContaining({ name: 'فيزياء', seconds: 3227 }),
     ]);
 
-    const archive = await getReportsArchive({ db: customDb, now });
+    const archive = await getReportsArchive({ db: customDb, now: afterFajrNow });
     expect(archive.map((a) => a.dateKey)).toEqual(['2026-12-02', '2026-12-01', '2026-11-29']);
     const tuesdayArchive = archive.find((a) => a.dateKey === '2026-12-01');
-    expect(tuesdayArchive?.soloXpSeconds).toBe(6827);
+    expect(tuesdayArchive?.soloXpSeconds).toBe(3600 + cappedSeconds);
     expect(tuesdayArchive?.sessionsCount).toBe(2);
     expect(tuesdayArchive?.reportSent).toBe(false);
     const nov29Archive = archive.find((a) => a.dateKey === '2026-11-29');

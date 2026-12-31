@@ -11,11 +11,11 @@ import {
   type Database,
 } from '@/db';
 import { ensureSeeded, PRESERVED_DUA_TEXT } from '@/db/seed';
+import { resolveLogicalDayKey } from './logical-day';
 import { ensurePrayerDay } from './prayer-day-service';
 import {
   addDaysToDateKey,
   formatMinutesToHHMM,
-  getCairoDateKey,
   getCairoMinutes,
 } from './time';
 import { getPrayerAdhanMinForHabitKey } from './ui-types';
@@ -33,13 +33,20 @@ export class HabitsValidationError extends Error {
   }
 }
 
+export type ExcuseLockedReason = 'not_today' | 'report_sent' | 'locked';
+
 /** Error thrown when excuse-day changes are attempted for a locked or non-today date. */
 export class ExcuseLockedError extends Error {
   readonly status = 403;
+  readonly reason: ExcuseLockedReason;
 
-  constructor(message: string = 'Excuse day is locked') {
+  constructor(
+    message: string = 'Excuse day is locked',
+    reason: ExcuseLockedReason = 'locked'
+  ) {
     super(message);
     this.name = 'ExcuseLockedError';
+    this.reason = reason;
   }
 }
 
@@ -292,14 +299,17 @@ export async function toggleHabitLog(
   }
 
   const now = options.now ?? new Date();
-  const todayKey = getCairoDateKey(now);
+  const db = options.db ?? getDb();
+  const todayKey = await resolveLogicalDayKey(now, {
+    db,
+    fetchImpl: options.fetchImpl,
+  });
   const isMarkingPositive =
     input.completed || Boolean(input.inMosque) || (input.countValue ?? 0) > 0;
   if (validDate > todayKey && isMarkingPositive) {
     throw new FutureActionLockedError('لا يمكن تسجيل إنجاز عادات أو صلوات ليوم لم يأتِ بعد');
   }
 
-  const db = options.db ?? getDb();
   await ensureSeeded(db);
 
   const [habit] = await db
@@ -614,7 +624,7 @@ export async function toggleTopTask(
   }
 
   if (patch.completed === true) {
-    const todayKey = getCairoDateKey(options.now ?? new Date());
+    const todayKey = await resolveLogicalDayKey(options.now ?? new Date(), { db });
     if (existing.forDate > todayKey) {
       throw new FutureActionLockedError('لا يمكن تعليم مهام يوم لم يأتِ بعد كمكتملة');
     }
@@ -665,13 +675,15 @@ export async function setDayExcuse(
 
   const normalizedReason = validateExcuseInput(input.isExcused, input.reason);
   const now = options.now ?? new Date();
-  const todayKey = getCairoDateKey(now);
+  const db = options.db ?? getDb();
+  const todayKey = await resolveLogicalDayKey(now, {
+    db,
+    fetchImpl: options.fetchImpl,
+  });
 
   if (validDate !== todayKey) {
-    throw new ExcuseLockedError('Excuse day can only be updated for today');
+    throw new ExcuseLockedError('Excuse day can only be updated for today', 'not_today');
   }
-
-  const db = options.db ?? getDb();
 
   const [existingReport] = await db
     .select({ id: dailyReports.id })
@@ -680,7 +692,10 @@ export async function setDayExcuse(
     .limit(1);
 
   if (existingReport) {
-    throw new ExcuseLockedError('Day is locked after the nightly report was sent');
+    throw new ExcuseLockedError(
+      'Day is locked after the nightly report was sent',
+      'report_sent'
+    );
   }
 
   await ensurePrayerDay(validDate, { db, fetchImpl: options.fetchImpl });

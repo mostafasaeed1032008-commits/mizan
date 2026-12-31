@@ -585,6 +585,11 @@ describe('setDayExcuse lock and monitoring state clearing', () => {
           cooldownUntil: null,
           breakUntil: null,
           lastRunawayPingAt: null,
+          awaitingMuhasabaJournal: false,
+          muhasabaPromptSentAt: null,
+          lastFriendDeliveryError: null,
+          lastFriendDeliveryAt: null,
+          friendConsentStatus: 'none',
         },
       ],
     });

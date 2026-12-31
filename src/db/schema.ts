@@ -7,6 +7,7 @@ import {
   jsonb,
   pgEnum,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
@@ -230,6 +231,14 @@ export const monitoringState = pgTable('monitoring_state', {
   cooldownUntil: timestamp('cooldown_until', { withTimezone: true }),
   breakUntil: timestamp('break_until', { withTimezone: true }),
   lastRunawayPingAt: timestamp('last_runaway_ping_at', { withTimezone: true }),
+  awaitingMuhasabaJournal: boolean('awaiting_muhasaba_journal').notNull().default(false),
+  muhasabaPromptSentAt: timestamp('muhasaba_prompt_sent_at', { withTimezone: true }),
+  lastFriendDeliveryError: text('last_friend_delivery_error'),
+  lastFriendDeliveryAt: timestamp('last_friend_delivery_at', { withTimezone: true }),
+  friendConsentStatus: text('friend_consent_status')
+    .$type<'none' | 'pending_consent' | 'consented' | 'stopped'>()
+    .notNull()
+    .default('none'),
 });
 
 /** Append-only log of missed study windows and friend escalations. */
@@ -380,25 +389,31 @@ export const mobilePairingCodes = pgTable('mobile_pairing_codes', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
-/** Aggregate-only daily mobile screen-time summary; never stores app or package identifiers. */
-export const mobileDailyTelemetry = pgTable('mobile_daily_telemetry', {
-  date: text('date').primaryKey(),
-  deviceId: uuid('device_id').references(() => mobileDevices.id, { onDelete: 'set null' }),
-  totalScreenMin: integer('total_screen_min').notNull().default(0),
-  distractingMin: integer('distracting_min').notNull().default(0),
-  usefulMin: integer('useful_min').notNull().default(0),
-  budgetLimitMin: integer('budget_limit_min').notNull().default(60),
-  pickupsCount: integer('pickups_count').notNull().default(0),
-  selfControlSavesCount: integer('self_control_saves_count').notNull().default(0),
-  tamperCount: integer('tamper_count').notNull().default(0),
-  armed: boolean('armed').notNull().default(false),
-  protectionOk: boolean('protection_ok').notNull().default(false),
-  categoryTotalsJson: jsonb('category_totals_json')
-    .$type<Record<string, number>>()
-    .notNull()
-    .default({}),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+/** Aggregate-only daily mobile screen-time summary; composite PK `(date, device_id)`. */
+export const mobileDailyTelemetry = pgTable(
+  'mobile_daily_telemetry',
+  {
+    date: text('date').notNull(),
+    deviceId: uuid('device_id')
+      .notNull()
+      .references(() => mobileDevices.id, { onDelete: 'cascade' }),
+    totalScreenMin: integer('total_screen_min').notNull().default(0),
+    distractingMin: integer('distracting_min').notNull().default(0),
+    usefulMin: integer('useful_min').notNull().default(0),
+    budgetLimitMin: integer('budget_limit_min').notNull().default(60),
+    pickupsCount: integer('pickups_count').notNull().default(0),
+    selfControlSavesCount: integer('self_control_saves_count').notNull().default(0),
+    tamperCount: integer('tamper_count').notNull().default(0),
+    armed: boolean('armed').notNull().default(false),
+    protectionOk: boolean('protection_ok').notNull().default(false),
+    categoryTotalsJson: jsonb('category_totals_json')
+      .$type<Record<string, number>>()
+      .notNull()
+      .default({}),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.date, table.deviceId] })],
+);
 
 /** Deduplication log for offline-first mobile sync operations. */
 export const mobileAppliedOps = pgTable('mobile_applied_ops', {
@@ -489,3 +504,277 @@ export const friendApprovalRequests = pgTable('friend_approval_requests', {
   consumedAt: timestamp('consumed_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+/** Editable top-level Muhasaba life standards (Phase 1; immutable slug preserves history). */
+export const muhasabaStandards = pgTable('muhasaba_standards', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  slug: text('slug').notNull().unique(),
+  title: text('title').notNull(),
+  description: text('description').notNull().default(''),
+  colorToken: text('color_token').notNull().default('emerald'),
+  sortOrder: integer('sort_order').notNull().default(0),
+  isArchived: boolean('is_archived').notNull().default(false),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Editable sub-branches orbiting each Muhasaba standard (immutable slug preserves scores). */
+export const muhasabaBranches = pgTable(
+  'muhasaba_branches',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    standardId: uuid('standard_id')
+      .notNull()
+      .references(() => muhasabaStandards.id, { onDelete: 'cascade' }),
+    slug: text('slug').notNull().unique(),
+    title: text('title').notNull(),
+    description: text('description').notNull().default(''),
+    sortOrder: integer('sort_order').notNull().default(0),
+    isArchived: boolean('is_archived').notNull().default(false),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('muhasaba_branches_standard_idx').on(table.standardId)],
+);
+
+/** One persisted Muhasaba report per logical Fajr-to-Fajr day. */
+export const dailyMuhasabaReports = pgTable('daily_muhasaba_reports', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  date: text('date').notNull().unique(),
+  entryMode: text('entry_mode').$type<'full_ai' | 'minimal'>().notNull().default('full_ai'),
+  minimalCheckinJson: jsonb('minimal_checkin_json').$type<{
+    prayers: 'done' | 'partial' | 'missed';
+    workOrStudy: 'done' | 'little' | 'no';
+    selfControl?: 'clean' | 'struggled' | 'skip';
+  } | null>(),
+  journalText: text('journal_text').notNull().default(''),
+  aiSummary: text('ai_summary'),
+  whatWorked: text('what_worked'),
+  biggestExcuse: text('biggest_excuse'),
+  tomorrowAction: text('tomorrow_action'),
+  priorityStandardId: uuid('priority_standard_id').references(() => muhasabaStandards.id, {
+    onDelete: 'set null',
+  }),
+  followUpQuestionsJson: jsonb('follow_up_questions_json').$type<string[]>().notNull().default([]),
+  rawAiJson: jsonb('raw_ai_json').$type<Record<string, unknown> | null>(),
+  status: text('status').$type<'draft' | 'evaluated' | 'minimal'>().notNull().default('draft'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Independent per-branch evaluation row; unmentioned/not_applicable never carry numeric 0. */
+export const muhasabaBranchScores = pgTable(
+  'muhasaba_branch_scores',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    reportId: uuid('report_id')
+      .notNull()
+      .references(() => dailyMuhasabaReports.id, { onDelete: 'cascade' }),
+    date: text('date').notNull(),
+    branchId: uuid('branch_id')
+      .notNull()
+      .references(() => muhasabaBranches.id, { onDelete: 'cascade' }),
+    state: text('state')
+      .$type<'scored' | 'unmentioned' | 'not_applicable'>()
+      .notNull()
+      .default('unmentioned'),
+    score: integer('score'),
+    note: text('note'),
+    aiQuestion: text('ai_question'),
+  },
+  (table) => [
+    uniqueIndex('muhasaba_branch_scores_report_branch_idx').on(table.reportId, table.branchId),
+    index('muhasaba_branch_scores_date_idx').on(table.date),
+  ],
+);
+
+/** Emergent sub-problems tracked independently and auto-archived when resolved. */
+export const muhasabaSubProblems = pgTable(
+  'muhasaba_sub_problems',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    title: text('title').notNull(),
+    standardId: uuid('standard_id').references(() => muhasabaStandards.id, {
+      onDelete: 'set null',
+    }),
+    status: text('status')
+      .$type<'active' | 'improving' | 'worsened' | 'resolved'>()
+      .notNull()
+      .default('active'),
+    progress: integer('progress').notNull().default(0),
+    openedDate: text('opened_date').notNull(),
+    resolvedDate: text('resolved_date'),
+    isArchived: boolean('is_archived').notNull().default(false),
+    notes: text('notes'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('muhasaba_sub_problems_archived_idx').on(table.isArchived, table.status)],
+);
+
+export const muhasabaStandardsRelations = relations(muhasabaStandards, ({ many }) => ({
+  branches: many(muhasabaBranches),
+  subProblems: many(muhasabaSubProblems),
+  priorityReports: many(dailyMuhasabaReports),
+}));
+
+export const muhasabaBranchesRelations = relations(muhasabaBranches, ({ one, many }) => ({
+  standard: one(muhasabaStandards, {
+    fields: [muhasabaBranches.standardId],
+    references: [muhasabaStandards.id],
+  }),
+  scores: many(muhasabaBranchScores),
+}));
+
+export const dailyMuhasabaReportsRelations = relations(dailyMuhasabaReports, ({ one, many }) => ({
+  priorityStandard: one(muhasabaStandards, {
+    fields: [dailyMuhasabaReports.priorityStandardId],
+    references: [muhasabaStandards.id],
+  }),
+  branchScores: many(muhasabaBranchScores),
+}));
+
+export const muhasabaBranchScoresRelations = relations(muhasabaBranchScores, ({ one }) => ({
+  report: one(dailyMuhasabaReports, {
+    fields: [muhasabaBranchScores.reportId],
+    references: [dailyMuhasabaReports.id],
+  }),
+  branch: one(muhasabaBranches, {
+    fields: [muhasabaBranchScores.branchId],
+    references: [muhasabaBranches.id],
+  }),
+}));
+
+export const muhasabaSubProblemsRelations = relations(muhasabaSubProblems, ({ one }) => ({
+  standard: one(muhasabaStandards, {
+    fields: [muhasabaSubProblems.standardId],
+    references: [muhasabaStandards.id],
+  }),
+}));
+
+export type UrgeEventKind = 'rumination' | 'telegram_search' | 'browser_urge' | 'other';
+export type UrgeEventOutcome = 'resisted' | 'slipped';
+export type StrategyAdoptionStage = 'idea' | 'trying' | 'forming' | 'adopted';
+export type FriendAlertType = 'level1_missed' | 'level2_followup' | 'disarm_notice';
+export type FriendAlertStatus = 'sent' | 'called' | 'no_reply' | 'followup_sent' | 'superseded';
+
+export interface StrategyStep {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+export interface PendingKaffara {
+  id: string;
+  tasks: Array<{ id: string; label: string; done: boolean }>;
+  createdAt: string;
+}
+
+export interface PendingRuleChange {
+  id: string;
+  changes: Record<string, unknown>;
+  requestedAt: string;
+  effectiveAt: string;
+  notifiedFriend: boolean;
+}
+
+/** Private urge/rumination cutting events (100% owner-only; never leaves to friend). */
+export const urgeEvents = pgTable(
+  'urge_events',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    date: text('date').notNull(),
+    occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull().defaultNow(),
+    kind: text('kind').$type<UrgeEventKind>().notNull().default('rumination'),
+    outcome: text('outcome').$type<UrgeEventOutcome>().notNull(),
+    rewarded: boolean('rewarded').notNull().default(false),
+    rewardedMinutes: integer('rewarded_minutes').notNull().default(0),
+    triggerTag: text('trigger_tag'),
+    minutesToRecover: integer('minutes_to_recover'),
+    note: text('note'),
+  },
+  (table) => [index('urge_events_date_idx').on(table.date)],
+);
+
+/** Singleton consequence, Dead-Man, and 72h Anti-Disarm cooling-off state (`id = 1`). */
+export const consequenceState = pgTable('consequence_state', {
+  id: integer('id').primaryKey().default(1),
+  leisureBalanceMin: integer('leisure_balance_min').notNull().default(0),
+  strictLockUntil: timestamp('strict_lock_until', { withTimezone: true }),
+  pendingKaffaraJson: jsonb('pending_kaffara_json').$type<PendingKaffara | null>(),
+  futureSelfPledge: text('future_self_pledge')
+    .notNull()
+    .default('قوم فورًا من مكانك — 5 دقايق بعيد عن الشاشة تساوي أيام ندم.'),
+  deadManEnabled: boolean('dead_man_enabled').notNull().default(true),
+  deadManThresholdDays: integer('dead_man_threshold_days').notNull().default(2),
+  passThresholdPct: integer('pass_threshold_pct').notNull().default(60),
+  minStandardsCovered: integer('min_standards_covered').notNull().default(4),
+  excuseDeadManMonthlyCap: integer('excuse_dead_man_monthly_cap').notNull().default(3),
+  minDayCapPerWeek: integer('min_day_cap_per_week').notNull().default(2),
+  maxRewardedResistsPerDay: integer('max_rewarded_resists_per_day').notNull().default(2),
+  deadManLastAlertDate: text('dead_man_last_alert_date'),
+  nightCurfewOffsetMin: integer('night_curfew_offset_min').notNull().default(30),
+  pendingRuleChangesJson: jsonb('pending_rule_changes_json')
+    .$type<PendingRuleChange[]>()
+    .notNull()
+    .default([]),
+  friendDeliveryFailCount: integer('friend_delivery_fail_count').notNull().default(0),
+  friendLastDeliveryError: text('friend_last_delivery_error'),
+  friendLastDeliveryErrorAt: timestamp('friend_last_delivery_error_at', { withTimezone: true }),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Process-only friend alert log supporting compact `<=64 byte` idempotent Telegram callbacks. */
+export const friendAlertEvents = pgTable('friend_alert_events', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  shortId: text('short_id').notNull().unique(),
+  alertType: text('alert_type').$type<FriendAlertType>().notNull(),
+  dateRangeKey: text('date_range_key').notNull(),
+  telegramMessageId: integer('telegram_message_id'),
+  status: text('status').$type<FriendAlertStatus>().notNull().default('sent'),
+  consumedAt: timestamp('consumed_at', { withTimezone: true }),
+  respondedAt: timestamp('responded_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Phase 3 Notion-lite strategies decoupled from daily standard scores. */
+export const muhasabaStrategies = pgTable('muhasaba_strategies', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  slug: text('slug').notNull().unique(),
+  title: text('title').notNull(),
+  summary: text('summary').notNull().default(''),
+  adoptionStage: text('adoption_stage').$type<StrategyAdoptionStage>().notNull().default('idea'),
+  linkedStandardId: uuid('linked_standard_id').references(() => muhasabaStandards.id, {
+    onDelete: 'set null',
+  }),
+  stepsJson: jsonb('steps_json').$type<StrategyStep[]>().notNull().default([]),
+  sortOrder: integer('sort_order').notNull().default(0),
+  isArchived: boolean('is_archived').notNull().default(false),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Phase 3 Obsidian-lite Markdown notes with `[[wikilink]]` extraction and backlinks. */
+export const muhasabaStrategyNotes = pgTable(
+  'muhasaba_strategy_notes',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    strategyId: uuid('strategy_id').references(() => muhasabaStrategies.id, {
+      onDelete: 'set null',
+    }),
+    standardId: uuid('standard_id').references(() => muhasabaStandards.id, {
+      onDelete: 'set null',
+    }),
+    slug: text('slug').notNull().unique(),
+    title: text('title').notNull(),
+    sourceLabel: text('source_label'),
+    bodyMd: text('body_md').notNull().default(''),
+    tagsJson: jsonb('tags_json').$type<string[]>().notNull().default([]),
+    linkedSlugsJson: jsonb('linked_slugs_json').$type<string[]>().notNull().default([]),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('muhasaba_strategy_notes_strategy_idx').on(table.strategyId),
+    index('muhasaba_strategy_notes_standard_idx').on(table.standardId),
+  ],
+);

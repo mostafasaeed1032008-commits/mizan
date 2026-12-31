@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm';
 import { NextResponse } from 'next/server';
 import {
   appSettings,
+  consequenceState,
   getDb,
   prayerDays,
   type PrayerName,
@@ -10,8 +11,11 @@ import {
 } from '@/db';
 import { ensureSeeded } from '@/db/seed';
 import { isAuthenticatedRequest } from '@/lib/auth';
+import { sendTelegramMessage } from '@/lib/telegram';
 import { formatMinutesToHHMM, parseHHMM } from '@/lib/time';
 import { parseWhatsAppFriendsList, WhatsAppPhoneValidationError } from '@/lib/whatsapp';
+
+const RULE_COOLING_OFF_MS = 72 * 60 * 60 * 1000;
 
 const PRAYER_NAMES: readonly PrayerName[] = [
   'Fajr',
@@ -274,6 +278,94 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ error: 'No updatable fields provided' }, { status: 400 });
     }
 
+    // Hard-reject self-pairing: user and friend must NEVER share the same Telegram chat_id
+    const effectiveUserChatId =
+      patch.userTelegramChatId !== undefined
+        ? patch.userTelegramChatId
+        : current.userTelegramChatId;
+    const effectiveFriendChatId =
+      patch.friendTelegramChatId !== undefined
+        ? patch.friendTelegramChatId
+        : current.friendTelegramChatId;
+    if (
+      effectiveUserChatId &&
+      effectiveFriendChatId &&
+      effectiveUserChatId === effectiveFriendChatId
+    ) {
+      return NextResponse.json(
+        { error: 'لا يمكن ربط نفس حساب تيليجرام كحساب المستخدم وحساب الصديق معًا' },
+        { status: 400 }
+      );
+    }
+
+    // Anti-Disarm: changing or clearing an already-bound friendTelegramChatId triggers
+    // an immediate neutral disarm notice to the current friend + 72h cooling-off pending change
+    let pendingFriendChangeNotice: {
+      pendingField: 'friendTelegramChatId';
+      requestedValue: string | null;
+      appliesAt: string;
+    } | null = null;
+    if (
+      patch.friendTelegramChatId !== undefined &&
+      current.friendTelegramChatId &&
+      patch.friendTelegramChatId !== current.friendTelegramChatId
+    ) {
+      const requestedValue = patch.friendTelegramChatId;
+      const appliesAt = new Date(Date.now() + RULE_COOLING_OFF_MS).toISOString();
+      delete patch.friendTelegramChatId;
+
+      await sendTelegramMessage(
+        current.friendTelegramChatId,
+        'ℹ️ إشعار محايد من ميزان: تم تقديم طلب لتعديل أو إيقاف ربط شريك المتابعة (مهلة تأكيد 72 ساعة قبل التنفيذ). شكراً لوقتك.'
+      ).catch(() => {});
+
+      try {
+        const [csRow] = await db
+          .select()
+          .from(consequenceState)
+          .where(eq(consequenceState.id, 1))
+          .limit(1);
+        const existingPending = Array.isArray(csRow?.pendingRuleChangesJson)
+          ? csRow.pendingRuleChangesJson
+          : [];
+        const nextPending = [
+          ...existingPending.filter((item) => !('friendTelegramChatId' in (item?.changes ?? {}))),
+          {
+            id: `rc_fr_${Date.now().toString(36)}`,
+            changes: { friendTelegramChatId: requestedValue },
+            requestedAt: new Date().toISOString(),
+            effectiveAt: appliesAt,
+            notifiedFriend: true,
+          },
+        ];
+        if (csRow) {
+          await db
+            .update(consequenceState)
+            .set({ pendingRuleChangesJson: nextPending, updatedAt: new Date() })
+            .where(eq(consequenceState.id, 1));
+        }
+      } catch {
+        // Keep API safe if Phase 2 migration SQL hasn't been pushed to Neon yet.
+      }
+
+      pendingFriendChangeNotice = {
+        pendingField: 'friendTelegramChatId',
+        requestedValue,
+        appliesAt,
+      };
+    }
+
+    if (Object.keys(patch).length === 0 && pendingFriendChangeNotice) {
+      return NextResponse.json(
+        {
+          ...current,
+          pendingFriendChange: pendingFriendChangeNotice,
+          message: 'تم إشعار الصديق الحالي وتفعيل مهلة 72 ساعة قبل تنفيذ التعديل.',
+        },
+        { status: 202 }
+      );
+    }
+
     const [updated] = await db
       .update(appSettings)
       .set(patch)
@@ -287,7 +379,11 @@ export async function PATCH(request: Request) {
         .set({ blocksJson: {}, updatedAt: new Date() });
     }
 
-    return NextResponse.json(updated);
+    return NextResponse.json(
+      pendingFriendChangeNotice
+        ? { ...updated, pendingFriendChange: pendingFriendChangeNotice }
+        : updated
+    );
   } catch (error) {
     if (error instanceof SettingsValidationError) {
       return NextResponse.json({ error: error.message }, { status: 400 });

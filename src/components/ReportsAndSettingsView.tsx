@@ -51,6 +51,7 @@ import {
   monitoringActionTone,
 } from '@/lib/ui-types';
 import { ReportShareCard } from './ReportShareCard';
+import { formatVesselHoursMinutes } from './ScoreRing';
 
 export interface ReportsAndSettingsViewProps {
   reportPreview: NightlyReportPreviewPayload | null;
@@ -377,7 +378,7 @@ function SettingsEditorForm({
       </div>
 
       {/* Prayer Offsets & Theme */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5 pt-2 border-t border-[var(--border-subtle)]">
+      <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-2.5 pt-2 border-t border-[var(--border-subtle)]">
         <div className="space-y-1">
           <label htmlFor="cfg-global-offset" className="block text-[11px] font-semibold">
             إزاحة عامة (د)
@@ -768,11 +769,167 @@ export function ReportsAndSettingsView({
     ? 'تعذر إكمال الفحص'
     : describeMonitoringAction(monitoringStatus.lastAction);
 
+  const totalWeeklySeconds = weeklyDays.reduce(
+    (sum, day) => sum + Math.max(0, day.soloXpSeconds),
+    0
+  );
+  const weeklyTotalLabel = formatVesselHoursMinutes(totalWeeklySeconds);
+  const liveNeglectLogs = reportPreview?.neglectLogs ?? [];
+  const neglectCount = liveNeglectLogs.length;
+  const morningNeglectCount = liveNeglectLogs.filter((log) => log.blockCode === 'block_1').length;
+  const afternoonEveningNeglectCount = neglectCount - morningNeglectCount;
+  const missedMinutesTotal = liveNeglectLogs.reduce(
+    (sum, log) => sum + Math.max(0, log.minutesMissed),
+    0
+  );
+  const neglectTimeLabels = liveNeglectLogs
+    .map((log) => log.timeLabel)
+    .filter((label) => Boolean(label))
+    .sort();
+  const neglectEarliest = neglectTimeLabels[0] ?? null;
+  const neglectLatest = neglectTimeLabels[neglectTimeLabels.length - 1] ?? null;
+  const neglectDetailText =
+    neglectCount > 0
+      ? `${
+          morningNeglectCount >= afternoonEveningNeglectCount
+            ? 'أغلبها في البلوك الصباحي'
+            : 'موزعة على العصر والمساء'
+        }${
+          neglectEarliest && neglectLatest ? `، من ${neglectEarliest} لـ ${neglectLatest}` : ''
+        } — المجموع ${missedMinutesTotal} دقيقة.`
+      : '';
+
   return (
     <div className="space-y-4">
-      {/* 0. Accountability & Monitoring Control Center */}
-      <section className="rounded-2xl mizan-card p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* Mizan overview — last 7 days + gentle neglect digest */}
+      <section
+        className="mz-report-overview"
+        data-testid="reports-overview"
+        aria-label="ملخص آخر 7 أيام"
+      >
+        <div className="mz-report-card">
+          <div className="mz-report-total">
+            {weeklyTotalLabel} <b>ساعة</b>
+          </div>
+          <p className="mz-report-sub">آخر 7 أيام · الأرقام الحمرا تنبيهات الإهمال</p>
+
+          {weeklyDays.length > 0 ? (
+            <div className="mz-report-bars">
+              {weeklyDays.map((day) => {
+                const heightPct = Math.max(
+                  4,
+                  Math.round((day.soloXpSeconds / maxWeeklySeconds) * 100)
+                );
+                const isSelectedDay = day.dateKey === activeReportDate;
+                const isTodayDay = day.dateKey === effectiveTodayKey;
+                const dayNumber = Number(day.dateKey.slice(8, 10));
+                return (
+                  <button
+                    key={day.dateKey}
+                    type="button"
+                    data-testid={`overview-bar-${day.dateKey}`}
+                    onClick={() => onChangeReportDate?.(day.dateKey)}
+                    aria-label={`${getWeekdayNameArabic(day.dateKey)} ${formatVesselHoursMinutes(
+                      day.soloXpSeconds
+                    )} ساعة${
+                      day.neglectCount > 0 ? ` — ${day.neglectCount} تنبيه إهمال` : ''
+                    }`}
+                    aria-pressed={isSelectedDay}
+                    className={`mz-report-bar ${isSelectedDay || isTodayDay ? 'is-selected' : ''} ${
+                      day.isExcused ? 'is-excused' : ''
+                    }`}
+                  >
+                    <span className="mz-report-bar-val">
+                      {formatVesselHoursMinutes(day.soloXpSeconds)}
+                    </span>
+                    <span className="mz-report-bar-track">
+                      <span
+                        className="mz-report-bar-fill"
+                        style={{ height: `${heightPct}%` }}
+                      />
+                    </span>
+                    <span className="mz-report-bar-weekday">
+                      {getWeekdayNameArabic(day.dateKey)}
+                    </span>
+                    <span className="mz-report-bar-date">{dayNumber}</span>
+                    <span className="mz-report-bar-neglect">
+                      {day.neglectCount > 0 ? `⚠ ${day.neglectCount}` : ''}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="py-6 text-center text-sm text-[var(--text-muted)]">
+              لسه مفيش بيانات أسبوعية.
+            </p>
+          )}
+        </div>
+
+        <div className="mz-report-card">
+          <h2 className="mz-report-neglect-title">
+            {neglectCount > 0
+              ? `${neglectCount} متابعة اتجاهلت النهارده`
+              : 'مفيش متابعة اتجاهلت النهارده'}
+          </h2>
+          <p className="mz-report-neglect-text">
+            {neglectCount > 0
+              ? neglectDetailText
+              : 'كمّل يومك بهدوء — مفيش تنبيهات إهمال لحد دلوقتي.'}
+          </p>
+
+          {neglectCount > 0 && (
+            <div className="mz-report-neglect-pills">
+              <span className="mz-neglect-pill is-clay">
+                الصباحي {morningNeglectCount}
+              </span>
+              <span className="mz-neglect-pill is-slate">
+                العصر والمساء {afternoonEveningNeglectCount}
+              </span>
+            </div>
+          )}
+
+          <div className="mz-report-more">
+            <button
+              type="button"
+              className="mz-link-btn"
+              onClick={() => {
+                const vault = document.querySelector<HTMLDetailsElement>(
+                  '[data-testid="reports-archive-vault"]'
+                );
+                if (vault) {
+                  vault.open = true;
+                  vault.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }
+              }}
+            >
+              اعرض السجل كله
+            </button>
+          </div>
+        </div>
+
+        {reportPreview?.previewText ? (
+          <a
+            href={buildWhatsAppShareUrl(reportPreview.previewText)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="mz-report-share-btn"
+          >
+            شارك تقرير النهارده
+          </a>
+        ) : (
+          <button type="button" disabled className="mz-report-share-btn">
+            شارك تقرير النهارده
+          </button>
+        )}
+      </section>
+
+      {/* 0. Accountability & Monitoring Control Center (collapsed when healthy) */}
+      <details
+        open={Boolean(monitoringStatus.lastError) || !channelReady}
+        className="rounded-2xl mizan-card overflow-hidden"
+      >
+        <summary className="px-4 py-3 flex flex-wrap items-center justify-between gap-2 cursor-pointer select-none">
           <div className="flex items-center gap-2 min-w-0">
             <ShieldCheck className="h-4 w-4 shrink-0 text-[var(--tone-emerald-strong)]" />
             <h2 className="text-sm font-extrabold truncate">مركز المتابعة</h2>
@@ -781,85 +938,95 @@ export function ReportsAndSettingsView({
             >
               {monitoringLabel}
             </span>
-            {monitoringStatus.lastCheckedAt && (
+          </div>
+          <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+            {pushDeviceCount} جهاز · {friendPaired ? 'الصديق مربوط' : 'بدون صديق'}
+          </span>
+        </summary>
+
+        <div className="px-4 pb-4 space-y-3 border-t border-[var(--border-subtle)]/50 pt-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {monitoringStatus.lastCheckedAt ? (
               <span
-                className="hidden sm:flex text-[11px] text-[var(--text-muted)] tabular-nums items-center gap-1"
+                className="text-[11px] text-[var(--text-muted)] tabular-nums flex items-center gap-1"
                 title="وقت آخر فحص"
               >
                 <Clock className="h-3 w-3" />
-                {formatMonitoringTime(monitoringStatus.lastCheckedAt)}
+                آخر فحص {formatMonitoringTime(monitoringStatus.lastCheckedAt)}
+              </span>
+            ) : (
+              <span className="text-[11px] text-[var(--text-muted)]">جاهز للفحص</span>
+            )}
+            <button
+              type="button"
+              data-testid="monitoring-check-now-btn"
+              disabled={monitoringBusy || monitoringStatus.running}
+              onClick={() => void handleMonitoringCheckClick()}
+              className="px-3 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] text-[11px] font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+            >
+              {monitoringBusy || monitoringStatus.running ? (
+                <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5" />
+              )}
+              <span>{monitoringBusy || monitoringStatus.running ? 'جارٍ الفحص...' : 'فحص الآن'}</span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span
+              className={`rounded-full px-2.5 py-1 flex items-center gap-1.5 font-semibold ${
+                userPaired ? 'tone-emerald' : 'tone-amber'
+              }`}
+            >
+              {userPaired ? <UserRoundCheck className="h-3.5 w-3.5" /> : <UserRoundX className="h-3.5 w-3.5" />}
+              <span>حسابك: {userPaired ? 'مربوط' : 'غير مربوط'}</span>
+            </span>
+            <span
+              className={`rounded-full px-2.5 py-1 flex items-center gap-1.5 font-semibold ${
+                friendPaired ? 'tone-emerald' : 'tone-amber'
+              }`}
+            >
+              {friendPaired ? <UserRoundCheck className="h-3.5 w-3.5" /> : <UserRoundX className="h-3.5 w-3.5" />}
+              <span>الصديق: {friendPaired ? 'مربوط' : 'غير مربوط'}</span>
+            </span>
+            <span
+              className={`rounded-full px-2.5 py-1 flex items-center gap-1.5 font-semibold ${
+                pushDeviceCount > 0 ? 'tone-emerald' : 'border border-[var(--border-subtle)] text-[var(--text-muted)]'
+              }`}
+            >
+              <Smartphone className="h-3.5 w-3.5" />
+              <span>{pushDeviceCount} جهاز</span>
+            </span>
+            {pushStatus?.currentDeviceSubscribed === true && (
+              <span className="rounded-full px-2.5 py-1 flex items-center gap-1.5 font-semibold tone-emerald">
+                <Bell className="h-3.5 w-3.5" />
+                <span>الجهاز مفعّل</span>
               </span>
             )}
           </div>
-          <button
-            type="button"
-            data-testid="monitoring-check-now-btn"
-            disabled={monitoringBusy || monitoringStatus.running}
-            onClick={() => void handleMonitoringCheckClick()}
-            className="px-3 py-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface-elevated)] hover:bg-[var(--bg-surface-hover)] text-[11px] font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
-          >
-            {monitoringBusy || monitoringStatus.running ? (
-              <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <RefreshCw className="h-3.5 w-3.5" />
-            )}
-            <span>{monitoringBusy || monitoringStatus.running ? 'جارٍ الفحص...' : 'فحص الآن'}</span>
-          </button>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-          <span
-            className={`rounded-full px-2.5 py-1 flex items-center gap-1.5 font-semibold ${
-              userPaired ? 'tone-emerald' : 'tone-amber'
-            }`}
-          >
-            {userPaired ? <UserRoundCheck className="h-3.5 w-3.5" /> : <UserRoundX className="h-3.5 w-3.5" />}
-            <span>حسابك: {userPaired ? 'مربوط' : 'غير مربوط'}</span>
-          </span>
-          <span
-            className={`rounded-full px-2.5 py-1 flex items-center gap-1.5 font-semibold ${
-              friendPaired ? 'tone-emerald' : 'tone-amber'
-            }`}
-          >
-            {friendPaired ? <UserRoundCheck className="h-3.5 w-3.5" /> : <UserRoundX className="h-3.5 w-3.5" />}
-            <span>الصديق: {friendPaired ? 'مربوط' : 'غير مربوط'}</span>
-          </span>
-          <span
-            className={`rounded-full px-2.5 py-1 flex items-center gap-1.5 font-semibold ${
-              pushDeviceCount > 0 ? 'tone-emerald' : 'border border-[var(--border-subtle)] text-[var(--text-muted)]'
-            }`}
-          >
-            <Smartphone className="h-3.5 w-3.5" />
-            <span>{pushDeviceCount} جهاز</span>
-          </span>
-          {pushStatus?.currentDeviceSubscribed === true && (
-            <span className="rounded-full px-2.5 py-1 flex items-center gap-1.5 font-semibold tone-emerald">
-              <Bell className="h-3.5 w-3.5" />
-              <span>الجهاز مفعّل</span>
-            </span>
+          {monitoringStatus.lastError && (
+            <p className="rounded-lg border tone-red px-3 py-2 text-[11px] leading-relaxed">
+              {monitoringStatus.lastError}
+            </p>
+          )}
+
+          {!channelReady && (
+            <p className="rounded-lg border tone-amber px-3 py-2 text-[11px] leading-relaxed">
+              لا توجد قناة تنبيه جاهزة — اربط تيليجرام أو فعّل تنبيهات هذا الجهاز بالأسفل.
+            </p>
           )}
         </div>
+      </details>
 
-        {monitoringStatus.lastError && (
-          <p className="rounded-lg border tone-red px-3 py-2 text-[11px] leading-relaxed">
-            {monitoringStatus.lastError}
-          </p>
-        )}
-
-        {!channelReady && (
-          <p className="rounded-lg border tone-amber px-3 py-2 text-[11px] leading-relaxed">
-            لا توجد قناة تنبيه جاهزة — اربط تيليجرام أو فعّل تنبيهات هذا الجهاز بالأسفل.
-          </p>
-        )}
-      </section>
-
-      {/* 1. Weekly Solo XP Analytics + Day Navigator */}
-      <section className="rounded-2xl mizan-card p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* 1. Weekly Solo XP Analytics + Day Navigator (collapsed since hero already shows week chart) */}
+      <details className="rounded-2xl mizan-card overflow-hidden">
+        <summary className="px-4 py-3 flex flex-wrap items-center justify-between gap-2 cursor-pointer select-none">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-sm font-extrabold flex items-center gap-2">
               <BarChart3 className="h-4 w-4 text-[var(--tone-emerald-strong)]" />
-              <span>المذاكرة الأسبوعية</span>
+              <span>تفاصيل الأسبوع وتصفّح الأيام</span>
             </h2>
             {reportPreview && (
               <span className="px-2 py-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-elevated)] text-[11px] font-bold tabular-nums text-[var(--tone-emerald-strong)]">
@@ -867,6 +1034,10 @@ export function ReportsAndSettingsView({
               </span>
             )}
           </div>
+          <span className="text-[11px] text-[var(--text-muted)]">عرض / إخفاء</span>
+        </summary>
+        <div className="px-4 pb-4 space-y-3 border-t border-[var(--border-subtle)]/50 pt-3">
+          <div className="flex flex-wrap items-center justify-end gap-2">
 
           {onChangeReportDate && activeReportDate && (
             <div className="flex items-center gap-1 text-[11px]">
@@ -984,7 +1155,8 @@ export function ReportsAndSettingsView({
             );
           })}
         </div>
-      </section>
+        </div>
+      </details>
 
       {/* Historical Context Banner when viewing archived day */}
       {isViewingHistory && (
@@ -1106,7 +1278,7 @@ export function ReportsAndSettingsView({
                       className="px-2.5 py-1 rounded-lg border tone-emerald hover:brightness-105 text-[11px] font-bold flex items-center gap-1 transition"
                     >
                       <MessageCircle className="h-3 w-3" />
-                      <span>{friend.name}</span>
+                      <span>واتساب: {friend.name}</span>
                     </a>
                   ))}
                 </div>
@@ -1291,8 +1463,22 @@ export function ReportsAndSettingsView({
         </div>
       </details>
 
-      {/* 3. Telegram Pairing & Web Push */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 items-start gap-4">
+      {/* 3. Telegram Pairing & Web Push (clean collapsible block) */}
+      <details>
+        <summary className="rounded-2xl mizan-card px-4 py-3 text-sm font-extrabold flex items-center justify-between gap-2 cursor-pointer select-none">
+          <span className="flex items-center gap-2">
+            <KeyRound className="h-4 w-4 text-[var(--tone-blue-strong)]" />
+            <span>ربط تيليجرام وتنبيهات هذا الجهاز</span>
+          </span>
+          <span
+            className={`px-2.5 py-0.5 rounded-full border text-[11px] font-bold ${
+              userPaired && friendPaired ? 'tone-emerald' : 'tone-amber'
+            }`}
+          >
+            {userPaired && friendPaired ? 'مربوط ✓' : `${Number(userPaired) + Number(friendPaired)}/2 مربوط`}
+          </span>
+        </summary>
+      <div className="mt-3 grid grid-cols-1 lg:grid-cols-2 items-start gap-4">
         {/* Telegram Pairing */}
         <section className="rounded-2xl mizan-card p-4 space-y-3">
           <div className="flex flex-wrap items-start justify-between gap-2">
@@ -1702,12 +1888,13 @@ export function ReportsAndSettingsView({
           )}
         </section>
       </div>
+      </details>
 
       {/* 4. Settings Editor */}
       <details className="rounded-2xl mizan-card overflow-hidden">
         <summary className="px-4 py-3 text-sm font-extrabold flex items-center gap-2 cursor-pointer select-none">
           <Settings2 className="h-4 w-4 text-[var(--tone-emerald-strong)]" />
-          <span>إعدادات الموقع والصلاة والنوم</span>
+          <span>إعدادات الموقع، الصلاة، النوم والتقرير الليلي</span>
         </summary>
         <div className="px-4 pb-4">
           <SettingsEditorForm settings={settings} onSaveSettings={onSaveSettings} />
@@ -1715,12 +1902,12 @@ export function ReportsAndSettingsView({
       </details>
 
       {/* 5. Subjects & Habits Management */}
-      <details className="space-y-3">
+      <details>
         <summary className="rounded-2xl mizan-card px-4 py-3 text-sm font-extrabold flex items-center gap-2 cursor-pointer select-none">
           <Palette className="h-4 w-4 text-[var(--tone-purple-strong)]" />
           <span>إدارة المواد والعادات</span>
         </summary>
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="mt-3 grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* Subjects Manager */}
         <section className="rounded-2xl mizan-card p-4 space-y-3">
           <h2 className="text-sm font-extrabold flex items-center gap-2">

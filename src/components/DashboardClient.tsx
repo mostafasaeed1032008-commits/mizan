@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { BarChart3, CalendarDays, CheckSquare, Timer, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import {
   computeBlockSyncSummaries,
   computeFiveBlockSummaries,
@@ -13,6 +13,7 @@ import {
   stopwatchSessionsToCalendarSessions,
 } from '@/lib/calendar-sync';
 import { buildSubjectStudyBreakdown, deriveLiveReportPreview } from '@/lib/report-image';
+import { computeStreakSummary } from '@/lib/streak';
 import { addDaysToDateKey, addMonthsToDateKey, getCairoDateKey, getCairoSecondsOfDay, parseHHMM } from '@/lib/time';
 import {
   ApiClientError,
@@ -43,15 +44,23 @@ import {
 } from '@/lib/ui-types';
 import { isAndroidShell, readAndroidState, syncDayToAndroid } from '@/lib/android-bridge';
 import { findPendingPrayer } from '@/lib/prayer-gate';
+import { AchievementsView } from './AchievementsView';
+import { DayStrip } from './DayStrip';
 import { PrayerGate } from './PrayerGate';
 import { BlockModal, type BlockModalDraft } from './BlockModal';
 import { CalendarCanvas, type CalendarMode } from './CalendarCanvas';
 import { FocusOverlay } from './FocusOverlay';
 import { HabitsView } from './HabitsView';
+import '@/app/muhasaba.css';
+import { MuhasabaView } from './muhasaba/MuhasabaView';
+import { QuoteCard } from './QuoteCard';
 import { ReportShareCard } from './ReportShareCard';
 import { ReportsAndSettingsView } from './ReportsAndSettingsView';
+import { SleepRhythmCard } from './SleepRhythmCard';
 import { StickerAlbumModal, StickerRewardToast } from './StickerAlbumModal';
 import { StopwatchSidebar } from './StopwatchSidebar';
+import { TodayAgenda } from './TodayAgenda';
+import { TodayHero } from './TodayHero';
 import { TopStatusBar, type ActiveTab } from './TopStatusBar';
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
@@ -71,6 +80,54 @@ function pushErrorName(error: unknown): string {
 }
 
 const MONITORING_STATUS_STORAGE_KEY = 'mizan:monitoring-status:v1';
+
+const MOBILE_TABS: ReadonlyArray<{ tab: ActiveTab; label: string; ariaLabel?: string }> = [
+  { tab: 'calendar', label: 'اليوم' },
+  { tab: 'habits', label: 'العادات', ariaLabel: 'العادات والمهام' },
+  { tab: 'journal', label: 'المحاسبة', ariaLabel: 'المحاسبة اليومية والمعايير' },
+  { tab: 'achievements', label: 'الإنجازات', ariaLabel: 'الإنجازات والستيكرز' },
+  { tab: 'reports', label: 'التقارير', ariaLabel: 'التقارير والإعدادات' },
+];
+
+const MOBILE_TAB_ICONS: Record<ActiveTab, React.ReactNode> = {
+  calendar: (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="3.5" y="5" width="17" height="15" rx="3" />
+      <path d="M3.5 10h17M8 3v4M16 3v4" />
+      <circle cx="12" cy="15" r="1.4" fill="currentColor" stroke="none" />
+    </svg>
+  ),
+  focus: (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="12" cy="13" r="8" />
+      <path d="M12 9v4l2.5 1.5M9.5 3h5" />
+    </svg>
+  ),
+  habits: (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M8.5 12.5l2.5 2.5 4.5-5.5" />
+    </svg>
+  ),
+  journal: (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M5 4.5h11.5A2.5 2.5 0 0 1 19 7v12.5H7.5A2.5 2.5 0 0 1 5 17z" />
+      <path d="M9 9h6M9 13h6M9 17h3.5" />
+    </svg>
+  ),
+  reports: (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="4" y="12" width="4" height="8" rx="1" />
+      <rect x="10" y="6" width="4" height="14" rx="1" />
+      <rect x="16" y="9" width="4" height="11" rx="1" />
+    </svg>
+  ),
+  achievements: (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.2 1 5.9L12 17l-5.2 2.8 1-5.9-4.3-4.2 5.9-.9z" />
+    </svg>
+  ),
+};
 
 function readStoredMonitoringStatus(): MonitoringClientStatus {
   const empty: MonitoringClientStatus = {
@@ -233,6 +290,8 @@ export function DashboardClient() {
   const [milestonesBusy, setMilestonesBusy] = useState(false);
   const [recentStickerToast, setRecentStickerToast] = useState<EarnedStickerItem | null>(null);
   const [stickerAlbumOpen, setStickerAlbumOpen] = useState(false);
+  const [resolvedProblemsCount, setResolvedProblemsCount] = useState<number>(0);
+  const [muhasabaVisited, setMuhasabaVisited] = useState<boolean>(false);
   const stickerToastTimerRef = useRef<number | null>(null);
 
   const hasInitialSubjectChoiceRef = useRef(false);
@@ -531,6 +590,31 @@ export function DashboardClient() {
     return () => window.clearTimeout(t);
   }, [todayDateKey, fetchStopwatch, fetchHabits, fetchReportsAndSettings, fetchMilestones]);
 
+  // Lazy-load resolved sub-problems count only when Achievements opens (keeps Home boot fast).
+  useEffect(() => {
+    if (activeTab !== 'achievements' || muhasabaVisited) return;
+    let cancelled = false;
+    const controller = new AbortController();
+    const t = window.setTimeout(() => {
+      void fetch('/api/muhasaba/problems?archived=archived', { signal: controller.signal })
+        .then(async (res) => {
+          if (!res.ok || cancelled) return;
+          const data = (await res.json().catch(() => null)) as { resolvedCount?: number } | null;
+          if (!cancelled && typeof data?.resolvedCount === 'number') {
+            setResolvedProblemsCount(data.resolvedCount);
+          }
+        })
+        .catch(() => {
+          // Ignore 401/offline silently; MuhasabaView refreshes on open.
+        });
+    }, 0);
+    return () => {
+      cancelled = true;
+      controller.abort();
+      window.clearTimeout(t);
+    };
+  }, [activeTab, muhasabaVisited]);
+
   useEffect(() => {
     return () => {
       if (stickerToastTimerRef.current !== null) {
@@ -639,6 +723,9 @@ export function DashboardClient() {
     nowMs,
     serverClockOffsetMs
   );
+
+  // Single source of truth for study streak across Today, Agenda, DayStrip, and Achievements.
+  const streakSummary = computeStreakSummary(reportArchive, liveXpSeconds, todayDateKey);
 
   const authedApiJson = useCallback(
     async <T,>(url: string, init?: RequestInit): Promise<T> => {
@@ -1598,6 +1685,9 @@ export function DashboardClient() {
   const handleChangeTab = useCallback(
     (tab: ActiveTab) => {
       setActiveTab(tab);
+      if (tab === 'journal') {
+        setMuhasabaVisited(true);
+      }
       if (tab === 'reports') {
         void fetchReportPreviewOnly(todayDateKey);
         void fetchReportArchive();
@@ -1825,9 +1915,22 @@ export function DashboardClient() {
       ? JSON.stringify({
           date: todayDateKey,
           prayers: todayPrayerDay.prayers,
+          sunrise: todayPrayerDay.prayers.sunrise,
           wakeMin: todayPrayerDay.wakeMin,
           excused: todayPrayerDay.isExcused,
           done: todayHabits.filter((h) => h.category === 'prayer' && h.completed).map((h) => h.key),
+          // Lets the Android shell fetch the exact same official times (location,
+          // calculation method and offsets) as this web app.
+          prayerConfig: settings
+            ? {
+                lat: settings.lat,
+                lng: settings.lng,
+                method: settings.prayerMethod,
+                cityName: settings.cityName,
+                globalOffsetMin: settings.globalOffsetMin,
+                offsets: settings.prayerOffsetsJson,
+              }
+            : undefined,
         })
       : null;
 
@@ -1888,8 +1991,8 @@ export function DashboardClient() {
         onSubmitExcuse={handleSubmitExcuse}
       />
 
-      {/* Mobile Compact Sticky Stopwatch Bar (hidden on read-only review tabs) */}
-      {activeTab !== 'focus' && activeTab !== 'reports' && (
+      {/* Mobile Compact Sticky Stopwatch Bar (only on secondary habits tab) */}
+      {activeTab === 'habits' && (
         <StopwatchSidebar
           variant="mobile-bar"
           snapshot={stopwatch}
@@ -1938,15 +2041,83 @@ export function DashboardClient() {
       )}
 
       {/* Main Content */}
-      <main className="flex-1 max-w-[1600px] w-full mx-auto px-3 sm:px-5 py-4 pb-24 md:pb-8">
-        {/* Desktop Calendar-First (75% Calendar + 25% Sticky Sidebar) */}
-        {(activeTab === 'calendar' || activeTab === 'focus') && (
+      <main className="mz-main flex-1">
+        {activeTab === 'calendar' && (
+          <div className="mz-today-sheet">
+            <TodayHero
+              dateKey={todayDateKey}
+              prayerDay={todayPrayerDay}
+              habits={todayHabits}
+              nowMs={effectiveNowMs}
+              liveXpSeconds={liveXpSeconds}
+              dailyXpTargetMin={stopwatch?.dailyXpTargetMin ?? settings?.dailyXpTargetMin ?? 360}
+              streakDays={streakSummary.currentStreak}
+              bestStreakDays={streakSummary.bestStreak}
+              isRunning={isStopwatchRunning}
+              isLocked={isLocked}
+              busy={stopwatchBusy}
+              subjects={subjects}
+              selectedSubjectId={selectedSubjectId}
+              activeSession={stopwatch?.activeSession ?? null}
+              subjectBreakdown={subjectBreakdown}
+              onSelectSubject={handleSelectSubject}
+              onStart={() => void handleStartStopwatch()}
+              onPause={() => void handlePauseStopwatch()}
+            />
+
+            <TodayAgenda
+              todayDateKey={todayDateKey}
+              prayerDay={todayPrayerDay}
+              habits={todayHabits}
+              calendarData={calendarData}
+              subjects={subjects}
+              loading={calendarLoading}
+              isStopwatchLocked={isLocked}
+              stopwatchBusy={stopwatchBusy}
+              nowMs={effectiveNowMs}
+              liveXpSeconds={liveXpSeconds}
+              streakDays={streakSummary.currentStreak}
+              bestStreakDays={streakSummary.bestStreak}
+              activeSession={stopwatch?.activeSession ?? null}
+              onStartNow={handleStartNow}
+              startNowBusy={startNowBusy}
+              onOpenCreateBlock={handleOpenCreateBlock}
+              onOpenEditBlock={handleOpenEditBlock}
+              onQuickStartBlock={handleQuickStartBlock}
+              onPauseStopwatch={handlePauseFromCalendar}
+            />
+
+            <SleepRhythmCard
+              fajrMin={todayPrayerDay?.prayers.fajr ?? null}
+              wakeOffsetMin={settings?.wakeOffsetMin ?? 20}
+              sleepTargetMin={settings?.sleepTargetMin ?? 450}
+              nowMs={effectiveNowMs}
+              onSaveSettings={handleSaveSettings}
+            />
+          </div>
+        )}
+
+        {activeTab === 'focus' && (
           <>
-            <div
-              className={`${
-                activeTab === 'focus' ? 'hidden lg:grid' : 'grid'
-              } grid-cols-1 lg:grid-cols-[320px_minmax(0,1fr)] gap-4 items-start`}
-            >
+            <div className="mb-2">
+              <QuoteCard />
+            </div>
+
+            {todayHabits && (
+              <DayStrip
+                habits={todayHabits}
+                studySeconds={liveXpSeconds}
+                streakDays={streakSummary.currentStreak}
+                onToggle={(habitId, completed) => toggleTodayHabit(habitId, completed)}
+              />
+            )}
+          </>
+        )}
+
+        {/* Focus Tab: Full Stopwatch + Calendar layout */}
+        {activeTab === 'focus' && (
+          <>
+            <div className="hidden lg:grid grid-cols-1 lg:grid-cols-[320px_minmax(0,1fr)] gap-4 items-start">
               <CalendarCanvas
                 mode={calendarMode}
                 selectedDateKey={selectedDateKey}
@@ -1968,7 +2139,7 @@ export function DashboardClient() {
                 onPauseStopwatch={handlePauseFromCalendar}
               />
 
-              <div className="hidden lg:block lg:order-first lg:z-40 lg:sticky lg:top-24 lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto mizan-scroll">
+              <div className="hidden lg:block lg:order-first lg:z-20 lg:sticky lg:top-[122px] lg:max-h-[calc(100vh-8.25rem)] lg:overflow-y-auto mizan-scroll">
                 <StopwatchSidebar
                   variant="sidebar"
                   snapshot={stopwatch}
@@ -2096,53 +2267,45 @@ export function DashboardClient() {
             onDisableWebPush={handleDisableWebPush}
           />
         )}
+
+        {(activeTab === 'journal' || muhasabaVisited) && (
+          <div hidden={activeTab !== 'journal'}>
+            <MuhasabaView
+              todayDateKey={todayDateKey}
+              onResolvedCountChange={setResolvedProblemsCount}
+            />
+          </div>
+        )}
+
+        {activeTab === 'achievements' && (
+          <AchievementsView
+            reportArchive={reportArchive}
+            milestonesState={milestonesState}
+            liveXpSeconds={liveXpSeconds}
+            todayDateKey={todayDateKey}
+            streakDays={streakSummary.currentStreak}
+            bestStreakDays={streakSummary.bestStreak}
+            resolvedProblemsCount={resolvedProblemsCount}
+            onOpenAlbum={() => setStickerAlbumOpen(true)}
+          />
+        )}
       </main>
 
       {/* Mobile Bottom Navigation Tabs */}
-      <nav
-        aria-label="التنقل السفلي للهاتف"
-        className="mobile-dock md:hidden fixed bottom-3 inset-x-3 z-30 grid grid-cols-4 gap-1 rounded-[26px] border border-[var(--border-strong)] bg-[var(--bg-surface)]/90 p-1.5 backdrop-blur-xl"
-      >
-        <button
-          type="button"
-          onClick={() => handleChangeTab('calendar')}
-          className={`rounded-2xl py-2 flex flex-col items-center gap-0.5 text-[11px] font-bold cursor-pointer ${
-            activeTab === 'calendar' ? 'nav-active' : 'text-[var(--text-muted)]'
-          }`}
-        >
-          <CalendarDays className="h-4 w-4" />
-          <span>الكالندر</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => handleChangeTab('focus')}
-          className={`rounded-2xl py-2 flex flex-col items-center gap-0.5 text-[11px] font-bold cursor-pointer ${
-            activeTab === 'focus' ? 'nav-active' : 'text-[var(--text-muted)]'
-          }`}
-        >
-          <Timer className="h-4 w-4" />
-          <span>العدّاد</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => handleChangeTab('habits')}
-          className={`rounded-2xl py-2 flex flex-col items-center gap-0.5 text-[11px] font-bold cursor-pointer ${
-            activeTab === 'habits' ? 'nav-active' : 'text-[var(--text-muted)]'
-          }`}
-        >
-          <CheckSquare className="h-4 w-4" />
-          <span>العادات</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => handleChangeTab('reports')}
-          className={`rounded-2xl py-2 flex flex-col items-center gap-0.5 text-[11px] font-bold cursor-pointer ${
-            activeTab === 'reports' ? 'nav-active' : 'text-[var(--text-muted)]'
-          }`}
-        >
-          <BarChart3 className="h-4 w-4" />
-          <span>التقارير</span>
-        </button>
+      <nav aria-label="التنقل السفلي للهاتف" className="mz-dock">
+        {MOBILE_TABS.map((item) => (
+          <button
+            key={item.tab}
+            type="button"
+            onClick={() => handleChangeTab(item.tab)}
+            aria-label={item.ariaLabel}
+            aria-current={activeTab === item.tab ? 'page' : undefined}
+            className={activeTab === item.tab ? 'is-active' : ''}
+          >
+            {MOBILE_TAB_ICONS[item.tab]}
+            <span>{item.label}</span>
+          </button>
+        ))}
       </nav>
 
       {/* Block Create / Edit Modal */}
@@ -2178,7 +2341,7 @@ export function DashboardClient() {
             aria-label="اسكرين التقرير اليومي"
             data-testid="report-screenshot-modal"
             onClick={() => setReportModalOpen(false)}
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm overflow-y-auto"
+            className="fixed inset-0 z-[90] flex items-center justify-center bg-black/75 p-4 pb-8 backdrop-blur-sm overflow-y-auto"
           >
             <div
               onClick={(e) => e.stopPropagation()}

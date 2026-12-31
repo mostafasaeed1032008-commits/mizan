@@ -34,6 +34,7 @@ cp .env.example .env.local
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Supabase publishable key; never put a service-role key in the browser or Android app |
 | `NEXT_PUBLIC_SUPABASE_AUTH_ENABLED` | Set to `true` with `MIZAN_AUTH_PROVIDER=supabase` to show email OTP login |
 | `SUPABASE_SERVICE_ROLE_KEY` | Server-only key used by `/api/v1/sync/push` and `/api/v1/sync/ack`; never expose it to the browser or APK |
+| `NEXT_PUBLIC_APP_URL` | Optional public HTTPS app URL used for Telegram WebApp buttons (falls back to `VERCEL_URL`) |
 | `CRON_SECRET` | Secret token verified via `Authorization: Bearer <CRON_SECRET>` on `/api/cron/monitor` |
 | `TELEGRAM_BOT_TOKEN` | Bot token from `@BotFather` |
 | `TELEGRAM_WEBHOOK_SECRET` | Secret verified via `X-Telegram-Bot-Api-Secret-Token` header on `/api/telegram/webhook` |
@@ -89,15 +90,30 @@ npx playwright test          # E2E smoke suite against production server
 
 ---
 
-## 3. Production Deployment Checklist (Vercel + Neon + Telegram + cron-job.org)
+## 3. Mizan Muhasaba Engine (المرحلة 1–4)
+
+The app now includes the unified **Mizan Muhasaba Engine** (see `mizan-muhasaba-system.md`, spec `docs/superpowers/specs/2026-12-30-mizan-muhasaba-engine-design.md`, plan `docs/superpowers/plans/2026-12-30-mizan-muhasaba-phase1-plan.md`):
+
+- **Daily Muhasaba (`المحاسبة` tab):** logical Fajr-to-Fajr Cairo day, journal draft, prompt + copy, strict AI JSON evaluation, 3-tap minimal check-in, sub-problems with auto-archive on resolve, legacy `localStorage` import banner.
+- **Standards & circles:** 7 standards (`worship`, `character`, `social`, `study`, `income`, `health`, `self_control`) and 25 branches seeded idempotently; editable titles/description/archive, immutable `slug`. Averages exclude `unmentioned`/`not_applicable`; no fake scores for minimal days.
+- **Strategies & notes:** `muhasaba_strategies` + `muhasaba_strategy_notes` with Markdown and `[[wikilinks]]`/backlinks.
+- **Consequences & Telegram:** `urge_events`, `consequence_state`, `friend_alert_events`, Dead-Man's Switch, 72h Anti-Disarm, single-bot journal prompt/minimal check-in/friend alerts in `monitoring-engine.ts` + `telegram.ts`.
+- **Mobile bridge (Neon-only):** `/api/v1/mobile/{pair/code,pair,devices,devices/[id],policy,events}` — Bearer device auth via `mobile-auth.ts`, single round-trip events with `mobile_applied_ops` idempotency, `platform: 'android' | 'windows'`, `mobile_daily_telemetry` PK `(date, device_id)`.
+- **Yearly summary:** `/api/muhasaba/yearly` + `YearlySummaryTab`.
+
+Database migrations are additive and idempotent in `drizzle/0003_muhasaba_phase1.sql` and `drizzle/0004_muhasaba_phases2_4.sql` (already applied to the owner's Neon DB: 7 standards, 25 branches, `consequence_state` singleton). On a fresh database apply them in order (or run `npx drizzle-kit push`) after the base schema. Never run destructive migrations against production.
+
+---
+
+## 4. Production Deployment Checklist (Vercel + Neon + Telegram + cron-job.org)
 
 ### Step A: Neon Postgres
 1. Create a free Neon Postgres project and copy its connection string into `DATABASE_URL`.
-2. Push the Drizzle schema:
+2. Push the Drizzle schema (or apply `drizzle/0001` → `0004` in order):
    ```bash
    DATABASE_URL="postgres://..." npx drizzle-kit push
    ```
-   *(Initial app settings, 5 default subjects, and 16 private daily habits — including breakfast, lunch, and dinner — seed idempotently on first authenticated request.)*
+   *(Initial app settings, 5 default subjects, and 16 private daily habits — including breakfast, lunch, and dinner — seed idempotently on first authenticated request. Muhasaba standards/branches seed via `ensureMuhasabaSeeded` / `drizzle/0003_muhasaba_phase1.sql`.)*
 
 ### Step B: Vercel Deployment
 1. Import the repository into Vercel (set Root Directory to `accountability-app` if deploying from the parent repository).

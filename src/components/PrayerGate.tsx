@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { isAndroidShell } from '@/lib/android-bridge';
 import type { PendingPrayer } from '@/lib/prayer-gate';
 
@@ -37,6 +37,7 @@ export function PrayerGate({
   );
   const [snoozedUntil, setSnoozedUntil] = useState(0);
   const pausedOnce = useRef(false);
+  const duskId = `mz-dusk-${useId().replace(/:/g, '')}`;
   const visible = !off && nowMs >= snoozedUntil;
 
   useEffect(() => {
@@ -54,28 +55,42 @@ export function PrayerGate({
       aria-modal="true"
       aria-labelledby="prayer-gate-title"
       data-testid="prayer-gate"
-      className="focus-stage fixed inset-0 z-[70] flex flex-col items-center justify-center gap-5 p-6 text-center text-slate-50"
+      className="focus-stage mz-night mz-prayer-gate"
     >
-      <span className="text-6xl" aria-hidden="true">🕌</span>
-      <h2 id="prayer-gate-title" className="text-3xl font-black">
+      <svg
+        className="mz-prayer-arch"
+        viewBox="0 0 300 340"
+        preserveAspectRatio="xMidYMid meet"
+        aria-hidden="true"
+      >
+        <defs>
+          <linearGradient id={duskId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="#27345f" />
+            <stop offset="42%" stopColor="#4b4a7c" />
+            <stop offset="76%" stopColor="#a87b82" />
+            <stop offset="100%" stopColor="#e6a878" />
+          </linearGradient>
+        </defs>
+        <path
+          d="M150 8 C186 52 262 90 268 168 L268 332 L32 332 L32 168 C38 90 114 52 150 8 Z"
+          fill={`url(#${duskId})`}
+        />
+      </svg>
+
+      <h2 id="prayer-gate-title" className="mz-prayer-title">
         وقت صلاة {prayer.label}
       </h2>
-      <p className="max-w-xs text-sm text-slate-300">
-        العدّاد واقف. قوم صلّي، ولما تخلص أكّد وكمّل يومك.
-      </p>
-      <button
-        type="button"
-        onClick={() => void onPrayed()}
-        className="nav-active w-full max-w-xs rounded-full py-4 text-lg font-black cursor-pointer"
-      >
+      <p className="mz-prayer-sub">العداد واقف. صلّي، وبعدها كمّل يومك.</p>
+
+      <button type="button" onClick={() => void onPrayed()} className="mz-prayer-btn">
         صلّيت الحمد لله
       </button>
       <button
         type="button"
         onClick={() => setSnoozedUntil(Date.now() + SNOOZE_MS)}
-        className="text-xs text-slate-400 underline cursor-pointer"
+        className="mz-prayer-snooze"
       >
-        ظرف طارئ: افتح 5 دقايق
+        فكرني بعد 5 دقايق
       </button>
     </div>
   );

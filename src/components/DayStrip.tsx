@@ -11,10 +11,12 @@ const MEAL_ICONS: Record<string, string> = { meal_breakfast: '🍳', meal_lunch:
 export function DayStrip({
   habits,
   studySeconds,
+  streakDays,
   onToggle,
 }: {
   habits: DailyHabitItem[];
   studySeconds: number;
+  streakDays?: number;
   onToggle: (habitId: string, completed: boolean) => Promise<void>;
 }) {
   const [phone, setPhone] = useState<AndroidState | null>(null);
@@ -32,19 +34,20 @@ export function DayStrip({
   const prayers = habits.filter((h) => h.category === 'prayer');
   const meals = habits.filter((h) => h.key.startsWith('meal_'));
   const chip =
-    'shrink-0 flex items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2 text-xs font-bold';
+    'shrink-0 flex items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-1.5 text-xs font-bold shadow-xs';
 
   return (
-    <div data-testid="day-strip" className="mizan-scroll mb-3 flex gap-2 overflow-x-auto pb-1">
+    <div data-testid="day-strip" className="mizan-scroll mb-3 flex items-center gap-2 overflow-x-auto pb-1">
       <XpChip
         refreshKey={`${habits.filter((h) => h.completed).length}-${Math.floor(studySeconds / 300)}`}
+        streakDays={streakDays}
       />
       <div className={chip}>
-        📚 مذاكرة <span className="tabular-nums">{formatSecondsToHHMM(studySeconds)}</span>
+        📚 مذاكرة <span className="mz-num">{formatSecondsToHHMM(studySeconds)}</span>
       </div>
       <div className={chip}>
         🕌 صلاة{' '}
-        <span className="tabular-nums">
+        <span className="mz-num">
           {prayers.filter((h) => h.completed).length}/{prayers.length}
         </span>
       </div>
@@ -59,7 +62,11 @@ export function DayStrip({
               aria-pressed={meal.completed}
               title={meal.title}
               onClick={() => void onToggle(meal.id, !meal.completed)}
-              className={`h-8 w-8 rounded-full cursor-pointer ${meal.completed ? 'nav-active' : 'bg-[var(--bg-surface-elevated)] grayscale'}`}
+              className={`h-7 w-7 rounded-full cursor-pointer transition ${
+                meal.completed
+                  ? 'nav-active shadow-xs'
+                  : 'bg-[var(--bg-surface-elevated)] grayscale hover:grayscale-0'
+              }`}
             >
               {MEAL_ICONS[meal.key] ?? '🍽️'}
             </button>
@@ -67,9 +74,9 @@ export function DayStrip({
         </div>
       )}
       {phone && (
-        <button type="button" onClick={openAndroidSettings} className={`${chip} cursor-pointer`}>
+        <button type="button" onClick={openAndroidSettings} className={`${chip} cursor-pointer hover:bg-[var(--bg-surface-hover)] transition`}>
           📱 سوشيال{' '}
-          <span className="tabular-nums">
+          <span className="mz-num">
             {Math.floor(phone.socialUsedSec / 60)}/{Math.round(phone.socialLimitSec / 60)} د
           </span>
           ⚙️

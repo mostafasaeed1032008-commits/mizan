@@ -3,9 +3,15 @@ import { and, eq, isNull, lte, or } from 'drizzle-orm';
 import {
   appSettings,
   calendarBlocks,
+  consequenceState,
+  dailyMuhasabaReports,
   dailyReports,
+  friendAlertEvents,
   getDb,
   monitoringState,
+  muhasabaBranches,
+  muhasabaBranchScores,
+  muhasabaStandards,
   neglectLogs,
   prayerDays,
   studySessions,
@@ -13,6 +19,14 @@ import {
   type Database,
 } from '@/db';
 import { ensureSeeded } from '@/db/seed';
+import {
+  applyMaturedRuleChanges,
+  ensureConsequenceState,
+  recordUrgeEvent,
+} from './muhasaba/consequences';
+import { resolveMuhasabaDateKey } from './muhasaba/day-key';
+import { saveMinimalCheckin, upsertMuhasabaDraft } from './muhasaba/engine';
+import { computeDayEvaluationSummary, isMinimalDayWithinWeeklyCap } from './muhasaba/scoring';
 import { createCalendarBlock, expandRecurringBlocksForDate } from './calendar-service';
 import {
   applyShiftedDayToPrayerDay,
@@ -47,13 +61,26 @@ import {
 } from './stopwatch-service';
 import {
   answerTelegramCallbackQuery,
+  buildCompanionMenuKeyboard,
+  buildFriendAlertKeyboard,
+  buildMinimalCheckinKeyboard,
   buildRunawayPingKeyboard,
   buildStrictPingKeyboard,
+  editMessageReplyMarkup,
+  pickMotivationMessage,
   sendTelegramMessage,
   sendTelegramPhoto,
   type TelegramInlineKeyboardMarkup,
   type TelegramUpdate,
 } from './telegram';
+
+function resolveTelegramWebAppUrl(): string | null {
+  const raw =
+    process.env.NEXT_PUBLIC_APP_URL?.trim() ||
+    (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL.trim()}` : '');
+  if (!raw || !raw.startsWith('https://')) return null;
+  return raw.replace(/\/+$/, '');
+}
 import {
   addDaysToDateKey,
   cairoDateTimeToUtc,
@@ -87,6 +114,9 @@ export interface MonitoringContext {
   pingBlockCode: BlockCode | null;
   awaitingExcuseReason: boolean;
   excusePromptSentAt: Date | null;
+  awaitingMuhasabaJournal?: boolean;
+  muhasabaPromptSentAt?: Date | null;
+  legacyFriendAlertsEnabled?: boolean;
   cooldownUntil: Date | null;
   breakUntil: Date | null;
   lastRunawayPingAt: Date | null;
@@ -169,6 +199,31 @@ export interface MonitoringDeps {
   }>;
   replyWithReportPhoto?: (input: { chatId: string; dateKey: string }) => Promise<void>;
   replyWithStatusSummary?: (input: { chatId: string; now: Date }) => Promise<void>;
+  /** Phase 2 unified bot hooks (optional for backward compatibility with legacy unit tests). */
+  handleFriendAlertAction?: (input: {
+    action: 'fr_ok' | 'fr_nr' | 'fr_sc' | 'fr_ac';
+    alertId: string;
+    chatId: string;
+    messageId?: number;
+    now: Date;
+  }) => Promise<{ replyText: string; callbackText: string; clearKeyboard?: boolean }>;
+  disconnectFriendPartner?: (input: { chatId: string; now: Date }) => Promise<void>;
+  recordTelegramUrgeInterrupt?: (input: { now: Date }) => Promise<void>;
+  startMuhasabaJournalPrompt?: (now: Date) => Promise<void>;
+  clearMuhasabaJournalPrompt?: () => Promise<void>;
+  appendMuhasabaJournalFromBot?: (input: { text: string; now: Date }) => Promise<void>;
+  saveMinimalCheckinFromBot?: (input: {
+    prayers: 'done' | 'partial' | 'missed';
+    workOrStudy: 'done' | 'little' | 'no';
+    now: Date;
+  }) => Promise<void>;
+  persistFriendDeliveryError?: (input: {
+    dateKey: string;
+    error: string;
+    httpStatus?: number | null;
+    now: Date;
+  }) => Promise<void>;
+  checkDeadManSwitch?: (now: Date) => Promise<void>;
 }
 
 export type MonitorTickAction =
@@ -216,6 +271,9 @@ export interface TestMonitoringOverrides {
   pingBlockCode?: BlockCode | null;
   awaitingExcuseReason?: boolean;
   excusePromptSentAt?: Date | null;
+  awaitingMuhasabaJournal?: boolean;
+  muhasabaPromptSentAt?: Date | null;
+  legacyFriendAlertsEnabled?: boolean;
   cooldownUntil?: Date | null;
   breakUntil?: Date | null;
   lastRunawayPingAt?: Date | null;
@@ -315,8 +373,11 @@ export async function evaluateMonitoringTick(
         autoPausedAtReport: autoPaused,
       });
       messageId = delivery.primaryMessageId;
-    } else {
+    } else if (ctx.legacyFriendAlertsEnabled !== false) {
       messageId = await deps.sendFriend(text);
+    } else {
+      // Phase 2 default: nightly study report stays private to owner (no auto-send to friend).
+      messageId = await deps.sendUser(text);
     }
     if (messageId !== null) {
       await deps.saveReportTelegramMessageId({ dateKey, messageId });
@@ -324,7 +385,7 @@ export async function evaluateMonitoringTick(
 
     if (autoPaused) {
       await deps.sendUser(
-        '⏸ تم إيقاف العداد تلقائياً عند موعد التقرير الليلي وإرسال التقرير لصديقك.'
+        '⏸ تم إيقاف العداد تلقائياً عند موعد التقرير الليلي وحفظه في أرشيفك.'
       );
     }
 
@@ -424,7 +485,9 @@ export async function evaluateMonitoringTick(
     const elapsedPingMs = now.getTime() - ctx.pingSentAt.getTime();
     if (elapsedPingMs >= ESCALATION_THRESHOLD_MS) {
       const escalatedBlockCode = ctx.pingBlockCode ?? effectiveWindow.blockCode;
-      const friendAlerted = escalatedBlockCode === 'block_1';
+      // Phase 2: legacy block_1 friend alerts are disabled by default (Dead-Man replaces them).
+      const friendAlerted =
+        Boolean(ctx.legacyFriendAlertsEnabled) && escalatedBlockCode === 'block_1';
       const minutesMissed = Math.max(15, Math.floor(elapsedPingMs / 60_000));
 
       await deps.insertNeglect({
@@ -524,9 +587,139 @@ export async function handleTelegramUpdate(
 
   if (update.callback_query) {
     const query = update.callback_query;
-    const chatId = query.message ? String(query.message.chat.id) : String(query.from.id);
+    const fromId = String(query.from.id);
+    const chatId = query.message ? String(query.message.chat.id) : fromId;
+    const action = query.data ?? '';
+
+    // 1. Route friend callbacks BEFORE owner check and ABOVE reportAlreadySent.
+    // Anti-spoofing: require BOTH query.from.id AND message.chat.id === friendTelegramChatId.
+    const friendCallbackMatch = /^(fr_ok|fr_nr|fr_sc|fr_ac):([A-Za-z0-9_-]{1,36})$/.exec(action);
+    if (friendCallbackMatch) {
+      if (
+        !ctx.friendTelegramChatId ||
+        chatId !== ctx.friendTelegramChatId ||
+        fromId !== ctx.friendTelegramChatId
+      ) {
+        return;
+      }
+      const frAction = friendCallbackMatch[1] as 'fr_ok' | 'fr_nr' | 'fr_sc' | 'fr_ac';
+      const alertId = friendCallbackMatch[2];
+      if (deps.handleFriendAlertAction) {
+        const res = await deps.handleFriendAlertAction({
+          action: frAction,
+          alertId,
+          chatId,
+          messageId: query.message?.message_id,
+          now,
+        });
+        await deps.answerCallback(query.id, res.callbackText);
+        if (res.clearKeyboard && query.message?.message_id) {
+          await editMessageReplyMarkup(chatId, query.message.message_id, null).catch(() => {});
+        }
+        if (res.replyText) {
+          await deps.sendDirectMessage(chatId, res.replyText);
+        }
+      } else if (frAction === 'fr_sc') {
+        await deps.answerCallback(query.id, 'اسكريبت المكالمة');
+        await deps.sendDirectMessage(
+          chatId,
+          [
+            '📞 اسكريبت 3 دقايق (صفر وعظ، صفر تحقيق):',
+            '1) «النظام بعتلي إن بقالك يومين منشغل عن متابعتك. إيه أكتر حاجة شاغلاك اليومين دول؟»',
+            '2) «من غير تفاصيل — إيه خطوة صغيرة واحدة هتعملها خلال 24 ساعة عشان ترجع؟»',
+          ].join('\n')
+        );
+      } else {
+        await deps.answerCallback(query.id, 'تم التسجيل ✓');
+      }
+      return;
+    }
 
     if (!ctx.userTelegramChatId || chatId !== ctx.userTelegramChatId) {
+      return;
+    }
+
+    // Companion + late-night Muhasaba/urge buttons stay usable even AFTER reportAlreadySent.
+    if (action === 'menu_status') {
+      await deps.answerCallback(query.id, '📊 جاري عرض حالة اليوم...');
+      if (deps.replyWithStatusSummary) {
+        await deps.replyWithStatusSummary({ chatId, now });
+      }
+      return;
+    }
+    if (action === 'menu_report') {
+      await deps.answerCallback(query.id, '🖼 جاري تجهيز اسكرين التقرير...');
+      if (deps.replyWithReportPhoto) {
+        await deps.replyWithReportPhoto({ chatId, dateKey: ctx.dateKey });
+      }
+      return;
+    }
+    if (action === 'menu_motivate') {
+      await deps.answerCallback(query.id, '💪 يلا بينا!');
+      await deps.sendUser(
+        pickMotivationMessage(now.getTime()),
+        buildCompanionMenuKeyboard(resolveTelegramWebAppUrl())
+      );
+      return;
+    }
+    if (action === 'mu_urge') {
+      // 1-tap physical interrupt ONLY — no 3-min server timer, no forced return to screen.
+      if (deps.recordTelegramUrgeInterrupt) {
+        await deps.recordTelegramUrgeInterrupt({ now });
+      }
+      await deps.answerCallback(query.id, 'قوم حالًا — سيب الموبايل!');
+      await deps.sendUser(
+        [
+          '⚡ اقطع اللحظة دلوقتي — متجادلش الفكرة جوه دماغك:',
+          '1) قوم اقف فورًا.',
+          '2) اخرج بره الأوضة واغسل وشك بمية ساقعة أو اتوضّى.',
+          '3) سيب الموبايل 5 دقايق كاملة — مش محتاج ترجع تبص للشاشة.',
+        ].join('\n')
+      );
+      return;
+    }
+    if (action === 'mu_journal') {
+      // Mutually exclusive with awaitingExcuseReason.
+      if (deps.startMuhasabaJournalPrompt) {
+        await deps.startMuhasabaJournalPrompt(now);
+      }
+      await deps.answerCallback(query.id, 'اكتب تدوينك دلوقتي');
+      await deps.sendUser(
+        '⚖️ اكتب تدوينك الآن في رسالة نصية (سيُلحق بمسودة اليوم بأمان بدون مسح أي درجات سابقة). المهلة 15 دقيقة.'
+      );
+      return;
+    }
+    if (action === 'mu_sleep') {
+      await deps.answerCallback(query.id, 'تصبح على خير 🌙');
+      await deps.sendUser(
+        '🌙 وضع النوم: سيب الموبايل على الشاحن بره السرير (مفيش عقوبة على النوم المتأخر — فقط تذكير لطيف لتهدئة يومك). تصبح على خير!'
+      );
+      return;
+    }
+    if (action === 'mu_minimal') {
+      await deps.answerCallback(query.id, '⚡ يوم حد أدنى (30ث)');
+      await deps.sendUser(
+        '⚡ اختار حالتك اليوم (لن تُلفَّق أي درجات 10/10 — الفروع تبقى غير مقيّمة —):',
+        buildMinimalCheckinKeyboard()
+      );
+      return;
+    }
+    if (action.startsWith('mu_mp:') || action.startsWith('mu_mw:') || action === 'mu_min_save') {
+      if (action === 'mu_min_save') {
+        if (deps.saveMinimalCheckinFromBot) {
+          await deps.saveMinimalCheckinFromBot({
+            prayers: 'done',
+            workOrStudy: 'done',
+            now,
+          });
+        }
+        await deps.answerCallback(query.id, '✅ تم حفظ يوم الحد الأدنى');
+        await deps.sendUser(
+          '✅ تم تسجيل يوم الحد الأدنى في ميزان (خاص بيك 100% — تبقى الفروع «—» بدون درجات وهمية).'
+        );
+      } else {
+        await deps.answerCallback(query.id, 'تم الاختيار ✓ — اضغط حفظ الحد الأدنى');
+      }
       return;
     }
 
@@ -535,7 +728,6 @@ export async function handleTelegramUpdate(
       return;
     }
 
-    const action = query.data ?? '';
     switch (action) {
       case 'start_study': {
         try {
@@ -655,7 +847,8 @@ export async function handleTelegramUpdate(
         if (alreadyUser || alreadyFriend) {
           await deps.sendDirectMessage(
             chatId,
-            '👋 أهلاً بك في بوت ميزان! الحساب مربوط ويعمل بنجاح.\n\nالأوامر المتاحة:\n• /today أو /report — إرسال اسكرين وتقرير اليوم\n• /yesterday — إرسال اسكرين وتقرير الأمس\n• /status — ملخص ساعات اليوم الحالي'
+            '👋 أهلاً بيك يا صديقي في بوت ميزان! الحساب مربوط وشغّال تمام.\n\nالأوامر السريعة: /menu • /today • /yesterday • /status • /motivate\nأو اختار من الأزرار تحت 👇',
+            alreadyUser ? buildCompanionMenuKeyboard(resolveTelegramWebAppUrl()) : undefined
           );
         } else {
           await deps.sendDirectMessage(
@@ -670,16 +863,25 @@ export async function handleTelegramUpdate(
         await deps.bindTelegramChat({ role: 'user', chatId });
         await deps.sendDirectMessage(
           chatId,
-          '✅ تم ربط حسابك الشخصي بنجاح! ستصلك تنبيهات المذاكرة واسكرينات التقارير التلقائية هنا.\n\nيمكنك أيضاً استخدام: /today ، /yesterday ، /status'
+          '✅ تم ربط حسابك الشخصي بنجاح! أنا صاحبك في ميزان — هتلاقيني دايمًا معاك لتنبيهات المذاكرة، تقارير اليوم، والتشجيع.\n\nجرّب الأزرار تحت دلوقتي 👇',
+          buildCompanionMenuKeyboard(resolveTelegramWebAppUrl())
         );
         return;
       }
 
       if (ctx.pairTokenFriend && constantTimeCompare(token, ctx.pairTokenFriend)) {
+        // Hard-reject self-pairing: user and friend must NEVER share the same chat_id.
+        if (ctx.userTelegramChatId && chatId === ctx.userTelegramChatId) {
+          await deps.sendDirectMessage(
+            chatId,
+            '❌ لا يمكن ربط نفس حساب تيليجرام كحساب المستخدم وحساب الصديق معًا.'
+          );
+          return;
+        }
         await deps.bindTelegramChat({ role: 'friend', chatId });
         await deps.sendDirectMessage(
           chatId,
-          '✅ تم ربط حساب الصديق المتابع بنجاح! ستصلك تنبيهات الميزان واسكرين التقرير الليلي هنا.\n\nيمكنك أيضاً طلب التقرير بـ /today أو /yesterday'
+          '✅ تم ربط حساب الصديق المتابع بنجاح!\nصفر تفاصيل خاصة أو ذنوب أو درجات ستصلك أبدًا — فقط تنبيه محايد عند انشغال يومين متتاليين بدون عذر.\n\nيمكنك الاعتذار عن الدور في أي وقت بإرسال: /stop_partner'
         );
         return;
       }
@@ -691,15 +893,30 @@ export async function handleTelegramUpdate(
     const isPairedFriend = Boolean(ctx.friendTelegramChatId && chatId === ctx.friendTelegramChatId);
     const lowerCmd = text.split(/\s+/)[0]?.toLowerCase().replace(/@\S+$/, '') ?? '';
 
-    // Both paired user & paired friend may request today's / yesterday's privacy-safe report card
-    if ((isPairedUser || isPairedFriend) && (lowerCmd === '/today' || lowerCmd === '/report')) {
+    // Easy friend opt-out command (keeps friendship healthy)
+    if (isPairedFriend && lowerCmd === '/stop_partner') {
+      if (deps.disconnectFriendPartner) {
+        await deps.disconnectFriendPartner({ chatId, now });
+      }
+      await deps.sendDirectMessage(
+        chatId,
+        '✅ تم إيقاف دور شريك المتابعة فورًا بناءً على طلبك. شكرًا لمساندتك!'
+      );
+      await deps.sendUser(
+        'ℹ️ إشعار محايد: اعتذر شريك المتابعة عن إكمال الدور وتم فك الربط باحترام. يمكنك اختيار شريك آخر أو الاستمرار بالوضع الشخصي.'
+      );
+      return;
+    }
+
+    // Privacy Phase 2: friend /today, /report, /yesterday report pulls are disabled by default.
+    if (isPairedUser && (lowerCmd === '/today' || lowerCmd === '/report')) {
       if (deps.replyWithReportPhoto) {
         await deps.replyWithReportPhoto({ chatId, dateKey: ctx.dateKey });
       }
       return;
     }
 
-    if ((isPairedUser || isPairedFriend) && lowerCmd === '/yesterday') {
+    if (isPairedUser && lowerCmd === '/yesterday') {
       if (deps.replyWithReportPhoto) {
         await deps.replyWithReportPhoto({
           chatId,
@@ -721,11 +938,50 @@ export async function handleTelegramUpdate(
       return;
     }
 
-    if (lowerCmd === '/help') {
+    if (lowerCmd === '/menu' || lowerCmd === '/dashboard' || lowerCmd === '/help') {
       await deps.sendDirectMessage(
         chatId,
-        'الأوامر المتاحة في بوت ميزان:\n• /today أو /report — إرسال اسكرين وتقرير اليوم\n• /yesterday — إرسال اسكرين وتقرير الأمس\n• /status — عرض وضع العداد وساعات اليوم'
+        '✨ أهلاً بيك يا بطل! ده مركز التحكم السريع بتاعك في ميزان — اختار أي زرار تحت:',
+        buildCompanionMenuKeyboard(resolveTelegramWebAppUrl())
       );
+      return;
+    }
+
+    if (lowerCmd === '/motivate') {
+      await deps.sendDirectMessage(
+        chatId,
+        pickMotivationMessage(now.getTime()),
+        buildCompanionMenuKeyboard(resolveTelegramWebAppUrl())
+      );
+      return;
+    }
+
+    // Capture Muhasaba journal reply (mutually exclusive with awaitingExcuseReason, works after reportAlreadySent).
+    if (ctx.awaitingMuhasabaJournal && !ctx.awaitingExcuseReason) {
+      const MUHASABA_PROMPT_TIMEOUT_MS = 15 * 60_000;
+      if (
+        ctx.muhasabaPromptSentAt &&
+        now.getTime() - ctx.muhasabaPromptSentAt.getTime() >= MUHASABA_PROMPT_TIMEOUT_MS
+      ) {
+        if (deps.clearMuhasabaJournalPrompt) {
+          await deps.clearMuhasabaJournalPrompt();
+        }
+        await deps.sendUser(
+          '⏰ انتهت مهلة الـ15 دقيقة لإلحاق التدوين. اضغط «⚖️ محاسبة اليوم» مرة أخرى.'
+        );
+        return;
+      }
+      if (text.startsWith('/')) {
+        await deps.sendUser('من فضلك اكتب تدوينك كنص واضح (وليس أمرًا).');
+        return;
+      }
+      if (deps.appendMuhasabaJournalFromBot) {
+        await deps.appendMuhasabaJournalFromBot({ text, now });
+      }
+      if (deps.clearMuhasabaJournalPrompt) {
+        await deps.clearMuhasabaJournalPrompt();
+      }
+      await deps.sendUser('⚖️ تم إلحاق تدوينك بمسودة اليوم بأمان (لم تُمس أي درجات سابقة).');
       return;
     }
 
@@ -975,6 +1231,13 @@ export function createProductionMonitoringDeps(
         pingBlockCode: state?.pingBlockCode ?? null,
         awaitingExcuseReason: state?.awaitingExcuseReason ?? false,
         excusePromptSentAt: state?.excusePromptSentAt ?? null,
+        awaitingMuhasabaJournal: Boolean(
+          (state as { awaitingMuhasabaJournal?: boolean } | undefined)?.awaitingMuhasabaJournal
+        ),
+        muhasabaPromptSentAt:
+          (state as { muhasabaPromptSentAt?: Date | null } | undefined)?.muhasabaPromptSentAt ??
+          null,
+        legacyFriendAlertsEnabled: false,
         cooldownUntil: state?.cooldownUntil ?? null,
         breakUntil: state?.breakUntil ?? null,
         lastRunawayPingAt: state?.lastRunawayPingAt ?? null,
@@ -1020,6 +1283,26 @@ export function createProductionMonitoringDeps(
         token: options.botToken,
         fetchImpl: options.fetchImpl,
       });
+      if (!res.ok && (res.httpStatus === 403 || res.errorCode === 403)) {
+        // Persist delivery failure so owner sees bot-blocked state without losing audit.
+        await db
+          .update(monitoringState)
+          .set({
+            lastFriendDeliveryError: `HTTP ${res.httpStatus ?? res.errorCode}: ${res.description ?? 'forbidden'}`,
+            lastFriendDeliveryAt: new Date(),
+          } as Record<string, unknown>)
+          .where(eq(monitoringState.date, currentDateKey))
+          .catch(() => {});
+        await sendWebPushToAll(
+          {
+            title: 'تنبيه الميزان',
+            body: 'تعذر وصول تنبيه محايد لحساب شريك المتابعة (تأكد إن البوت مش معموله block).',
+            tag: 'mizan-friend-delivery-error',
+            url: '/',
+          },
+          { db }
+        ).catch(() => {});
+      }
       return res.messageId;
     },
 
@@ -1244,9 +1527,10 @@ export function createProductionMonitoringDeps(
     },
 
     async sendNightlyReportMedia({ dateKey, now, autoPausedAtReport }) {
+      // Phase 2 privacy default: nightly study report goes ONLY to owner, never auto-sent to friend.
       const delivery = await deliverReportToTelegramTargets({
         dateKey,
-        target: 'both',
+        target: 'user',
         autoPausedAtReport,
         db,
         now,
@@ -1254,9 +1538,9 @@ export function createProductionMonitoringDeps(
         fetchImpl: options.fetchImpl,
       });
       return {
-        primaryMessageId: delivery.friendMessageId ?? delivery.userMessageId,
+        primaryMessageId: delivery.userMessageId,
         sentToUser: delivery.sentToUser,
-        sentToFriend: delivery.sentToFriend,
+        sentToFriend: false,
       };
     },
 
@@ -1298,6 +1582,318 @@ export function createProductionMonitoringDeps(
           fetchImpl: options.fetchImpl,
         }
       );
+    },
+
+    async handleFriendAlertAction({ action, alertId, chatId, now }) {
+      const SCRIPT_TEXT = [
+        '📞 اسكريبت 3 دقايق (صفر وعظ، صفر تحقيق):',
+        '1) «النظام بعتلي إن بقالك يومين منشغل عن متابعتك. إيه أكتر حاجة شاغلاك اليومين دول؟»',
+        '2) «من غير تفاصيل — إيه خطوة صغيرة واحدة هتعملها خلال 24 ساعة عشان ترجع؟»',
+      ].join('\n');
+
+      if (action === 'fr_sc') {
+        return {
+          callbackText: 'اسكريبت المكالمة',
+          replyText: SCRIPT_TEXT,
+          clearKeyboard: false,
+        };
+      }
+
+      if (action === 'fr_ac') {
+        await db
+          .update(monitoringState)
+          .set({ friendConsentStatus: 'consented' })
+          .where(eq(monitoringState.date, currentDateKey))
+          .catch(() => {});
+        await db
+          .update(friendAlertEvents)
+          .set({
+            status: 'called',
+            respondedAt: now,
+            consumedAt: now,
+          })
+          .where(and(eq(friendAlertEvents.shortId, alertId), isNull(friendAlertEvents.consumedAt)))
+          .catch(() => {});
+        return {
+          callbackText: 'تم تأكيد موافقتك ✓',
+          replyText: '✅ تم تفعيل دور شريك الالتزام. يمكنك الاعتذار في أي وقت بـ /stop_partner',
+          clearKeyboard: true,
+        };
+      }
+
+      // Atomic idempotent consume for fr_ok / fr_nr (never echoes private user state).
+      const nextStatus = action === 'fr_ok' ? 'called' : 'no_reply';
+      const consumedRows = await db
+        .update(friendAlertEvents)
+        .set({
+          status: nextStatus,
+          respondedAt: now,
+          consumedAt: now,
+        })
+        .where(and(eq(friendAlertEvents.shortId, alertId), isNull(friendAlertEvents.consumedAt)))
+        .returning({ id: friendAlertEvents.id })
+        .catch(() => []);
+
+      if (consumedRows.length === 0) {
+        return {
+          callbackText: 'تم تسجيل هذا التنبيه مسبقًا',
+          replyText: '',
+          clearKeyboard: true,
+        };
+      }
+
+      if (action === 'fr_ok') {
+        return {
+          callbackText: 'تم تسجيل تواصلك ✓',
+          replyText: '🙏 شكرًا لتواصلك مع صديقك — ده أكبر دعم ممكن.',
+          clearKeyboard: true,
+        };
+      }
+
+      // fr_nr: neutral acknowledgment without revealing private metrics
+      await sendTelegramMessage(
+        chatId,
+        'تم التسجيل — جرّب محاولة اتصال صوتي واحدة أخرى فقط لو مناسب ليك.',
+        { token: options.botToken, fetchImpl: options.fetchImpl }
+      );
+      return {
+        callbackText: 'تم التسجيل ✓',
+        replyText: '',
+        clearKeyboard: true,
+      };
+    },
+
+    async disconnectFriendPartner({ now }) {
+      cachedFriendChatId = null;
+      await db
+        .update(appSettings)
+        .set({ friendTelegramChatId: null, pairTokenFriend: null })
+        .where(eq(appSettings.id, 1));
+      await db
+        .update(monitoringState)
+        .set({
+          friendConsentStatus: 'stopped',
+          lastFriendDeliveryError: null,
+          lastFriendDeliveryAt: now,
+        })
+        .where(eq(monitoringState.date, currentDateKey))
+        .catch(() => {});
+    },
+
+    async recordTelegramUrgeInterrupt({ now }) {
+      const { dateKey } = await resolveMuhasabaDateKey(now, { db });
+      await recordUrgeEvent(
+        {
+          dateKey,
+          kind: 'rumination',
+          outcome: 'resisted',
+          triggerTag: 'telegram_interrupt',
+        },
+        { db, now }
+      );
+    },
+
+    async startMuhasabaJournalPrompt(now) {
+      const effectiveDateKey = await getEffectiveDateKey(now, { db });
+      await db
+        .insert(monitoringState)
+        .values({ date: effectiveDateKey })
+        .onConflictDoNothing({ target: monitoringState.date });
+      await db
+        .update(monitoringState)
+        .set({
+          awaitingMuhasabaJournal: true,
+          muhasabaPromptSentAt: now,
+          // Mutually exclusive with awaitingExcuseReason
+          awaitingExcuseReason: false,
+          excusePromptSentAt: null,
+        })
+        .where(eq(monitoringState.date, effectiveDateKey));
+    },
+
+    async clearMuhasabaJournalPrompt() {
+      await db
+        .update(monitoringState)
+        .set({
+          awaitingMuhasabaJournal: false,
+          muhasabaPromptSentAt: null,
+        })
+        .where(eq(monitoringState.date, currentDateKey));
+    },
+
+    async appendMuhasabaJournalFromBot({ text, now }) {
+      const { dateKey } = await resolveMuhasabaDateKey(now, { db });
+      await upsertMuhasabaDraft(dateKey, text, 'append', db);
+    },
+
+    async saveMinimalCheckinFromBot({ prayers, workOrStudy, now }) {
+      const { dateKey } = await resolveMuhasabaDateKey(now, { db });
+      await saveMinimalCheckin(dateKey, { prayers, workOrStudy, selfControl: 'skip' }, db);
+    },
+
+    async checkDeadManSwitch(now) {
+      await applyMaturedRuleChanges(db, now);
+      const state = await ensureConsequenceState(db);
+      if (!state.deadManEnabled) return;
+
+      const friendChatId = await resolveFriendChatId();
+      if (!friendChatId) return;
+
+      const { dateKey: currentMuhasabaKey } = await resolveMuhasabaDateKey(now, { db });
+      const lookbackDays = Math.max(state.deadManThresholdDays + 2, 7);
+      const closedDates: string[] = [];
+      for (let i = 1; i <= lookbackDays; i += 1) {
+        closedDates.push(addDaysToDateKey(currentMuhasabaKey, -i));
+      }
+      const monthPrefix = closedDates[0].slice(0, 7);
+      const weekCutoff = addDaysToDateKey(currentMuhasabaKey, -7);
+
+      const [reports, scores, pDays, standards, branches, existingAlerts] = await Promise.all([
+        db.select().from(dailyMuhasabaReports),
+        db.select().from(muhasabaBranchScores),
+        db.select().from(prayerDays),
+        db.select().from(muhasabaStandards),
+        db.select().from(muhasabaBranches),
+        db.select().from(friendAlertEvents),
+      ]);
+
+      // Hydrate branchId -> standardSlug accurately (never hardcode 'worship')
+      const standardSlugById = new Map(standards.map((s) => [s.id, s.slug]));
+      const standardSlugByBranchId = new Map<string, string>();
+      for (const b of branches) {
+        const slug = standardSlugById.get(b.standardId);
+        if (slug) standardSlugByBranchId.set(b.id, slug);
+      }
+
+      const activeStandardsCount = Math.max(1, standards.filter((s) => !s.isArchived).length);
+      const reportByDate = new Map(reports.map((r) => [r.date, r]));
+      const prayerDayByDate = new Map(pDays.map((p) => [p.date, p]));
+      const scoresByReport = new Map<
+        string,
+        Array<{ standardSlug: string; state: 'scored' | 'unmentioned' | 'not_applicable'; score: number | null }>
+      >();
+      for (const sc of scores) {
+        const standardSlug = standardSlugByBranchId.get(sc.branchId);
+        if (!standardSlug) continue;
+        const list = scoresByReport.get(sc.reportId) ?? [];
+        list.push({ standardSlug, state: sc.state, score: sc.score });
+        scoresByReport.set(sc.reportId, list);
+      }
+
+      const usedExcusedThisMonth = pDays.filter(
+        (p) => p.isExcused && p.date.startsWith(monthPrefix) && p.date < currentMuhasabaKey
+      ).length;
+      const usedMinimalThisWeek = reports.filter(
+        (r) => r.status === 'minimal' && r.date >= weekCutoff && r.date < currentMuhasabaKey
+      ).length;
+
+      let consecutiveMissedDays = 0;
+      for (let idx = 0; idx < closedDates.length; idx += 1) {
+        const dk = closedDates[idx];
+        const pd = prayerDayByDate.get(dk);
+        const rep = reportByDate.get(dk);
+        let safe = false;
+
+        if (pd?.isExcused) {
+          safe = usedExcusedThisMonth <= state.excuseDeadManMonthlyCap;
+        } else if (rep?.status === 'evaluated') {
+          const summary = computeDayEvaluationSummary({
+            branchScores: scoresByReport.get(rep.id) ?? [],
+            activeStandardsCount,
+            passThresholdPct: state.passThresholdPct,
+            minStandardsCovered: state.minStandardsCovered,
+          });
+          safe = summary.isPassing;
+        } else if (rep?.status === 'minimal') {
+          safe = isMinimalDayWithinWeeklyCap(
+            Math.max(0, usedMinimalThisWeek - 1),
+            state.minDayCapPerWeek
+          );
+        }
+
+        if (!safe && consecutiveMissedDays === idx) {
+          consecutiveMissedDays += 1;
+        } else {
+          break;
+        }
+      }
+
+      if (consecutiveMissedDays < state.deadManThresholdDays) return;
+
+      const latestClosed = closedDates[0];
+      const streakStart = closedDates[consecutiveMissedDays - 1];
+      const alertType =
+        consecutiveMissedDays >= state.deadManThresholdDays + 1
+          ? 'level2_followup'
+          : 'level1_missed';
+      const streakRangeKey = `${streakStart}..${latestClosed}`;
+
+      // Cap Level 1 & Level 2 to at most 1 alert per streak.
+      const alreadySentForLevel = existingAlerts.some(
+        (a) => a.alertType === alertType && a.dateRangeKey.startsWith(streakStart)
+      );
+      if (alreadySentForLevel || state.deadManLastAlertDate === latestClosed) return;
+
+      const alertId = `dm_${Date.now().toString(36).slice(-8)}`;
+      const msgText =
+        alertType === 'level1_missed'
+          ? [
+              '📌 ميزان — متابعة محايدة',
+              `مصطفى مشغول عن متابعة ميزان بقاله ${consecutiveMissedDays} يوم متتالي (بدون عذر مسجّل).`,
+              'لو مناسب معاك، مكالمة صوت 3 دقايق تسأله بس:',
+              '1) إيه أكتر حاجة شاغلاك اليومين دول؟',
+              '2) إيه خطوة صغيرة واحدة هتعملها خلال 24 ساعة؟',
+            ].join('\n')
+          : [
+              '📌 ميزان — تذكير واحد أخير',
+              `مستمر انشغال مصطفى عن المتابعة (${consecutiveMissedDays} يوم متتالي).`,
+              'لو متاح، اطمّن عليه بمكالمة صوت قصيرة — وبعد كده البوت هيسكت تمامًا لنفس الفترة.',
+            ].join('\n');
+
+      const sent = await sendTelegramMessage(friendChatId, msgText, {
+        replyMarkup: buildFriendAlertKeyboard(alertId),
+        token: options.botToken,
+        fetchImpl: options.fetchImpl,
+      });
+
+      if (!sent.ok && (sent.httpStatus === 403 || sent.errorCode === 403)) {
+        await db
+          .update(monitoringState)
+          .set({
+            lastFriendDeliveryError: `HTTP ${sent.httpStatus ?? sent.errorCode}: ${sent.description ?? 'forbidden'}`,
+            lastFriendDeliveryAt: now,
+          })
+          .where(eq(monitoringState.date, currentDateKey))
+          .catch(() => {});
+        await sendWebPushToAll(
+          {
+            title: 'تنبيه الميزان',
+            body: 'تعذر وصول التنبيه المحايد لحساب شريك المتابعة (تحقق من عدم عمل block للبوت).',
+            tag: 'mizan-friend-delivery-error',
+            url: '/',
+          },
+          { db }
+        ).catch(() => {});
+        return;
+      }
+
+      if (sent.ok) {
+        await db
+          .insert(friendAlertEvents)
+          .values({
+            shortId: alertId,
+            alertType,
+            dateRangeKey: streakRangeKey,
+            telegramMessageId: sent.messageId,
+            status: 'sent',
+            createdAt: now,
+          })
+          .onConflictDoNothing();
+        await db
+          .update(consequenceState)
+          .set({ deadManLastAlertDate: latestClosed, updatedAt: now })
+          .where(eq(consequenceState.id, 1));
+      }
     },
   };
 }
@@ -1559,9 +2155,10 @@ export async function catchUpMissedPreviousDayReport(
     return { caughtUp: false, dateKey: yesterdayKey };
   }
 
+  // Phase 2: nightly catch-up sends owner archive copy only (friend alerts happen via Dead-Man's Switch).
   const delivery = await deliverReportToTelegramTargets({
     dateKey: yesterdayKey,
-    target: 'both',
+    target: 'user',
     autoPausedAtReport: closed.autoPaused,
     captionPrefix: '📅 تقرير الأمس (تجميع وإرسال تلقائي)',
     db,
@@ -1570,7 +2167,7 @@ export async function catchUpMissedPreviousDayReport(
     fetchImpl: options.fetchImpl,
   });
 
-  const primaryMsgId = delivery.friendMessageId ?? delivery.userMessageId;
+  const primaryMsgId = delivery.userMessageId;
   if (primaryMsgId !== null) {
     await db
       .update(dailyReports)
@@ -1662,6 +2259,14 @@ export async function runProductionMonitorTick(
     console.error('Previous-day report catch-up failed:', error);
   }
   const deps = createProductionMonitoringDeps({ ...options, now });
+  // Phase 2: Dead-Man runs idempotently inside the existing 2 daily crons even on zero-activity days.
+  if (deps.checkDeadManSwitch) {
+    try {
+      await deps.checkDeadManSwitch(now);
+    } catch (error) {
+      console.error('Dead-Man switch check failed:', error);
+    }
+  }
   return evaluateMonitoringTick(now, deps);
 }
 
@@ -1766,6 +2371,9 @@ export function createTestMonitoringDeps(overrides: TestMonitoringOverrides = {}
     pingBlockCode: overrides.pingBlockCode ?? null,
     awaitingExcuseReason: overrides.awaitingExcuseReason ?? false,
     excusePromptSentAt: overrides.excusePromptSentAt ?? null,
+    awaitingMuhasabaJournal: overrides.awaitingMuhasabaJournal ?? false,
+    muhasabaPromptSentAt: overrides.muhasabaPromptSentAt ?? null,
+    legacyFriendAlertsEnabled: overrides.legacyFriendAlertsEnabled ?? true,
     cooldownUntil: overrides.cooldownUntil ?? null,
     breakUntil: overrides.breakUntil ?? null,
     lastRunawayPingAt: overrides.lastRunawayPingAt ?? null,
@@ -1903,6 +2511,9 @@ export function createTestMonitoringDeps(overrides: TestMonitoringOverrides = {}
         pingBlockCode: state.pingBlockCode,
         awaitingExcuseReason: state.awaitingExcuseReason,
         excusePromptSentAt: state.excusePromptSentAt,
+        awaitingMuhasabaJournal: state.awaitingMuhasabaJournal,
+        muhasabaPromptSentAt: state.muhasabaPromptSentAt,
+        legacyFriendAlertsEnabled: state.legacyFriendAlertsEnabled,
         cooldownUntil: state.cooldownUntil,
         breakUntil: state.breakUntil,
         lastRunawayPingAt: state.lastRunawayPingAt,

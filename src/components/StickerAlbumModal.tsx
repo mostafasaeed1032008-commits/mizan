@@ -32,7 +32,7 @@ export function StickerRewardToast({
     <div
       role="status"
       data-testid="sticker-reward-toast"
-      className="fixed bottom-16 md:bottom-6 end-4 z-50 w-[310px] sm:w-[340px] rounded-3xl mizan-card border-2 border-emerald-400/60 p-4 shadow-2xl space-y-3 animate-[fadeIn_0.2s_ease-out]"
+      className="fixed bottom-20 md:bottom-6 end-4 z-50 w-[310px] sm:w-[340px] rounded-3xl mizan-card border-2 border-emerald-400/60 p-4 shadow-2xl space-y-3 animate-[fadeIn_0.2s_ease-out]"
     >
       <div className="flex items-start justify-between gap-2">
         <div className="space-y-0.5">

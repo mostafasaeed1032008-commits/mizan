@@ -46,6 +46,35 @@ export interface HabitsViewProps {
   onSaveTomorrowTasks: (forDate: string, titles: string[]) => Promise<void>;
 }
 
+type PrayerTiming = 'on_time' | 'late';
+const PRAYER_TIMING_STORAGE_KEY = 'mizan:prayer-timing:v1';
+
+function loadPrayerTimingMap(): Record<string, PrayerTiming> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(PRAYER_TIMING_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return parsed as Record<string, PrayerTiming>;
+  } catch {
+    return {};
+  }
+}
+
+function savePrayerTimingMap(map: Record<string, PrayerTiming>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const entries = Object.entries(map).slice(-250);
+    window.localStorage.setItem(
+      PRAYER_TIMING_STORAGE_KEY,
+      JSON.stringify(Object.fromEntries(entries))
+    );
+  } catch {
+    // Ignore storage errors in private browsing mode.
+  }
+}
+
 export function HabitsView({
   habitsData,
   loading,
@@ -77,6 +106,9 @@ export function HabitsView({
   const quranDebounceRef = useRef<number | null>(null);
 
   const [fallbackNowMs] = useState(() => Date.now());
+  const [prayerTimingMap, setPrayerTimingMap] = useState<Record<string, PrayerTiming>>(
+    loadPrayerTimingMap
+  );
 
   useEffect(() => {
     return () => {
@@ -118,6 +150,62 @@ export function HabitsView({
   const wellnessAndCustomHabits = habits.filter(
     (h) => h.category === 'wellness' || h.category === 'custom'
   );
+
+  function setPrayerTiming(key: string, timing: PrayerTiming | null) {
+    setPrayerTimingMap((prev) => {
+      const next = { ...prev };
+      if (timing === null) {
+        delete next[key];
+      } else {
+        next[key] = timing;
+      }
+      savePrayerTimingMap(next);
+      return next;
+    });
+  }
+
+  async function handleSelectPrayerState(
+    prayer: DailyHabitItem,
+    target: 'mosque' | 'on_time' | 'late'
+  ) {
+    const timingKey = `${dateKey}:${prayer.key}`;
+    const currentTiming = prayerTimingMap[timingKey] ?? 'on_time';
+    const currentState: 'none' | 'mosque' | 'on_time' | 'late' = !prayer.completed
+      ? 'none'
+      : prayer.inMosque
+        ? 'mosque'
+        : currentTiming;
+
+    if (currentState === target) {
+      setPrayerTiming(timingKey, null);
+      await onToggleHabit({
+        dateKey,
+        habitId: prayer.id,
+        completed: false,
+        inMosque: false,
+      });
+      return;
+    }
+
+    if (target === 'mosque') {
+      setPrayerTiming(timingKey, 'on_time');
+      await onToggleHabit({
+        dateKey,
+        habitId: prayer.id,
+        completed: true,
+        inMosque: true,
+      });
+      return;
+    }
+
+    setPrayerTiming(timingKey, target);
+    await onToggleHabit({
+      dateKey,
+      habitId: prayer.id,
+      completed: true,
+      inMosque: false,
+    });
+  }
 
   async function handleQuranCountChange(habit: DailyHabitItem, nextCount: number) {
     if (quranDebounceRef.current !== null) {
@@ -290,84 +378,87 @@ export function HabitsView({
               const lockPositive = prayerLock.isLocked;
               const adhanLabel =
                 prayerLock.adhanMin !== null ? formatMinutesToHHMM(prayerLock.adhanMin) : null;
-              const disableMain = !prayer.completed && lockPositive;
-              const disableMosque = !prayer.inMosque && lockPositive;
+              const timingKey = `${dateKey}:${prayer.key}`;
+              const timing = prayerTimingMap[timingKey] ?? 'on_time';
+              const activeState: 'none' | 'mosque' | 'on_time' | 'late' = !prayer.completed
+                ? 'none'
+                : prayer.inMosque
+                  ? 'mosque'
+                  : timing;
+              const isLockedRow = lockPositive && !prayer.completed;
 
               return (
                 <div
                   key={prayer.id}
-                  className={`rounded-xl border border-[var(--border-subtle)] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 transition ${
-                    lockPositive && !prayer.completed
-                      ? 'bg-[var(--bg-surface-elevated)]/55'
-                      : 'bg-[var(--bg-surface-elevated)]'
+                  className={`mz-prayer-row ${isLockedRow ? 'is-locked' : ''} ${
+                    activeState !== 'none' ? `is-${activeState}` : ''
                   }`}
                 >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="font-bold text-sm">🕌 {prayer.title}</span>
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <span className="font-bold text-sm truncate">🕌 {prayer.title}</span>
                     {adhanLabel && (
-                      <span className="inline-flex items-center gap-1 rounded-md bg-[var(--bg-surface)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-muted)] tabular-nums">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-muted)] tabular-nums shrink-0">
                         <Clock className="h-3 w-3 opacity-75" />
                         {adhanLabel}
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={disableMain}
-                      title={disableMain ? (prayerLock.reason ?? undefined) : undefined}
-                      data-testid={`prayer-toggle-${prayer.key}`}
-                      onClick={() =>
-                        void onToggleHabit({
-                          dateKey,
-                          habitId: prayer.id,
-                          completed: !prayer.completed,
-                          inMosque: !prayer.completed ? prayer.inMosque : false,
-                        })
-                      }
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition flex items-center gap-1.5 ${
-                        prayer.completed
-                          ? 'tone-emerald cursor-pointer'
-                          : disableMain
-                            ? 'border-[var(--border-subtle)] bg-[var(--bg-surface)]/45 text-[var(--text-faint)] opacity-70 cursor-not-allowed'
-                            : 'border-[var(--border-strong)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] cursor-pointer'
-                      }`}
-                    >
-                      {disableMain ? (
-                        <>
-                          <Lock className="h-3 w-3 shrink-0" />
-                          <span>{adhanLabel ? `يفتح ${adhanLabel}` : 'مقفل'}</span>
-                        </>
-                      ) : (
-                        <span>{prayer.completed ? '✓ صلّيت في وقتها' : 'صلّيت في وقتها'}</span>
-                      )}
-                    </button>
 
-                    <button
-                      type="button"
-                      disabled={disableMosque}
-                      title={disableMosque ? (prayerLock.reason ?? undefined) : undefined}
-                      data-testid={`prayer-mosque-${prayer.key}`}
-                      onClick={() =>
-                        void onToggleHabit({
-                          dateKey,
-                          habitId: prayer.id,
-                          completed: prayer.inMosque ? prayer.completed : true,
-                          inMosque: !prayer.inMosque,
-                        })
-                      }
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border flex items-center gap-1 transition ${
-                        prayer.inMosque
-                          ? 'tone-blue cursor-pointer'
-                          : disableMosque
-                            ? 'border-[var(--border-subtle)] bg-[var(--bg-surface)]/45 text-[var(--text-faint)] opacity-55 cursor-not-allowed'
-                            : 'border-[var(--border-strong)] text-[var(--text-muted)] hover:bg-[var(--bg-surface-hover)] cursor-pointer'
-                      }`}
+                  {isLockedRow ? (
+                    <div
+                      className="mz-prayer-lock"
+                      title={prayerLock.reason ?? undefined}
+                      data-testid={`prayer-toggle-${prayer.key}`}
                     >
-                      <Building2 className="h-3.5 w-3.5" />
-                      <span>في المسجد</span>
-                    </button>
-                  </div>
+                      <Lock className="h-3 w-3 shrink-0" />
+                      <span>{adhanLabel ? `يفتح مع الأذان (${adhanLabel})` : 'مقفل قبل الأذان'}</span>
+                    </div>
+                  ) : (
+                    <div
+                      className="mz-prayer-seg"
+                      role="group"
+                      aria-label={`حالة صلاة ${prayer.title}`}
+                    >
+                      <button
+                        type="button"
+                        data-testid={`prayer-mosque-${prayer.key}`}
+                        aria-pressed={activeState === 'mosque'}
+                        onClick={() => void handleSelectPrayerState(prayer, 'mosque')}
+                        className={`mz-prayer-opt is-mosque ${
+                          activeState === 'mosque' ? 'is-active' : ''
+                        }`}
+                      >
+                        <Building2 className="h-3.5 w-3.5 shrink-0" />
+                        <span>في المسجد</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid={`prayer-toggle-${prayer.key}`}
+                        aria-pressed={activeState === 'on_time'}
+                        onClick={() => void handleSelectPrayerState(prayer, 'on_time')}
+                        className={`mz-prayer-opt is-ontime ${
+                          activeState === 'on_time' ? 'is-active' : ''
+                        }`}
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                        <span>في وقتها</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid={`prayer-late-${prayer.key}`}
+                        aria-pressed={activeState === 'late'}
+                        onClick={() => void handleSelectPrayerState(prayer, 'late')}
+                        className={`mz-prayer-opt is-late ${
+                          activeState === 'late' ? 'is-active' : ''
+                        }`}
+                      >
+                        <Clock className="h-3.5 w-3.5 shrink-0" />
+                        <span>متأخرة</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -611,7 +702,7 @@ export function HabitsView({
               <button
                 type="submit"
                 disabled={customBusy}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                className="mz-primary-pill"
               >
                 {customBusy ? 'جارٍ الإضافة...' : 'إضافة عادة'}
               </button>
@@ -738,7 +829,7 @@ export function HabitsView({
               <button
                 type="submit"
                 disabled={tasksBusy}
-                className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+                className="mz-primary-pill"
               >
                 {tasksBusy ? 'جارٍ الحفظ...' : 'حفظ مهام الغد'}
               </button>

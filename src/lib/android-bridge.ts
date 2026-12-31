@@ -1,14 +1,63 @@
 /** Thin wrapper around the `window.MizanAndroid` object injected by the Android app. */
+export interface AndroidDialogue {
+  line: string;
+  followUp: string;
+  action: string;
+}
+
+export interface AndroidPrayerConfig {
+  lat: number;
+  lng: number;
+  method: number;
+  cityName: string;
+  globalOffsetMin: number;
+  offsets: Record<string, number>;
+}
+
 export interface AndroidState {
   date: string;
   prayed: string[];
   socialUsedSec: number;
   socialLimitSec: number;
+  wakeMin?: number;
+  wakeEnabled?: boolean;
+  prayers?: Record<string, number>;
+  prayerSource?: string;
+  prayerUpdatedAt?: number;
+  prayerCity?: string;
+  prayerConfig?: AndroidPrayerConfig;
+  prayerLock?: boolean;
+  distractionWindow?: {
+    enabled: boolean;
+    startMinute: number;
+    durationMinutes: number;
+  };
+  ritual?: {
+    enabled: boolean;
+    seconds: number;
+    startAction: string;
+  };
+  dialogue?: AndroidDialogue;
+}
+
+export interface AndroidPrayerDay {
+  date: string;
+  times: Record<string, number>;
+}
+
+export interface AndroidPrayerTimes {
+  source: string;
+  updatedAt: number;
+  city: string;
+  today: AndroidPrayerDay;
+  tomorrow: AndroidPrayerDay;
 }
 
 interface MizanAndroid {
   syncDay(json: string): void;
   getState(): string;
+  getPrayerTimes?(): string;
+  refreshPrayers?(): void;
   openSettings(): void;
 }
 
@@ -29,6 +78,21 @@ export function readAndroidState(): AndroidState | null {
   } catch {
     return null;
   }
+}
+
+/** Today's + tomorrow's cached official prayer times stored on the phone. */
+export function readAndroidPrayerTimes(): AndroidPrayerTimes | null {
+  try {
+    const raw = bridge()?.getPrayerTimes?.();
+    return raw ? (JSON.parse(raw) as AndroidPrayerTimes) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Asks the Android shell to re-fetch official prayer times from Aladhan now. */
+export function refreshAndroidPrayers(): void {
+  bridge()?.refreshPrayers?.();
 }
 
 export function syncDayToAndroid(json: string): void {

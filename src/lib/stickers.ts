@@ -367,6 +367,19 @@ export const MEME_STICKER_CATALOG: readonly MemeStickerDef[] = [
     tiltDeg: -1,
     minStage: 4,
   },
+  // Extra Egyptian Meme Pack (+12 -> 44 total stickers)
+  { key: 'eg_01', title: 'إيه العظمة دي يا فندم', subtitle: 'تركيزك النهارده غير طبيعي', rarity: 'common', scene: 'chef_kiss', bgHex: '#0f766e', accentHex: '#99f6e4', tiltDeg: -2 },
+  { key: 'eg_02', title: 'مفيش وقت للقلق', subtitle: 'كله هيتحل بالهدوء', rarity: 'common', scene: 'cool_frog', bgHex: '#15803d', accentHex: '#bbf7d0', tiltDeg: 2 },
+  { key: 'eg_03', title: 'الوضع تحت السيطرة تمام', subtitle: 'خطوة ورا خطوة بثبات', rarity: 'common', scene: 'cozy_king', bgHex: '#1d4ed8', accentHex: '#bfdbfe', tiltDeg: -1 },
+  { key: 'eg_04', title: 'دماغ شغالة على نضيف', subtitle: 'مفيش تشتت ولا دوشة', rarity: 'trending', scene: 'brain_glow', bgHex: '#7c3aed', accentHex: '#ddd6fe', tiltDeg: 2 },
+  { key: 'eg_05', title: 'خلاص قفلنا الموضوع', subtitle: 'خلصت اللي ورايا بشياكة', rarity: 'trending', scene: 'thug_cat', bgHex: '#be123c', accentHex: '#fecdd3', tiltDeg: -2 },
+  { key: 'eg_06', title: 'جبتها من آخرها يا وحش', subtitle: 'ولا غلطة في التركيز', rarity: 'trending', scene: 'sigma_moai', bgHex: '#334155', accentHex: '#e2e8f0', tiltDeg: 1 },
+  { key: 'eg_07', title: 'المزاج في السما 🚀', subtitle: 'يوم من أيام التاريخ', rarity: 'trending', scene: 'flame_rocket', bgHex: '#c2410c', accentHex: '#fed7aa', tiltDeg: -3 },
+  { key: 'eg_08', title: 'ثقة في الله نجاح', subtitle: 'استمرارك هو السر', rarity: 'legendary', scene: 'trophy_crown', bgHex: '#a16207', accentHex: '#fef08a', tiltDeg: 2 },
+  { key: 'eg_09', title: 'هدوء ما قبل الإنجاز', subtitle: 'ركزت وسيبت الكلام', rarity: 'common', scene: 'tea_cup', bgHex: '#92400e', accentHex: '#fde68a', tiltDeg: -2 },
+  { key: 'eg_10', title: 'أنا كنت فين وإنت فين؟', subtitle: 'نسخة النهارده أقوى بكتير', rarity: 'trending', scene: 'shocked_cat', bgHex: '#6d28d9', accentHex: '#ddd6fe', tiltDeg: 2 },
+  { key: 'eg_11', title: 'رايق ومسيطر يا صاحبي', subtitle: 'ولا موبايل يوقعك', rarity: 'legendary', scene: 'flex_cat', bgHex: '#047857', accentHex: '#a7f3d0', tiltDeg: -1 },
+  { key: 'eg_12', title: 'ختام مسك للبطل', subtitle: 'تستاهل راحة حقيقية', rarity: 'legendary', scene: 'cozy_king', bgHex: '#9f1239', accentHex: '#fde047', tiltDeg: 2 },
 ] as const;
 
 export const STICKER_BY_KEY = new Map<string, MemeStickerDef>(

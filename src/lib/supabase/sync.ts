@@ -19,7 +19,7 @@ const CONSENT_FIELDS = new Set(['enabled']);
 export interface DeviceRegistration {
   deviceId: string;
   label: string;
-  platform: 'android' | 'web';
+  platform: 'android' | 'web' | 'windows';
 }
 
 export interface DailyUsageEvent {
@@ -84,7 +84,7 @@ export function parseDeviceRegistration(input: unknown): Validation<DeviceRegist
     typeof label !== 'string' ||
     label.trim().length < 1 ||
     label.trim().length > 80 ||
-    (platform !== 'android' && platform !== 'web')
+    (platform !== 'android' && platform !== 'web' && platform !== 'windows')
   ) {
     return { ok: false, error: 'Invalid device registration.' };
   }

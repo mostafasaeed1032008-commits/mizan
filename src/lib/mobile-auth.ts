@@ -69,6 +69,7 @@ export async function createPairingCode(
 export async function pairMobileDevice(
   input: {
     label: string;
+    platform?: 'android' | 'windows';
     appVersion?: string | null;
     pairingCode?: string | null;
     passcode?: string | null;
@@ -117,11 +118,12 @@ export async function pairMobileDevice(
       ? input.appVersion.trim().slice(0, 32)
       : null;
 
+  const platform = input.platform === 'windows' ? 'windows' : 'android';
   const inserted = await db
     .insert(mobileDevices)
     .values({
       label,
-      platform: 'android',
+      platform,
       tokenHash,
       appVersion,
       lastSeenAt: now,
@@ -177,7 +179,28 @@ export async function authenticateMobileDevice(
     return { ok: false, status: 403, error: 'Device has been revoked.' };
   }
 
+  const now = options.now ?? new Date();
+  await db
+    .update(mobileDevices)
+    .set({ lastSeenAt: now })
+    .where(eq(mobileDevices.id, device.id));
+
   return { ok: true, deviceId: device.id };
+}
+
+/** Explicitly updates `lastSeenAt` (and optionally `appVersion`) for an authenticated device. */
+export async function touchMobileDevice(
+  deviceId: string,
+  appVersion?: string | null,
+  options: MobileAuthOptions = {}
+): Promise<void> {
+  const db = options.db ?? getDb();
+  const now = options.now ?? new Date();
+  const patch: Partial<typeof mobileDevices.$inferInsert> = { lastSeenAt: now };
+  if (typeof appVersion === 'string' && appVersion.trim()) {
+    patch.appVersion = appVersion.trim().slice(0, 32);
+  }
+  await db.update(mobileDevices).set(patch).where(eq(mobileDevices.id, deviceId));
 }
 
 /** Revokes a paired Android device so its Bearer token is immediately rejected. */

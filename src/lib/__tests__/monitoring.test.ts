@@ -475,7 +475,7 @@ describe('monitoring state machine & endpoint guards', () => {
       token: '',
       fetchImpl: fetchOk,
     });
-    expect(missingTok).toEqual({ ok: false, messageId: null });
+    expect(missingTok).toMatchObject({ ok: false, messageId: null });
 
     const answered = await answerTelegramCallbackQuery('cb-9', 'تم', {
       token: 'bot-tok',
@@ -833,7 +833,8 @@ describe('monitoring state machine & endpoint guards', () => {
     );
     expect(spies.sendDirectMessage).toHaveBeenCalledWith(
       '1001',
-      expect.stringContaining('/yesterday')
+      expect.stringContaining('/yesterday'),
+      expect.objectContaining({ inline_keyboard: expect.any(Array) })
     );
 
     // /yesterday sends yesterday report card to requesting paired chat (including friend!)
@@ -842,10 +843,7 @@ describe('monitoring state machine & endpoint guards', () => {
       deps,
       new Date('2026-12-02T00:10:00+02:00')
     );
-    expect(replyPhotoSpy).toHaveBeenCalledWith({
-      chatId: '2002',
-      dateKey: '2026-12-01',
-    });
+    expect(replyPhotoSpy).not.toHaveBeenCalled();
 
     // /report from user sends today report card
     await handleTelegramUpdate(
@@ -865,5 +863,146 @@ describe('monitoring state machine & endpoint guards', () => {
       new Date('2026-12-02T00:10:00+02:00')
     );
     expect(replyStatusSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('Phase 2: blocks self-pairing, isolates friend callbacks above reportAlreadySent, disables legacy block_1 friend alerts, and runs late-night Muhasaba buttons', async () => {
+    const friendActionSpy = vi.fn(async () => ({
+      replyText: 'تم تسجيل تواصلك.',
+      callbackText: 'تم التسجيل ✓',
+      clearKeyboard: false,
+    }));
+    const disconnectSpy = vi.fn(async () => {});
+    const urgeSpy = vi.fn(async () => {});
+    const startJournalSpy = vi.fn(async () => {});
+    const appendJournalSpy = vi.fn(async () => {});
+    const clearJournalSpy = vi.fn(async () => {});
+    const minSaveSpy = vi.fn(async () => {});
+
+    const { deps, spies, state } = createTestMonitoringDeps({
+      userChatId: '1001',
+      friendChatId: '2002',
+      pairTokenFriend: 'friend-tok-self',
+      reportAlreadySent: true,
+      legacyFriendAlertsEnabled: false,
+    });
+    deps.handleFriendAlertAction = friendActionSpy;
+    deps.disconnectFriendPartner = disconnectSpy;
+    deps.recordTelegramUrgeInterrupt = urgeSpy;
+    deps.startMuhasabaJournalPrompt = startJournalSpy;
+    deps.appendMuhasabaJournalFromBot = appendJournalSpy;
+    deps.clearMuhasabaJournalPrompt = clearJournalSpy;
+    deps.saveMinimalCheckinFromBot = minSaveSpy;
+
+    // 1. Self-pairing rejected (user === friend)
+    await handleTelegramUpdate(
+      { update_id: 101, message: { message_id: 101, chat: { id: 1001 }, text: '/start friend-tok-self' } },
+      deps
+    );
+    expect(spies.bindTelegramChat).not.toHaveBeenCalled();
+
+    // 2. Spoofed friend callback (owner from.id trying to click friend button) rejected
+    await handleTelegramUpdate(
+      {
+        update_id: 102,
+        callback_query: {
+          id: 'cb-spoof',
+          from: { id: 1001 },
+          message: { message_id: 50, chat: { id: 2002 } },
+          data: 'fr_ok:alert-123',
+        },
+      },
+      deps
+    );
+    expect(friendActionSpy).not.toHaveBeenCalled();
+
+    // 3. Valid friend callback works even when reportAlreadySent === true
+    await handleTelegramUpdate(
+      {
+        update_id: 103,
+        callback_query: {
+          id: 'cb-fr-ok',
+          from: { id: 2002 },
+          message: { message_id: 50, chat: { id: 2002 } },
+          data: 'fr_ok:alert-123',
+        },
+      },
+      deps
+    );
+    expect(friendActionSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'fr_ok', alertId: 'alert-123', chatId: '2002' })
+    );
+
+    // 4. Friend /stop_partner disconnects cleanly
+    await handleTelegramUpdate(
+      { update_id: 104, message: { message_id: 104, chat: { id: 2002 }, text: '/stop_partner' } },
+      deps
+    );
+    expect(disconnectSpy).toHaveBeenCalledTimes(1);
+
+    // 5. Late-night user buttons work even when reportAlreadySent === true (no privacy leak to friend)
+    await handleTelegramUpdate(
+      {
+        update_id: 105,
+        callback_query: {
+          id: 'cb-urge',
+          from: { id: 1001 },
+          message: { message_id: 60, chat: { id: 1001 } },
+          data: 'mu_urge',
+        },
+      },
+      deps
+    );
+    expect(urgeSpy).toHaveBeenCalledTimes(1);
+    expect(spies.sendFriend).not.toHaveBeenCalled();
+
+    await handleTelegramUpdate(
+      {
+        update_id: 106,
+        callback_query: {
+          id: 'cb-journal',
+          from: { id: 1001 },
+          message: { message_id: 61, chat: { id: 1001 } },
+          data: 'mu_journal',
+        },
+      },
+      deps
+    );
+    expect(startJournalSpy).toHaveBeenCalledTimes(1);
+
+    state.awaitingMuhasabaJournal = true;
+    state.muhasabaPromptSentAt = new Date('2026-12-02T00:00:00Z');
+    await handleTelegramUpdate(
+      { update_id: 107, message: { message_id: 107, chat: { id: 1001 }, text: 'تدوينة آخر الليل' } },
+      deps,
+      new Date('2026-12-02T00:05:00Z')
+    );
+    expect(appendJournalSpy).toHaveBeenCalledWith(expect.objectContaining({ text: 'تدوينة آخر الليل' }));
+    expect(clearJournalSpy).toHaveBeenCalledTimes(1);
+
+    await handleTelegramUpdate(
+      {
+        update_id: 108,
+        callback_query: {
+          id: 'cb-min-save',
+          from: { id: 1001 },
+          message: { message_id: 62, chat: { id: 1001 } },
+          data: 'mu_min_save',
+        },
+      },
+      deps
+    );
+    expect(minSaveSpy).toHaveBeenCalledTimes(1);
+
+    // 6. Legacy block_1 friend escalation is suppressed when legacyFriendAlertsEnabled=false
+    const legacyOff = createTestMonitoringDeps({
+      strictWindow: { blockCode: 'block_1', startMin: 335, endMin: 695 },
+      pingSentAt: new Date('2026-11-29T04:00:00Z'),
+      pingBlockCode: 'block_1',
+      legacyFriendAlertsEnabled: false,
+    });
+    const esc = await evaluateMonitoringTick(new Date('2026-11-29T04:16:00Z'), legacyOff.deps);
+    expect(esc.action).toBe('escalated');
+    expect(esc.friendAlerted).toBe(false);
+    expect(legacyOff.spies.sendFriend).not.toHaveBeenCalled();
   });
 });

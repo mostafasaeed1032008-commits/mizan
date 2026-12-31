@@ -317,7 +317,7 @@ export function StopwatchSidebar({
     return (
       <div
         data-testid="mobile-stopwatch-bar"
-        className="md:hidden sticky top-2 z-20 mx-3 mt-2 rounded-2xl mizan-card px-3.5 py-2.5 flex items-center justify-between gap-2"
+        className="lg:hidden sticky top-2 z-20 mx-3 mt-2 rounded-2xl mizan-card px-3.5 py-2.5 flex items-center justify-between gap-2"
       >
         <div className="min-w-0">
           <div className="text-[11px] text-[var(--text-muted)] truncate">
@@ -428,7 +428,13 @@ export function StopwatchSidebar({
               : 'border-[var(--border-subtle)]/75 bg-[var(--bg-surface-elevated)]/55'
           }`}
         >
-          <ScoreRing realSeconds={liveXpSeconds} running={isRunning} testId="stopwatch-display" />
+          <ScoreRing
+            realSeconds={liveXpSeconds}
+            running={isRunning}
+            testId="stopwatch-display"
+            display="hms"
+            className="mz-vessel--compact"
+          />
           <div className="text-xs text-[var(--text-muted)] tabular-nums flex items-center justify-center gap-1.5">
             {isRunning && (
               <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" aria-hidden="true" />

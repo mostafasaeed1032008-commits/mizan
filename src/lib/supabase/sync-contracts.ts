@@ -27,7 +27,7 @@ export interface SyncOpInput {
   entityId: string;
   opType: 'UPSERT' | 'DELETE';
   payload: Record<string, unknown>;
-  origin: 'android' | 'web';
+  origin: 'android' | 'web' | 'windows';
   deviceId: string;
   revision: number;
   clientUpdatedAt: string;
@@ -95,7 +95,7 @@ export function parseSyncPush(input: unknown): Validation<{ ops: SyncOpInput[] }
       (opType !== 'UPSERT' && opType !== 'DELETE') ||
       !isRecord(payload) ||
       containsForbiddenKey(payload) ||
-      (origin !== 'android' && origin !== 'web') ||
+      (origin !== 'android' && origin !== 'web' && origin !== 'windows') ||
       !isUuid(deviceId) ||
       typeof revision !== 'number' ||
       !Number.isSafeInteger(revision) ||

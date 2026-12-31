@@ -20,6 +20,16 @@ describe('Supabase sync payload validation', () => {
       ok: true,
       value: { deviceId: DEVICE_ID, label: 'My phone', platform: 'android' },
     });
+    expect(
+      parseDeviceRegistration({
+        deviceId: DEVICE_ID,
+        label: '  Mizan Laptop  ',
+        platform: 'windows',
+      })
+    ).toEqual({
+      ok: true,
+      value: { deviceId: DEVICE_ID, label: 'Mizan Laptop', platform: 'windows' },
+    });
   });
 
   it('rejects unknown device fields and unsupported platforms', () => {

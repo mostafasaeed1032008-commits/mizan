@@ -1187,7 +1187,8 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
       .filter({ hasText: 'إعدادات الموقع، الصلاة، النوم والتقرير الليلي' })
       .click();
     await page.locator('#cfg-city').fill('القاهرة، مصر');
-    await page.getByRole('button', { name: 'توليد كود حسابي' }).click();
+    await page.locator('summary').filter({ hasText: 'الربط عبر كود /start' }).click();
+    await page.getByRole('button', { name: 'كود حسابي' }).click();
     await expect(page.locator('#cfg-city')).toHaveValue('القاهرة، مصر');
     await page.getByRole('button', { name: 'حفظ الإعدادات' }).click();
     await expect(page.getByTestId('settings-saved-banner')).toContainText(
@@ -1348,13 +1349,14 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     expect(mobileBarCheck.hitInsideMobileBar).toBe(true);
 
     const mobileNav = page.getByRole('navigation', { name: 'التنقل السفلي للهاتف' });
-    await expect(mobileNav).toContainText('الكالندر');
-    await expect(mobileNav).toContainText('العدّاد');
+    await expect(mobileNav).toContainText('اليوم');
     await expect(mobileNav).toContainText('العادات');
     await expect(mobileNav).toContainText('التقارير');
+    await expect(mobileNav).toContainText('الإنجازات');
 
-    await mobileNav.getByRole('button', { name: /العدّاد/ }).click();
-    await expect(page.getByTestId('mobile-stopwatch-card')).toBeVisible();
+    await mobileNav.getByRole('button', { name: 'الإنجازات والستيكرز' }).click();
+    await expect(page.locator('section[aria-label="الإنجازات والستيكرز"]')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'إنجازاتك' })).toBeVisible();
   });
 
   test('preserves pending lap subject selection, retains archived running subject, and gates hidden-tab heartbeat', async ({

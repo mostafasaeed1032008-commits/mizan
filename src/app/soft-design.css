@@ -1,0 +1,223 @@
+/* Shared surface and interaction rules for the Mizan interface. */
+:root {
+  --radius-control: 14px;
+  --radius-panel: 22px;
+  --radius-feature: 30px;
+  --motion-fast: 150ms;
+  --motion-normal: 230ms;
+  --motion-ease: cubic-bezier(.2, .7, .2, 1);
+  --soft-line: color-mix(in srgb, var(--border-subtle) 65%, transparent);
+  --soft-fill: color-mix(in srgb, var(--bg-surface-elevated) 68%, var(--bg-surface));
+  --soft-shadow: 0 2px 5px rgb(12 23 20 / .035), 0 12px 30px rgb(12 23 20 / .055);
+}
+
+html[data-theme="dark"] {
+  --soft-line: color-mix(in srgb, var(--border-strong) 48%, transparent);
+  --soft-shadow: 0 2px 6px rgb(0 0 0 / .10), 0 14px 32px rgb(0 0 0 / .14);
+}
+
+body {
+  background-image: radial-gradient(ellipse at 85% 0%, color-mix(in srgb, var(--accent-emerald) 7%, transparent), transparent 45%);
+  background-repeat: no-repeat;
+}
+
+/* Main surfaces carry depth. Content within them shares the surface. */
+.mizan-card,
+.mz-jcard,
+.mz-rm-card,
+.mu-shell .mu-card {
+  border: 1px solid var(--soft-line);
+  border-radius: var(--radius-panel);
+  box-shadow: none;
+}
+
+.mz-today-sheet > .mz-today {
+  border: 1px solid var(--soft-line);
+  border-radius: var(--radius-feature);
+  background: linear-gradient(135deg, var(--bg-surface), var(--soft-fill));
+  box-shadow: var(--soft-shadow);
+  padding: clamp(18px, 3vw, 36px);
+}
+
+.mz-today-grid {
+  gap: clamp(20px, 3vw, 44px);
+}
+
+.mz-today-intro {
+  min-width: 0;
+}
+
+.mz-today-subject {
+  overflow-wrap: anywhere;
+}
+
+.mz-agenda {
+  border: 1px solid var(--soft-line);
+  border-radius: var(--radius-feature);
+  box-shadow: none;
+  padding: clamp(16px, 2.5vw, 28px);
+}
+
+.mz-agenda-list {
+  gap: 4px;
+}
+
+.mz-ag-item,
+.mz-tl-card {
+  border-color: transparent;
+  background: var(--soft-fill);
+  border-radius: var(--radius-control);
+  transition: background-color var(--motion-fast) var(--motion-ease), border-color var(--motion-fast) var(--motion-ease);
+}
+
+.mz-ag-item.is-current,
+.mz-ag-item.is-active,
+.mz-tl-row.is-current .mz-tl-card {
+  background: var(--tone-emerald-bg);
+  border-color: var(--tone-emerald-border);
+}
+
+.mz-ag-item.is-past {
+  opacity: .8;
+}
+
+.mz-agenda-empty-card {
+  border: 0;
+  background: var(--soft-fill);
+  border-radius: var(--radius-panel);
+}
+
+.mz-modal-card,
+.mz-more-panel {
+  border: 1px solid var(--soft-line);
+  border-radius: var(--radius-feature);
+  box-shadow: var(--soft-shadow);
+}
+
+.mz-modal-backdrop {
+  background: rgb(7 14 12 / .55);
+}
+
+.mz-field,
+.mz-subject-select,
+.mu-shell :is(.mu-input, .mu-select, .mu-textarea) {
+  border-radius: var(--radius-control);
+}
+
+.mu-shell .mu-card .mu-card {
+  background: var(--soft-fill);
+  border-color: transparent;
+}
+
+.mz-cta,
+.mz-pill,
+.mz-nav-btn,
+.mz-dock button,
+.mu-shell .mu-btn,
+.mu-shell .mu-subtab {
+  transition: background-color var(--motion-fast) var(--motion-ease),
+    color var(--motion-fast) var(--motion-ease),
+    transform var(--motion-fast) var(--motion-ease);
+}
+
+.mz-cta:active:not(:disabled),
+.mu-shell .mu-btn:active:not(:disabled) {
+  transform: scale(.98);
+}
+
+html[data-theme] .mz-nav-btn.is-active,
+html[data-theme] .mz-dock button.is-active,
+.mu-shell .mu-subtab.is-active {
+  background: var(--tone-emerald-bg);
+  color: var(--tone-emerald-text);
+}
+
+.mz-desktop-nav,
+.mz-dock {
+  border-color: var(--soft-line);
+  background: var(--bg-surface);
+}
+
+@media (min-width: 1024px) {
+  html {
+    scroll-padding-top: 160px;
+  }
+  .mz-desktop-nav {
+    position: static;
+    width: fit-content;
+    margin: 0 auto 10px;
+    transform: none;
+    background: var(--soft-fill);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    border: 1px solid var(--soft-line);
+    box-shadow: none;
+  }
+}
+
+.mz-rail-row.is-future {
+  opacity: .75;
+}
+
+@media (max-width: 1023px) {
+  .mz-dock button {
+    flex-direction: column;
+    gap: 3px;
+    min-height: 48px;
+    font-size: .75rem;
+  }
+  .mz-dock button svg {
+    display: block;
+    width: 20px;
+    height: 20px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.7;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+}
+
+.mu-shell :is(.mu-input, .mu-select, .mu-textarea):focus-visible {
+  outline: 2px solid var(--accent-emerald);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .mz-modal-card,
+  .mz-more-panel {
+    animation: mizan-surface-in var(--motion-normal) var(--motion-ease) both;
+  }
+}
+
+@keyframes mizan-surface-in {
+  from { opacity: 0; transform: translateY(5px) scale(.99); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@media (min-width: 900px) {
+  .mz-today-grid {
+    min-height: clamp(340px, 37vw, 440px);
+  }
+}
+
+@media (max-width: 640px) {
+  .mz-today-sheet,
+  .mz-today-grid {
+    gap: 16px;
+  }
+  .mz-today-sheet > .mz-today {
+    padding: 18px 14px;
+    border-radius: var(--radius-panel);
+  }
+  .mz-agenda {
+    border-radius: var(--radius-panel);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mz-cta:active:not(:disabled),
+  .mu-shell .mu-btn:active:not(:disabled) {
+    transform: none;
+  }
+}

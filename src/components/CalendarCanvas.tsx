@@ -716,7 +716,9 @@ function DayTimelineColumnInner({
             {isShortBar ? (
               /* Precision mini pill anchored on top without inflating the true duration bar height */
               <div
-                className={`pointer-events-none absolute -top-2.5 start-1.5 z-30 inline-flex items-center gap-1 rounded-full border border-emerald-500/60 bg-[var(--bg-surface)]/95 px-2 py-0.5 text-[10px] font-bold shadow-sm whitespace-nowrap tabular-nums transition-opacity ${
+                className={`pointer-events-none absolute ${
+                  bounds.topPx < 12 ? 'top-0.5' : '-top-2.5'
+                } start-1.5 z-30 inline-flex items-center gap-1 rounded-full border border-emerald-500/60 bg-[var(--bg-surface)]/95 px-2 py-0.5 text-[10px] font-bold shadow-sm whitespace-nowrap tabular-nums transition-opacity ${
                   compact
                     ? 'opacity-0 group-hover/session:opacity-100 group-focus-visible/session:opacity-100'
                     : ''
@@ -1070,7 +1072,7 @@ export const CalendarCanvas = memo(function CalendarCanvas({
               اليوم
             </button>
 
-            <h2 className="text-base sm:text-lg font-extrabold text-[var(--text-primary)] truncate">
+            <h2 className="text-sm sm:text-lg font-extrabold text-[var(--text-primary)] truncate">
               {calendarTitle}
             </h2>
           </div>
@@ -1216,6 +1218,7 @@ export const CalendarCanvas = memo(function CalendarCanvas({
                   <button
                     key={day.date}
                     type="button"
+                    title={mode === 'week' ? `اضغط لعرض يوم ${getWeekdayNameArabic(day.date)}` : undefined}
                     onClick={() => {
                       onSelectDay(day.date);
                       if (mode === 'week') onChangeMode('day');
@@ -1238,7 +1241,10 @@ export const CalendarCanvas = memo(function CalendarCanvas({
                         {dayNumber(day.date)}
                       </span>
                       {dayXpSeconds > 0 && (
-                        <span className="text-[10px] font-bold text-[var(--tone-emerald-strong)] tabular-nums">
+                        <span
+                          title="إجمالي المذاكرة الفعلي المسجل"
+                          className="text-[10px] font-bold text-[var(--tone-emerald-strong)] tabular-nums"
+                        >
                           {formatSecondsToHHMM(dayXpSeconds)}
                         </span>
                       )}

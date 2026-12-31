@@ -78,7 +78,7 @@ function EmailOtpLoginForm({ onSwitchToPasscode }: { onSwitchToPasscode: () => v
 
   return (
     <main className="min-h-screen flex items-center justify-center p-4 bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      <section className="w-full max-w-md rounded-2xl mizan-card p-7 space-y-6">
+      <section className="mz-login-card w-full max-w-md rounded-2xl mizan-card p-7 space-y-6">
         <div className="flex flex-col items-center text-center gap-3">
           <Image
             src="/logo.png"
@@ -240,7 +240,7 @@ function LoginForm({ onSwitchToEmail }: { onSwitchToEmail?: () => void }) {
 
   return (
     <main className="min-h-screen flex items-center justify-center p-4 bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      <section className="w-full max-w-md rounded-2xl mizan-card p-7 space-y-6">
+      <section className="mz-login-card w-full max-w-md rounded-2xl mizan-card p-7 space-y-6">
         <div className="flex flex-col items-center text-center gap-3">
           <Image
             src="/logo.png"

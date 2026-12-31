@@ -28,6 +28,8 @@ describe('sync contracts', () => {
   it('accepts a valid op', () => {
     const result = parseSyncPush({ ops: [validOp()] });
     expect(result.ok).toBe(true);
+    const winResult = parseSyncPush({ ops: [validOp({ origin: 'windows' })] });
+    expect(winResult.ok).toBe(true);
   });
 
   it('rejects unknown fields', () => {

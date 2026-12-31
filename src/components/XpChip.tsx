@@ -6,7 +6,14 @@ import type { XpSummary } from '@/lib/xp-engine';
 const RANK_ICONS: Array<[number, string]> = [[15, '👑'], [10, '🥇'], [6, '🔥'], [3, '🚀'], [1, '🌱']];
 
 /** Read-only reward bar: XP is earned automatically, there is nothing to fill in. */
-export function XpChip({ refreshKey }: { refreshKey: string }) {
+export function XpChip({
+  refreshKey,
+  streakDays,
+}: {
+  refreshKey: string;
+  /** Unified study streak from `computeStreakSummary` so every view matches. */
+  streakDays?: number;
+}) {
   const [xp, setXp] = useState<XpSummary | null>(null);
 
   useEffect(() => {
@@ -29,6 +36,7 @@ export function XpChip({ refreshKey }: { refreshKey: string }) {
   if (!xp || !xp.levelTitle) return null;
 
   const icon = RANK_ICONS.find(([min]) => xp.level >= min)?.[1] ?? '🌱';
+  const displayedStreak = typeof streakDays === 'number' ? streakDays : 0;
 
   return (
     <div
@@ -53,7 +61,7 @@ export function XpChip({ refreshKey }: { refreshKey: string }) {
         />
       </span>
       {xp.todayEarnedXp > 0 && <span dir="ltr">+{xp.todayEarnedXp} XP</span>}
-      {xp.currentStreakDays > 1 && <span>🔥 {xp.currentStreakDays} يوم</span>}
+      {displayedStreak > 0 && <span>🔥 {displayedStreak} يوم</span>}
     </div>
   );
 }

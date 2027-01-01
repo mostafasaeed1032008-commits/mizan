@@ -1020,5 +1020,10 @@ export async function lockAndCloseAtReportTime(
   }
 
   const snapshot = await getStopwatchSnapshot(validDateKey, { ...options, db, now });
+  if (autoPaused) {
+    await runXpHookBestEffort(() =>
+      syncStudyDayXp(snapshot.dateKey, snapshot.todayXpSeconds, snapshot.dailyXpTargetMin, db)
+    );
+  }
   return { autoPaused, snapshot };
 }

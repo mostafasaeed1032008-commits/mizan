@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildWhatsAppShareUrl,
   isValidWhatsAppPhone,
+  MAX_WHATSAPP_TEXT_LENGTH,
   normalizeWhatsAppPhone,
   parseWhatsAppFriendsList,
   WhatsAppPhoneValidationError,
@@ -61,5 +62,13 @@ describe('whatsapp report share helpers', () => {
     expect(() =>
       parseWhatsAppFriendsList([{ id: 'f1', name: '', phone: '01012345678' }])
     ).toThrow(WhatsAppPhoneValidationError);
+  });
+
+  it('truncates oversized report text safely before building wa.me URL', () => {
+    const huge = 'أ'.repeat(MAX_WHATSAPP_TEXT_LENGTH + 500);
+    const url = buildWhatsAppShareUrl(huge);
+    const decoded = decodeURIComponent(url.split('text=')[1] ?? '');
+    expect(decoded.length).toBe(MAX_WHATSAPP_TEXT_LENGTH);
+    expect(decoded.endsWith('…')).toBe(true);
   });
 });

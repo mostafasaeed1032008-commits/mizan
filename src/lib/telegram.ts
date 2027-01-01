@@ -44,6 +44,24 @@ export interface TelegramUpdate {
 export interface TelegramCallOptions {
   token?: string;
   fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+}
+
+const DEFAULT_TELEGRAM_TIMEOUT_MS = 10_000;
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  fetchImpl: typeof fetch,
+  timeoutMs: number = DEFAULT_TELEGRAM_TIMEOUT_MS
+): Promise<Response> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetchImpl(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timeoutId);
+  }
 }
 
 export interface SendTelegramMessageOptions extends TelegramCallOptions {
@@ -333,11 +351,16 @@ async function callTelegramApi<T>(
 
   const fetchImpl = options.fetchImpl ?? fetch;
   try {
-    const response = await fetchImpl(`https://api.telegram.org/bot${token}/${method}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
+    const response = await fetchWithTimeout(
+      `https://api.telegram.org/bot${token}/${method}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      fetchImpl,
+      options.timeoutMs
+    );
 
     if (!response.ok) {
       const errorText = await response.text().catch(() => '');
@@ -440,13 +463,25 @@ export async function sendTelegramPhoto(
   options: SendTelegramPhotoOptions = {}
 ): Promise<SendTelegramMessageResult> {
   if (!chatId && chatId !== 0) {
-    return { ok: false, messageId: null };
+    return {
+      ok: false,
+      messageId: null,
+      httpStatus: null,
+      errorCode: null,
+      description: 'missing_chat_id',
+    };
   }
 
   const token = options.token ?? process.env.TELEGRAM_BOT_TOKEN;
   if (!token) {
     console.warn('Telegram skipped (sendPhoto): TELEGRAM_BOT_TOKEN is not configured');
-    return { ok: false, messageId: null };
+    return {
+      ok: false,
+      messageId: null,
+      httpStatus: null,
+      errorCode: null,
+      description: 'missing_token',
+    };
   }
 
   const form = new FormData();
@@ -464,25 +499,43 @@ export async function sendTelegramPhoto(
 
   const fetchImpl = options.fetchImpl ?? fetch;
   try {
-    const response = await fetchImpl(`https://api.telegram.org/bot${token}/sendPhoto`, {
-      method: 'POST',
-      body: form,
-    });
+    const response = await fetchWithTimeout(
+      `https://api.telegram.org/bot${token}/sendPhoto`,
+      {
+        method: 'POST',
+        body: form,
+      },
+      fetchImpl,
+      options.timeoutMs
+    );
 
     if (!response.ok) {
       const errorText = await response.text().catch(() => '');
       console.error(`Telegram sendPhoto HTTP ${response.status}: ${errorText}`);
-      return { ok: false, messageId: null };
+      return {
+        ok: false,
+        messageId: null,
+        httpStatus: response.status,
+        errorCode: response.status,
+        description: errorText || `HTTP ${response.status}`,
+      };
     }
 
     const body = (await response.json()) as {
       ok?: boolean;
       result?: { message_id?: number };
+      error_code?: number;
       description?: string;
     };
     if (!body.ok) {
       console.error(`Telegram sendPhoto API error: ${body.description ?? 'unknown error'}`);
-      return { ok: false, messageId: null };
+      return {
+        ok: false,
+        messageId: null,
+        httpStatus: response.status ?? null,
+        errorCode: typeof body.error_code === 'number' ? body.error_code : null,
+        description: body.description ?? 'unknown error',
+      };
     }
 
     const messageId =
@@ -490,7 +543,13 @@ export async function sendTelegramPhoto(
     return { ok: true, messageId };
   } catch (error) {
     console.error('Telegram sendPhoto request failed:', error);
-    return { ok: false, messageId: null };
+    return {
+      ok: false,
+      messageId: null,
+      httpStatus: null,
+      errorCode: null,
+      description: error instanceof Error ? error.message : 'network_error',
+    };
   }
 }
 

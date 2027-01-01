@@ -19,6 +19,7 @@ export interface YearlyBranchSummary {
   scoredDays: number;
   totalDays: number;
   coveragePct: number;
+  trackedCoveragePct: number;
 }
 
 export interface YearlyStandardSummary {
@@ -31,6 +32,8 @@ export interface YearlyStandardSummary {
 
 export interface YearlySummaryResult {
   periodPrefix: string; // e.g. '2026' or '2026-12'
+  periodTotalDays: number;
+  trackedDays: number;
   fullEvaluatedDays: number;
   minimalDays: number;
   draftDays: number;
@@ -41,6 +44,28 @@ export interface YearlySummaryResult {
     openedDate: string;
     resolvedDate: string | null;
   }>;
+}
+
+/**
+ * Returns the exact calendar day count for `YYYY-MM` (28..31) or `YYYY` (365/366),
+ * respecting leap years. Returns null for non-calendar prefixes.
+ */
+export function computePeriodTotalDays(periodPrefix: string): number | null {
+  const monthMatch = /^(\d{4})-(\d{2})$/.exec(periodPrefix);
+  if (monthMatch) {
+    const year = Number(monthMatch[1]);
+    const month = Number(monthMatch[2]);
+    if (month >= 1 && month <= 12) {
+      return new Date(Date.UTC(year, month, 0)).getUTCDate();
+    }
+  }
+  const yearMatch = /^(\d{4})$/.exec(periodPrefix);
+  if (yearMatch) {
+    const year = Number(yearMatch[1]);
+    const isLeap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+    return isLeap ? 366 : 365;
+  }
+  return null;
 }
 
 /**
@@ -73,7 +98,8 @@ export function buildYearlySummaryFromRows(params: {
   const fullEvaluatedDays = periodReports.filter((r) => r.status === 'evaluated').length;
   const minimalDays = periodReports.filter((r) => r.status === 'minimal').length;
   const draftDays = periodReports.filter((r) => r.status === 'draft').length;
-  const totalTrackedDays = Math.max(fullEvaluatedDays, periodReports.length);
+  const trackedDays = Math.max(fullEvaluatedDays, periodReports.length);
+  const periodTotalDays = computePeriodTotalDays(periodPrefix) ?? trackedDays;
 
   const periodScores = params.scores.filter((s) => s.date.startsWith(periodPrefix));
   const scoresByBranch = new Map<string, Array<{ state: 'scored' | 'unmentioned' | 'not_applicable'; score: number | null }>>();
@@ -88,15 +114,15 @@ export function buildYearlySummaryFromRows(params: {
     .map((st) => {
       const stBranches = params.branches.filter((b) => b.standardId === st.id && !b.isArchived);
       const branchSummaries: YearlyBranchSummary[] = stBranches.map((br) => {
-        const stats = computeBranchCoverageStats(
-          scoresByBranch.get(br.id) ?? [],
-          totalTrackedDays,
-        );
+        const branchScores = scoresByBranch.get(br.id) ?? [];
+        const stats = computeBranchCoverageStats(branchScores, periodTotalDays);
+        const trackedStats = computeBranchCoverageStats(branchScores, trackedDays);
         return {
           branchId: br.id,
           slug: br.slug,
           title: br.title,
           ...stats,
+          trackedCoveragePct: trackedStats.coveragePct,
         };
       });
 
@@ -114,7 +140,9 @@ export function buildYearlySummaryFromRows(params: {
     .filter(
       (p) =>
         p.status === 'resolved' &&
-        (p.resolvedDate?.startsWith(periodPrefix) || p.openedDate.startsWith(periodPrefix)),
+        (p.resolvedDate
+          ? p.resolvedDate.startsWith(periodPrefix)
+          : p.openedDate.startsWith(periodPrefix)),
     )
     .map((p) => ({
       id: p.id,
@@ -125,6 +153,8 @@ export function buildYearlySummaryFromRows(params: {
 
   return {
     periodPrefix,
+    periodTotalDays,
+    trackedDays,
     fullEvaluatedDays,
     minimalDays,
     draftDays,

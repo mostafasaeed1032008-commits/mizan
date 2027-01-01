@@ -765,6 +765,20 @@ npx drizzle-kit check        # أو مقارنة schema مع قاعدة فرع �
 - **T1.5:** اختبارات جديدة/موسعة لـ`logical-day` و`start-shifted-day` و`day-routes` و`monitoring-excuse-context` و`time` (عبور منتصف الفجر، shift بعد منتصف الليل، نافذة يتيمة، DST/سنة كبيسة، حدود الشهر/السنة).
 - **التحقق:** `npx vitest run` = **48 ملف / 280 اختبار ناجح**؛ `npx tsc --noEmit` نظيف؛ `npm run lint` = 0 أخطاء (تحذيرات أسماء `_` فقط في ملف اختبار قديم)؛ `docs/audit/**` مستبعد من ESLint.
 
+### 2027-01-01 — Wave 3 (T3.1–T3.9 + T3.11) مكتمل بالكود (غير مُلتزم بعد / الهجرة 0006 لم تُطبَّق على Neon)
+
+- **قفل التيك الذري (T3.1):** `acquireMonitorTickLock` / `releaseMonitorTickLock` على جدول `monitor_tick_lock` (lease 4 دقائق) يحمي `runProductionMonitorTick` و`autoCheckOverdueReportDelivery` ويعيد `tick_skipped_locked` عند التداخل.
+- **Idempotency للتنبيهات والإهمال (T3.2):** `claimIdlePing` / `savePingTelegramMsgId` / `claimEscalation` / `claimRunawayPing` بشرط ذري و`RETURNING` قبل الإرسال؛ `neglect_logs.dedup_key` (bucket 15د) مع `onConflictDoNothing`؛ `startExcusePrompt` يرجع `boolean`؛ `friend_alert_events` يُحجز ذريًا قبل إرسال Dead-Man ويُحذف الحجز عند فشل الإرسال.
+- **تسليم التقرير الليلي وإعادة المحاولة (T3.3):** تتبّع `delivery_status/attempts/error/delivered_at` في `daily_reports`، دالة `retryPendingDailyReports` بتباعد أُسي (5..60د، حد 5 محاولات وتنبيه Push للمالك عند الاستنفاد)، تمرير أخطاء HTTP/API من `sendTelegramPhoto`، ووعي الإرسال اليدوي `manualResendAwareness` في `/api/reports/send-telegram` دون إعادة إرسال مضلّلة.
+- **الجلسة الهاربة وXP عند الإقفال التلقائي (T3.4):** فحص الـrunaway بعمر الجلسة (`startedAt`) بدل `lastHeartbeatAt`؛ واستدعاء `syncStudyDayXp` بعد الإقفال التلقائي في `lockAndCloseAtReportTime` و`closeOrphanPreviousSession`.
+- **نص تصعيد الـ15د (T3.5):** `describeMonitoringAction('escalated', friendAlerted)` لم يعد يدّعي إبلاغ الصديق عند `friendAlerted=false`؛ وإضافة وصف `tick_skipped_locked`.
+- **Dead-Man والموافقة ومكافحة التلاعب (T3.6):** إصلاح عدّاد سقف أيام الحد الأدنى (`countPriorMinimalDaysInWeek` بنافذة 7 أيام متحركة — اليومان 1 و2 يمرّان و3+ فقط يتجاوز)؛ توحيد `checkDeadManSwitch` مع `evaluateDeadManSwitch`؛ فرض `app_settings.friend_consent_status === 'consented'` المستمر؛ منع تجاوز تبريد الـ72 ساعة عند تغيير الصديق عبر `/start <token>` بتحويله لـ`requestRuleChange`؛ رفض الربط الذاتي في الاتجاهين (`chatId` + `userId`)؛ وتصعيد زر `fr_nr` مرة واحدة للمستوى الثاني (`level2_followup`).
+- **Webhook تيليجرام والمهلات (T3.7):** خصم `update_id` عبر `telegram_processed_updates`، التحقق من `from.id` مقابل `owner_telegram_user_id`/`friend_telegram_user_id` مع backfill آمن للمحادثات الخاصة، ومهلة 10 ثوانٍ (`AbortController`) لكل طلبات تيليجرام وPush.
+- **الكرون والحد الزمني وواتساب (T3.8/T3.9):** `export const maxDuration = 60` لمسارات الكرون والويب هوك والتقارير والمحاسبة والموبايل؛ تعديل `/api/cron/catchup` في `vercel.json` إلى `0 4 * * *` UTC (بعد الفجر) وتوثيق ترتيب الهجرات `0001..0006` في `README.md`؛ وقص نص `wa.me` عند `MAX_WHATSAPP_TEXT_LENGTH = 1800`.
+- **الملخص السنوي/الشهري (T3.11):** استخدام أيام الفترة الفعلية (`periodTotalDays` مع السنوات الكبيسة) كمقام لـ`coveragePct` مع فصل `trackedCoveragePct`، ونسب المشاكل المحلولة لشهر الحل (`resolvedDate`) فقط لمنع الازدواج.
+- **حالة الهجرة وgit:** ملف `drizzle/0006_monitoring_reliability.sql` جاهز ونسخة Neon الاحتياطية موجودة في `.backups/`، لكن الهجرة **لم تُطبَّق على Neon بعد** والتعديلات **غير مُلتزمة** بانتظار موافقة المالك.
+- **التحقق:** `npx tsc --noEmit` = 0 أخطاء؛ `npm test` = **49 ملف / 291 اختبار ناجح**؛ `npm run lint` = 0 أخطاء (3 تحذيرات `_` قديمة في `monitoring.test.ts:1027`)؛ `npm run build` = **63 مسار بنجاح**.
+
 ### الترتيب التالي المقترح للتنفيذ
 1. **Wave 1 (T1.1–T1.5):** خدمة `LogicalDay` موحدة + ترحيل مفاتيح اليوم في العادات/المهام/XP/المراقبة/التقارير + إصلاح عبور منتصف الليل/الفجر والـshift، مع اختبارات الحدود. (الأكبر أثراً ويحتاج تركيزاً؛ البيانات التاريخية تُترك كما هي في المرحلة الأولى ويُطبّق التوحيد على الكتابات الجديدة بلا هجرة مدمرة.)
 2. **Wave 3 الجزئي:** قفل التيك الذري (T3.1/T3.2) ثم outbox/إعادة تسليم التقرير (T3.3).

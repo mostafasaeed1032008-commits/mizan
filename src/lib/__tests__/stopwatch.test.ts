@@ -629,6 +629,11 @@ describe('stopwatch cloud session lifecycle', () => {
           sentAt: reportSentAt,
           payloadJson: {},
           telegramMessageId: 55,
+          deliveryStatus: 'sent',
+          deliveryAttempts: 1,
+          lastDeliveryError: null,
+          deliveredAt: reportSentAt,
+          lastDeliveryAttemptAt: reportSentAt,
         },
       ],
     });
@@ -830,6 +835,11 @@ describe('stopwatch cloud session lifecycle', () => {
       sentAt: now,
       payloadJson: {},
       telegramMessageId: 101,
+      deliveryStatus: 'sent',
+      deliveryAttempts: 1,
+      lastDeliveryError: null,
+      deliveredAt: now,
+      lastDeliveryAttemptAt: now,
     });
 
     const lockedSnap = await getStopwatchSnapshot('2026-11-29', { db, fetchImpl, now });

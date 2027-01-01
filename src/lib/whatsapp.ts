@@ -5,6 +5,7 @@ export interface WhatsAppFriendContact {
 }
 
 export const MAX_WHATSAPP_FRIENDS = 20;
+export const MAX_WHATSAPP_TEXT_LENGTH = 1800;
 
 /** Error thrown when a WhatsApp friend phone or contact payload is invalid. */
 export class WhatsAppPhoneValidationError extends Error {
@@ -97,7 +98,11 @@ export function parseWhatsAppFriendsList(raw: unknown): WhatsAppFriendContact[] 
  * When `phone` is omitted, opens WhatsApp's recipient/group picker cleanly in 1 click.
  */
 export function buildWhatsAppShareUrl(reportText: string, phone?: string | null): string {
-  const encodedText = encodeURIComponent(reportText);
+  const safeText =
+    reportText.length > MAX_WHATSAPP_TEXT_LENGTH
+      ? `${reportText.slice(0, MAX_WHATSAPP_TEXT_LENGTH - 1)}…`
+      : reportText;
+  const encodedText = encodeURIComponent(safeText);
   if (phone && phone.trim().length > 0) {
     const normalized = normalizeWhatsAppPhone(phone);
     return `https://wa.me/${normalized}?text=${encodedText}`;

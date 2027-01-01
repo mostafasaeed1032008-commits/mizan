@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { buildYearlySummaryFromRows } from '../yearly';
+import { buildYearlySummaryFromRows, computePeriodTotalDays } from '../yearly';
 
 describe('muhasaba yearly summary aggregator', () => {
-  it('excludes unmentioned/not_applicable from averages, computes coverage, and separates minimalDays', () => {
+  it('excludes unmentioned/not_applicable from averages, uses full period days for coverage, and separates minimalDays', () => {
     const summary = buildYearlySummaryFromRows({
       periodPrefix: '2026-12',
       standards: [
@@ -28,15 +28,29 @@ describe('muhasaba yearly summary aggregator', () => {
       problems: [
         { id: 'p1', title: 'التشتت', status: 'resolved', openedDate: '2026-12-01', resolvedDate: '2026-12-10' },
         { id: 'p2', title: 'قيد المعالجة', status: 'active', openedDate: '2026-12-05', resolvedDate: null },
+        // Opened in Dec but resolved in Jan -> must NOT be counted in Dec.
+        { id: 'p3', title: 'مشكلة عابرة', status: 'resolved', openedDate: '2026-12-28', resolvedDate: '2027-01-03' },
       ],
     });
 
+    expect(summary.periodTotalDays).toBe(31);
+    expect(summary.trackedDays).toBe(3);
     expect(summary.fullEvaluatedDays).toBe(2);
     expect(summary.minimalDays).toBe(1);
     expect(summary.standards[0].avgScore).toBe(7);
-    expect(summary.standards[0].branches[0].coveragePct).toBe(67); // 2 of 3 tracked days
+    expect(summary.standards[0].branches[0].coveragePct).toBe(6); // 2 of 31 days in Dec
+    expect(summary.standards[0].branches[0].trackedCoveragePct).toBe(67); // 2 of 3 tracked days
     expect(summary.standards[1].avgScore).toBeNull(); // never 0
     expect(summary.resolvedProblems).toHaveLength(1);
     expect(summary.resolvedProblems[0].title).toBe('التشتت');
+  });
+
+  it('computes exact calendar days across leap and non-leap years and months', () => {
+    expect(computePeriodTotalDays('2024')).toBe(366);
+    expect(computePeriodTotalDays('2026')).toBe(365);
+    expect(computePeriodTotalDays('2024-02')).toBe(29);
+    expect(computePeriodTotalDays('2026-02')).toBe(28);
+    expect(computePeriodTotalDays('2026-11')).toBe(30);
+    expect(computePeriodTotalDays('2026-12')).toBe(31);
   });
 });

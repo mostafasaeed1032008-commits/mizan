@@ -4,6 +4,8 @@ import {
   verifyCronAuthorization,
 } from '@/lib/monitoring-engine';
 
+export const maxDuration = 60;
+
 async function handleCronMonitor(request: Request) {
   const authorized = verifyCronAuthorization(
     request.headers.get('authorization'),

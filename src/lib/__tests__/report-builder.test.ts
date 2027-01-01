@@ -278,6 +278,11 @@ describe('nightly friend report builder', () => {
       date: '2026-11-29',
       sentAt: new Date('2026-11-29T19:00:00Z'),
       telegramMessageId: 901,
+      deliveryStatus: 'sent',
+      deliveryAttempts: 1,
+      lastDeliveryError: null,
+      deliveredAt: new Date('2026-11-29T19:00:00Z'),
+      lastDeliveryAttemptAt: new Date('2026-11-29T19:00:00Z'),
       payloadJson: {
         dateKey: '2026-11-29',
         soloXpSeconds: 18000,
@@ -373,6 +378,11 @@ describe('nightly friend report builder', () => {
       date: '2026-11-29',
       sentAt: new Date('2026-11-29T19:00:00Z'),
       telegramMessageId: 777,
+      deliveryStatus: 'sent',
+      deliveryAttempts: 1,
+      lastDeliveryError: null,
+      deliveredAt: new Date('2026-11-29T19:00:00Z'),
+      lastDeliveryAttemptAt: new Date('2026-11-29T19:00:00Z'),
       payloadJson: {
         dateKey: '2026-11-29',
         soloXpSeconds: 18000,

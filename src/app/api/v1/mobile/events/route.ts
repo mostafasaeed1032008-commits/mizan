@@ -7,6 +7,8 @@ import { buildMobilePolicyPayload } from '../policy/route';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+export const maxDuration = 60;
+
 /** Strict privacy denylist per spec §5.5(و)(7): reject raw app/package/URL/free-text fields. */
 const FORBIDDEN_KEYS = new Set([
   'packageName',

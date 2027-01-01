@@ -6,6 +6,8 @@ import {
 } from '@/lib/monitoring-engine';
 import type { TelegramUpdate } from '@/lib/telegram';
 
+export const maxDuration = 60;
+
 export async function POST(request: Request) {
   const secretValid = verifyTelegramSecret(
     request.headers.get('x-telegram-bot-api-secret-token'),

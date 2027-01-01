@@ -1,20 +1,18 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
-import { and, eq, isNull, lte, or } from 'drizzle-orm';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { and, eq, inArray, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
 import {
   appSettings,
   calendarBlocks,
   consequenceState,
-  dailyMuhasabaReports,
   dailyReports,
   friendAlertEvents,
   getDb,
   monitoringState,
-  muhasabaBranches,
-  muhasabaBranchScores,
-  muhasabaStandards,
+  monitorTickLock,
   neglectLogs,
   prayerDays,
   studySessions,
+  telegramProcessedUpdates,
   type BlockCode,
   type Database,
 } from '@/db';
@@ -22,11 +20,12 @@ import { ensureSeeded } from '@/db/seed';
 import {
   applyMaturedRuleChanges,
   ensureConsequenceState,
+  evaluateDeadManSwitch,
   recordUrgeEvent,
+  requestRuleChange,
 } from './muhasaba/consequences';
 import { resolveMuhasabaDateKey } from './muhasaba/day-key';
 import { saveMinimalCheckin, upsertMuhasabaDraft } from './muhasaba/engine';
-import { computeDayEvaluationSummary, isMinimalDayWithinWeeklyCap } from './muhasaba/scoring';
 import { createCalendarBlock, expandRecurringBlocksForDate } from './calendar-service';
 import {
   applyShiftedDayToPrayerDay,
@@ -60,6 +59,7 @@ import {
   answerTelegramCallbackQuery,
   buildCompanionMenuKeyboard,
   buildFriendAlertKeyboard,
+  buildFriendConsentKeyboard,
   buildMinimalCheckinKeyboard,
   parseMinimalCheckinCallback,
   buildRunawayPingKeyboard,
@@ -71,6 +71,7 @@ import {
   type TelegramInlineKeyboardMarkup,
   type TelegramUpdate,
 } from './telegram';
+import { runXpHookBestEffort, syncStudyDayXp } from './xp-engine';
 
 function resolveTelegramWebAppUrl(): string | null {
   const raw =
@@ -95,6 +96,83 @@ const ESCALATION_COOLDOWN_MS = 30 * 60_000;
 const BREAK_DURATION_MS = 15 * 60_000;
 const RUNAWAY_THRESHOLD_MS = 180 * 60_000;
 const RUNAWAY_COOLDOWN_MS = 60 * 60_000;
+export const TICK_LOCK_LEASE_MS = 4 * 60_000;
+export const MAX_REPORT_DELIVERY_ATTEMPTS = 5;
+
+/** Exponential backoff for retrying undelivered nightly reports (5m..60m). */
+export function computeReportRetryBackoffMs(attempts: number): number {
+  const step = Math.max(0, attempts - 1);
+  return Math.min(60, 5 * Math.pow(2, step)) * 60_000;
+}
+
+/** Deterministic 15-minute bucket key for idempotent `neglect_logs` inserts. */
+export function buildNeglectDedupKey(
+  dateKey: string,
+  blockCode: BlockCode,
+  detectedAt: Date
+): string {
+  const bucket15m = Math.floor(detectedAt.getTime() / (15 * 60_000));
+  return `${dateKey}:${blockCode}:${bucket15m}`;
+}
+
+/** Acquires the single-row DB lease atomically; returns false if another worker holds it. */
+export async function acquireMonitorTickLock(
+  db: Database,
+  owner: string,
+  now: Date = new Date(),
+  leaseMs: number = TICK_LOCK_LEASE_MS
+): Promise<boolean> {
+  const expiresAt = new Date(now.getTime() + leaseMs);
+  const rows = await db
+    .insert(monitorTickLock)
+    .values({
+      id: 1,
+      lockedAt: now,
+      lockedBy: owner,
+      expiresAt,
+    })
+    .onConflictDoUpdate({
+      target: monitorTickLock.id,
+      set: {
+        lockedAt: now,
+        lockedBy: owner,
+        expiresAt,
+      },
+      where: lte(monitorTickLock.expiresAt, now),
+    })
+    .returning({ id: monitorTickLock.id });
+
+  return rows.length > 0;
+}
+
+/** Releases the DB lease only if still owned by `owner`. */
+export async function releaseMonitorTickLock(db: Database, owner: string): Promise<void> {
+  try {
+    await db
+      .delete(monitorTickLock)
+      .where(and(eq(monitorTickLock.id, 1), eq(monitorTickLock.lockedBy, owner)));
+  } catch (error) {
+    console.error('Failed to release monitor_tick_lock:', error);
+  }
+}
+
+/** Records a Telegram webhook `update_id` atomically; returns false if already processed. */
+export async function claimTelegramUpdateId(
+  db: Database,
+  updateId: number,
+  now: Date = new Date()
+): Promise<boolean> {
+  const rows = await db
+    .insert(telegramProcessedUpdates)
+    .values({
+      updateId,
+      processedAt: now,
+    })
+    .onConflictDoNothing({ target: telegramProcessedUpdates.updateId })
+    .returning({ updateId: telegramProcessedUpdates.updateId });
+
+  return rows.length > 0;
+}
 
 export interface MonitoringContext {
   dateKey: string;
@@ -105,6 +183,8 @@ export interface MonitoringContext {
   dayEndsAt: Date | null;
   isExcused: boolean;
   isStopwatchRunning: boolean;
+  /** Session start timestamp used to measure total session age for runaway detection. */
+  activeSessionStartedAt?: Date | null;
   activeSessionLastActivityAt: Date | null;
   strictWindow: StrictWindow | null;
   lastActivityAt: Date | null;
@@ -120,6 +200,9 @@ export interface MonitoringContext {
   lastRunawayPingAt: Date | null;
   userTelegramChatId: string | null;
   friendTelegramChatId: string | null;
+  ownerTelegramUserId?: string | null;
+  friendTelegramUserId?: string | null;
+  friendConsentStatus?: 'none' | 'pending_consent' | 'consented' | 'stopped';
   pairTokenUser: string | null;
   pairTokenFriend: string | null;
 }
@@ -131,10 +214,18 @@ export interface InsertNeglectInput {
   minutesMissed: number;
   reason: string;
   friendAlerted: boolean;
+  dedupKey?: string;
+}
+
+export interface BindTelegramChatResult {
+  status: 'bound' | 'cooling_off' | 'rejected';
+  message?: string;
+  consentAlertId?: string;
 }
 
 export interface MonitoringDeps {
   getContext(now: Date): Promise<MonitoringContext>;
+  claimUpdateId?(updateId: number, now: Date): Promise<boolean>;
   sendUser(text: string, keyboard?: TelegramInlineKeyboardMarkup): Promise<number | null>;
   sendDirectMessage(
     chatId: string,
@@ -145,6 +236,14 @@ export interface MonitoringDeps {
   sendFriend(text: string): Promise<number | null>;
   clearPendingPing(): Promise<void>;
   clearExpiredExcusePrompt(): Promise<void>;
+  claimIdlePing?(input: {
+    pingSentAt: Date;
+    blockCode: BlockCode;
+    cooldownCutoff: Date;
+  }): Promise<boolean>;
+  savePingTelegramMsgId?(messageId: number): Promise<void>;
+  claimEscalation?(input: { pingSentAt: Date; cooldownUntil: Date }): Promise<boolean>;
+  claimRunawayPing?(input: { at: Date; cooldownCutoff: Date }): Promise<boolean>;
   markPingSent(input: {
     pingSentAt: Date;
     blockCode: BlockCode;
@@ -168,6 +267,13 @@ export interface MonitoringDeps {
     payloadJson: Record<string, unknown>;
   }): Promise<boolean>;
   saveReportTelegramMessageId(input: { dateKey: string; messageId: number }): Promise<void>;
+  recordDailyReportDeliveryResult?(input: {
+    dateKey: string;
+    sent: boolean;
+    messageId: number | null;
+    error: string | null;
+    now: Date;
+  }): Promise<void>;
   answerCallback(callbackQueryId: string, text?: string): Promise<void>;
   /** Optional inline-keyboard editor; production wires the Telegram API. */
   editMessageReplyMarkup?: typeof editMessageReplyMarkup;
@@ -180,13 +286,19 @@ export interface MonitoringDeps {
     startMin: number;
     endMin: number;
   }): Promise<void>;
-  startExcusePrompt(now: Date, dateKey?: string): Promise<void>;
+  startExcusePrompt(now: Date, dateKey?: string): Promise<boolean | void>;
   confirmExcuseFromBot(input: {
     dateKey: string;
     reason: string;
     now: Date;
   }): Promise<void>;
-  bindTelegramChat(input: { role: 'user' | 'friend'; chatId: string }): Promise<void>;
+  bindTelegramChat(input: {
+    role: 'user' | 'friend';
+    chatId: string;
+    userId?: string | null;
+    now?: Date;
+  }): Promise<BindTelegramChatResult | void>;
+  backfillTelegramUserId?(input: { role: 'user' | 'friend'; userId: string }): Promise<void>;
   sendNightlyReportMedia?: (input: {
     dateKey: string;
     text: string;
@@ -196,6 +308,7 @@ export interface MonitoringDeps {
     primaryMessageId: number | null;
     sentToUser: boolean;
     sentToFriend: boolean;
+    error?: string | null;
   }>;
   replyWithReportPhoto?: (input: { chatId: string; dateKey: string }) => Promise<void>;
   replyWithStatusSummary?: (input: { chatId: string; now: Date }) => Promise<void>;
@@ -239,7 +352,8 @@ export type MonitorTickAction =
   | 'ping_waiting'
   | 'cooldown'
   | 'ping_sent'
-  | 'idle_below_threshold';
+  | 'idle_below_threshold'
+  | 'tick_skipped_locked';
 
 export interface MonitorTickOutcome {
   action: MonitorTickAction;
@@ -255,6 +369,7 @@ export interface ProductionMonitoringOptions {
   fetchImpl?: typeof fetch;
   now?: Date;
   botToken?: string;
+  skipLock?: boolean;
 }
 
 export interface TestMonitoringOverrides {
@@ -264,6 +379,7 @@ export interface TestMonitoringOverrides {
   dayEndsAt?: Date | null;
   isExcused?: boolean;
   isStopwatchRunning?: boolean;
+  activeSessionStartedAt?: Date | null;
   activeSessionLastActivityAt?: Date | null;
   strictWindow?: StrictWindow | null;
   lastActivityAt?: Date | null;
@@ -281,6 +397,9 @@ export interface TestMonitoringOverrides {
   reportText?: string;
   userChatId?: string | null;
   friendChatId?: string | null;
+  ownerTelegramUserId?: string | null;
+  friendTelegramUserId?: string | null;
+  friendConsentStatus?: 'none' | 'pending_consent' | 'consented' | 'stopped';
   pairTokenUser?: string | null;
   pairTokenFriend?: string | null;
 }
@@ -365,6 +484,8 @@ export async function evaluateMonitoringTick(
     }
 
     let messageId: number | null = null;
+    let delivered = false;
+    let deliveryError: string | null = null;
     if (deps.sendNightlyReportMedia) {
       const delivery = await deps.sendNightlyReportMedia({
         dateKey,
@@ -373,13 +494,32 @@ export async function evaluateMonitoringTick(
         autoPausedAtReport: autoPaused,
       });
       messageId = delivery.primaryMessageId;
+      delivered = delivery.sentToUser || delivery.sentToFriend;
+      deliveryError = delivered
+        ? null
+        : delivery.error ?? 'telegram_delivery_failed';
     } else if (ctx.legacyFriendAlertsEnabled !== false) {
       messageId = await deps.sendFriend(text);
+      delivered = messageId !== null;
+      deliveryError = delivered ? null : 'telegram_send_failed';
     } else {
       // Phase 2 default: nightly study report stays private to owner (no auto-send to friend).
       messageId = await deps.sendUser(text);
+      delivered = messageId !== null;
+      deliveryError = delivered ? null : 'telegram_send_failed';
     }
-    if (messageId !== null) {
+    if (deps.recordDailyReportDeliveryResult) {
+      await deps.recordDailyReportDeliveryResult({
+        dateKey,
+        sent: delivered,
+        messageId,
+        error: deliveryError,
+        now,
+      });
+    } else if (messageId !== null) {
+      await deps.saveReportTelegramMessageId({ dateKey, messageId });
+    }
+    if (deps.recordDailyReportDeliveryResult && messageId !== null) {
       await deps.saveReportTelegramMessageId({ dateKey, messageId });
     }
 
@@ -417,13 +557,23 @@ export async function evaluateMonitoringTick(
       await deps.clearExpiredExcusePrompt();
     }
 
-    if (ctx.activeSessionLastActivityAt) {
-      const runawayElapsedMs = now.getTime() - ctx.activeSessionLastActivityAt.getTime();
+    const runawayOrigin = ctx.activeSessionStartedAt ?? ctx.activeSessionLastActivityAt;
+    if (runawayOrigin) {
+      const runawayElapsedMs = now.getTime() - runawayOrigin.getTime();
       const runawayCooldownOk =
         !ctx.lastRunawayPingAt ||
         now.getTime() - ctx.lastRunawayPingAt.getTime() >= RUNAWAY_COOLDOWN_MS;
 
       if (runawayElapsedMs >= RUNAWAY_THRESHOLD_MS && runawayCooldownOk) {
+        if (deps.claimRunawayPing) {
+          const claimed = await deps.claimRunawayPing({
+            at: now,
+            cooldownCutoff: new Date(now.getTime() - RUNAWAY_COOLDOWN_MS),
+          });
+          if (!claimed) {
+            return { action: 'stopwatch_running', dateKey };
+          }
+        }
         const runawayText =
           '⏱️ الستوبوتش شغال بقاله 3 ساعات متواصلة — لسه بتذاكر ولا نسيته مفتوح؟';
         await deps.sendUser(runawayText, buildRunawayPingKeyboard());
@@ -433,7 +583,9 @@ export async function evaluateMonitoringTick(
           tag: 'mizan-runaway',
           url: '/',
         });
-        await deps.markRunawayPingSent(now);
+        if (!deps.claimRunawayPing) {
+          await deps.markRunawayPingSent(now);
+        }
         return { action: 'runaway_ping_sent', dateKey };
       }
     }
@@ -484,6 +636,17 @@ export async function evaluateMonitoringTick(
 
     const elapsedPingMs = now.getTime() - ctx.pingSentAt.getTime();
     if (elapsedPingMs >= ESCALATION_THRESHOLD_MS) {
+      const cooldownUntil = new Date(now.getTime() + ESCALATION_COOLDOWN_MS);
+      if (deps.claimEscalation) {
+        const claimed = await deps.claimEscalation({
+          pingSentAt: ctx.pingSentAt,
+          cooldownUntil,
+        });
+        if (!claimed) {
+          return { action: 'cooldown', dateKey };
+        }
+      }
+
       const escalatedBlockCode = ctx.pingBlockCode ?? effectiveWindow.blockCode;
       // Phase 2: legacy block_1 friend alerts are disabled by default (Dead-Man replaces them).
       const friendAlerted =
@@ -497,6 +660,7 @@ export async function evaluateMonitoringTick(
         minutesMissed,
         reason: 'تجاهل متابعة 15 دقيقة',
         friendAlerted,
+        dedupKey: buildNeglectDedupKey(dateKey, escalatedBlockCode, now),
       });
 
       if (friendAlerted) {
@@ -509,8 +673,10 @@ export async function evaluateMonitoringTick(
         );
       }
 
-      await deps.setCooldownUntil(new Date(now.getTime() + ESCALATION_COOLDOWN_MS));
-      await deps.clearPendingPing();
+      if (!deps.claimEscalation) {
+        await deps.setCooldownUntil(cooldownUntil);
+        await deps.clearPendingPing();
+      }
 
       return {
         action: 'escalated',
@@ -543,6 +709,17 @@ export async function evaluateMonitoringTick(
   const idleMinutes = Math.floor(elapsedIdleMs / 60_000);
 
   if (elapsedIdleMs >= IDLE_PING_THRESHOLD_MS) {
+    if (deps.claimIdlePing) {
+      const claimed = await deps.claimIdlePing({
+        pingSentAt: now,
+        blockCode: effectiveWindow.blockCode,
+        cooldownCutoff: now,
+      });
+      if (!claimed) {
+        return { action: 'ping_waiting', dateKey };
+      }
+    }
+
     const pingText = [
       `⏰ متابعة الميزان (${formatBlockCodeLabel(effectiveWindow.blockCode)})`,
       `مرّ ${idleMinutes} دقيقة بدون تشغيل عداد المذاكرة داخل وقت الالتزام.`,
@@ -556,11 +733,17 @@ export async function evaluateMonitoringTick(
       tag: 'mizan-strict-ping',
       url: '/',
     });
-    await deps.markPingSent({
-      pingSentAt: now,
-      blockCode: effectiveWindow.blockCode,
-      telegramMsgId,
-    });
+    if (deps.claimIdlePing) {
+      if (telegramMsgId !== null && deps.savePingTelegramMsgId) {
+        await deps.savePingTelegramMsgId(telegramMsgId);
+      }
+    } else {
+      await deps.markPingSent({
+        pingSentAt: now,
+        blockCode: effectiveWindow.blockCode,
+        telegramMsgId,
+      });
+    }
 
     return {
       action: 'ping_sent',
@@ -583,24 +766,37 @@ export async function handleTelegramUpdate(
   deps: MonitoringDeps,
   now: Date = new Date()
 ): Promise<void> {
+  if (deps.claimUpdateId && Number.isSafeInteger(update.update_id)) {
+    const claimed = await deps.claimUpdateId(update.update_id, now);
+    if (!claimed) {
+      return;
+    }
+  }
+
   const ctx = await deps.getContext(now);
 
   if (update.callback_query) {
     const query = update.callback_query;
     const fromId = String(query.from.id);
     const chatId = query.message ? String(query.message.chat.id) : fromId;
+    const isPrivateChat = query.message?.chat.type === 'private';
     const action = query.data ?? '';
 
     // 1. Route friend callbacks BEFORE owner check and ABOVE reportAlreadySent.
-    // Anti-spoofing: require BOTH query.from.id AND message.chat.id === friendTelegramChatId.
+    // Anti-spoofing: require query.from.id AND message.chat.id === friendTelegramChatId
+    // AND match stored friendTelegramUserId when present.
     const friendCallbackMatch = /^(fr_ok|fr_nr|fr_sc|fr_ac):([A-Za-z0-9_-]{1,36})$/.exec(action);
     if (friendCallbackMatch) {
       if (
         !ctx.friendTelegramChatId ||
         chatId !== ctx.friendTelegramChatId ||
-        fromId !== ctx.friendTelegramChatId
+        fromId !== ctx.friendTelegramChatId ||
+        (ctx.friendTelegramUserId && fromId !== ctx.friendTelegramUserId)
       ) {
         return;
+      }
+      if (!ctx.friendTelegramUserId && isPrivateChat && fromId === chatId && deps.backfillTelegramUserId) {
+        await deps.backfillTelegramUserId({ role: 'friend', userId: fromId });
       }
       const frAction = friendCallbackMatch[1] as 'fr_ok' | 'fr_nr' | 'fr_sc' | 'fr_ac';
       const alertId = friendCallbackMatch[2];
@@ -635,8 +831,15 @@ export async function handleTelegramUpdate(
       return;
     }
 
-    if (!ctx.userTelegramChatId || chatId !== ctx.userTelegramChatId) {
+    if (
+      !ctx.userTelegramChatId ||
+      chatId !== ctx.userTelegramChatId ||
+      (ctx.ownerTelegramUserId && fromId !== ctx.ownerTelegramUserId)
+    ) {
       return;
+    }
+    if (!ctx.ownerTelegramUserId && isPrivateChat && fromId === chatId && deps.backfillTelegramUserId) {
+      await deps.backfillTelegramUserId({ role: 'user', userId: fromId });
     }
 
     // Companion + late-night Muhasaba/urge buttons stay usable even AFTER reportAlreadySent.
@@ -808,7 +1011,11 @@ export async function handleTelegramUpdate(
           return;
         }
 
-        await deps.startExcusePrompt(now, ctx.dateKey);
+        const started = await deps.startExcusePrompt(now, ctx.dateKey);
+        if (started === false) {
+          await deps.answerCallback(query.id, 'طلب العذر مفتوح بالفعل');
+          return;
+        }
         await deps.answerCallback(query.id, 'اكتب سبب العذر خلال 10 دقائق');
         await deps.sendUser(
           '🤒 اكتب سبب العذر / التعب في رسالة نصية الآن (خلال 10 دقائق) ليتم اعتماد يوم العذر:'
@@ -853,6 +1060,8 @@ export async function handleTelegramUpdate(
   if (update.message) {
     const msg = update.message;
     const chatId = String(msg.chat.id);
+    const fromId = msg.from ? String(msg.from.id) : null;
+    const isPrivateChat = msg.chat.type === 'private';
     const text = (msg.text ?? '').trim();
     if (!text) {
       return;
@@ -863,8 +1072,16 @@ export async function handleTelegramUpdate(
     if (startMatch) {
       const token = startMatch[1]?.trim() ?? '';
       if (!token) {
-        const alreadyUser = Boolean(ctx.userTelegramChatId && chatId === ctx.userTelegramChatId);
-        const alreadyFriend = Boolean(ctx.friendTelegramChatId && chatId === ctx.friendTelegramChatId);
+        const alreadyUser = Boolean(
+          ctx.userTelegramChatId &&
+            chatId === ctx.userTelegramChatId &&
+            (!ctx.ownerTelegramUserId || (fromId !== null && fromId === ctx.ownerTelegramUserId))
+        );
+        const alreadyFriend = Boolean(
+          ctx.friendTelegramChatId &&
+            chatId === ctx.friendTelegramChatId &&
+            (!ctx.friendTelegramUserId || (fromId !== null && fromId === ctx.friendTelegramUserId))
+        );
         if (alreadyUser || alreadyFriend) {
           await deps.sendDirectMessage(
             chatId,
@@ -881,7 +1098,18 @@ export async function handleTelegramUpdate(
       }
 
       if (ctx.pairTokenUser && constantTimeCompare(token, ctx.pairTokenUser)) {
-        await deps.bindTelegramChat({ role: 'user', chatId });
+        // Bidirectional self-pairing guard: user must NEVER share chat/user ID with friend.
+        if (
+          (ctx.friendTelegramChatId && chatId === ctx.friendTelegramChatId) ||
+          (ctx.friendTelegramUserId && fromId && fromId === ctx.friendTelegramUserId)
+        ) {
+          await deps.sendDirectMessage(
+            chatId,
+            '❌ لا يمكن ربط نفس حساب تيليجرام كحساب المستخدم وحساب الصديق معًا.'
+          );
+          return;
+        }
+        await deps.bindTelegramChat({ role: 'user', chatId, userId: fromId, now });
         await deps.sendDirectMessage(
           chatId,
           '✅ تم ربط حسابك الشخصي بنجاح! أنا صاحبك في ميزان — هتلاقيني دايمًا معاك لتنبيهات المذاكرة، تقارير اليوم، والتشجيع.\n\nجرّب الأزرار تحت دلوقتي 👇',
@@ -891,18 +1119,44 @@ export async function handleTelegramUpdate(
       }
 
       if (ctx.pairTokenFriend && constantTimeCompare(token, ctx.pairTokenFriend)) {
-        // Hard-reject self-pairing: user and friend must NEVER share the same chat_id.
-        if (ctx.userTelegramChatId && chatId === ctx.userTelegramChatId) {
+        // Bidirectional self-pairing guard: user and friend must NEVER share the same chat/user ID.
+        if (
+          (ctx.userTelegramChatId && chatId === ctx.userTelegramChatId) ||
+          (ctx.ownerTelegramUserId && fromId && fromId === ctx.ownerTelegramUserId)
+        ) {
           await deps.sendDirectMessage(
             chatId,
             '❌ لا يمكن ربط نفس حساب تيليجرام كحساب المستخدم وحساب الصديق معًا.'
           );
           return;
         }
-        await deps.bindTelegramChat({ role: 'friend', chatId });
+        const bindRes = await deps.bindTelegramChat({
+          role: 'friend',
+          chatId,
+          userId: fromId,
+          now,
+        });
+        if (bindRes && bindRes.status === 'cooling_off') {
+          await deps.sendDirectMessage(
+            chatId,
+            bindRes.message ??
+              '⏳ تغيير شريك المتابعة يخضع لفترة تبريد 72 ساعة لمنع التلاعب — تم تسجيل الطلب وإبلاغ الشريك الحالي بإشعار محايد.'
+          );
+          return;
+        }
+        if (bindRes && bindRes.status === 'rejected') {
+          await deps.sendDirectMessage(
+            chatId,
+            bindRes.message ?? '❌ تعذر إتمام ربط حساب الصديق.'
+          );
+          return;
+        }
         await deps.sendDirectMessage(
           chatId,
-          '✅ تم ربط حساب الصديق المتابع بنجاح!\nصفر تفاصيل خاصة أو ذنوب أو درجات ستصلك أبدًا — فقط تنبيه محايد عند انشغال يومين متتاليين بدون عذر.\n\nيمكنك الاعتذار عن الدور في أي وقت بإرسال: /stop_partner'
+          '✅ تم ربط حساب الصديق المتابع بنجاح!\nصفر تفاصيل خاصة أو ذنوب أو درجات ستصلك أبدًا — فقط تنبيه محايد عند انشغال يومين متتاليين بدون عذر.\n\nأكّد موافقتك بالزر تحت لتفعيل الدور (ويمكنك الاعتذار في أي وقت بـ /stop_partner):',
+          bindRes?.consentAlertId
+            ? buildFriendConsentKeyboard(bindRes.consentAlertId)
+            : undefined
         );
         return;
       }
@@ -910,8 +1164,36 @@ export async function handleTelegramUpdate(
       return;
     }
 
-    const isPairedUser = Boolean(ctx.userTelegramChatId && chatId === ctx.userTelegramChatId);
-    const isPairedFriend = Boolean(ctx.friendTelegramChatId && chatId === ctx.friendTelegramChatId);
+    const ownerUserOk =
+      !ctx.ownerTelegramUserId || (fromId !== null && fromId === ctx.ownerTelegramUserId);
+    const friendUserOk =
+      !ctx.friendTelegramUserId || (fromId !== null && fromId === ctx.friendTelegramUserId);
+    const isPairedUser = Boolean(
+      ctx.userTelegramChatId && chatId === ctx.userTelegramChatId && ownerUserOk
+    );
+    const isPairedFriend = Boolean(
+      ctx.friendTelegramChatId && chatId === ctx.friendTelegramChatId && friendUserOk
+    );
+    if (
+      isPairedUser &&
+      !ctx.ownerTelegramUserId &&
+      isPrivateChat &&
+      fromId &&
+      fromId === chatId &&
+      deps.backfillTelegramUserId
+    ) {
+      await deps.backfillTelegramUserId({ role: 'user', userId: fromId });
+    }
+    if (
+      isPairedFriend &&
+      !ctx.friendTelegramUserId &&
+      isPrivateChat &&
+      fromId &&
+      fromId === chatId &&
+      deps.backfillTelegramUserId
+    ) {
+      await deps.backfillTelegramUserId({ role: 'friend', userId: fromId });
+    }
     const lowerCmd = text.split(/\s+/)[0]?.toLowerCase().replace(/@\S+$/, '') ?? '';
 
     // Easy friend opt-out command (keeps friendship healthy)
@@ -1072,10 +1354,18 @@ async function closeOrphanPreviousSession(
   }
   const closeAt = new Date(Math.max(openRow.startedAt.getTime(), closeMs));
 
-  await db
+  const updated = await db
     .update(studySessions)
     .set({ endedAt: closeAt })
-    .where(and(eq(studySessions.id, openRow.id), isNull(studySessions.endedAt)));
+    .where(and(eq(studySessions.id, openRow.id), isNull(studySessions.endedAt)))
+    .returning({ id: studySessions.id });
+
+  if (updated.length > 0) {
+    const snap = await getStopwatchSnapshot(openRow.date, { db, now });
+    await runXpHookBestEffort(() =>
+      syncStudyDayXp(snap.dateKey, snap.todayXpSeconds, snap.dailyXpTargetMin, db)
+    );
+  }
 }
 
 /** Creates production Neon Postgres + Telegram + Web Push dependencies for monitoring & webhook handlers. */
@@ -1248,6 +1538,7 @@ export function createProductionMonitoringDeps(
         dayEndsAt,
         isExcused: prayerDay.isExcused,
         isStopwatchRunning: Boolean(todayOpenSession),
+        activeSessionStartedAt: todayOpenSession ? todayOpenSession.startedAt : null,
         activeSessionLastActivityAt: todayOpenSession
           ? todayOpenSession.lastHeartbeatAt ?? todayOpenSession.startedAt
           : null,
@@ -1269,9 +1560,16 @@ export function createProductionMonitoringDeps(
         lastRunawayPingAt: state?.lastRunawayPingAt ?? null,
         userTelegramChatId: settings.userTelegramChatId,
         friendTelegramChatId: settings.friendTelegramChatId,
+        ownerTelegramUserId: settings.ownerTelegramUserId ?? null,
+        friendTelegramUserId: settings.friendTelegramUserId ?? null,
+        friendConsentStatus: settings.friendConsentStatus ?? 'none',
         pairTokenUser: settings.pairTokenUser,
         pairTokenFriend: settings.pairTokenFriend,
       };
+    },
+
+    async claimUpdateId(updateId, now) {
+      return claimTelegramUpdateId(db, updateId, now);
     },
 
     async sendUser(text, keyboard) {
@@ -1353,6 +1651,70 @@ export function createProductionMonitoringDeps(
         .where(eq(monitoringState.date, currentDateKey));
     },
 
+    async claimIdlePing({ pingSentAt, blockCode, cooldownCutoff }) {
+      const rows = await db
+        .update(monitoringState)
+        .set({
+          pingSentAt,
+          pingBlockCode: blockCode,
+        })
+        .where(
+          and(
+            eq(monitoringState.date, currentDateKey),
+            isNull(monitoringState.pingSentAt),
+            or(
+              isNull(monitoringState.cooldownUntil),
+              lte(monitoringState.cooldownUntil, cooldownCutoff)
+            )
+          )
+        )
+        .returning({ date: monitoringState.date });
+      return rows.length > 0;
+    },
+
+    async savePingTelegramMsgId(telegramMsgId) {
+      await db
+        .update(monitoringState)
+        .set({ pingTelegramMsgId: telegramMsgId })
+        .where(eq(monitoringState.date, currentDateKey));
+    },
+
+    async claimEscalation({ pingSentAt, cooldownUntil }) {
+      const rows = await db
+        .update(monitoringState)
+        .set({
+          pingSentAt: null,
+          pingBlockCode: null,
+          pingTelegramMsgId: null,
+          cooldownUntil,
+        })
+        .where(
+          and(
+            eq(monitoringState.date, currentDateKey),
+            eq(monitoringState.pingSentAt, pingSentAt)
+          )
+        )
+        .returning({ date: monitoringState.date });
+      return rows.length > 0;
+    },
+
+    async claimRunawayPing({ at, cooldownCutoff }) {
+      const rows = await db
+        .update(monitoringState)
+        .set({ lastRunawayPingAt: at })
+        .where(
+          and(
+            eq(monitoringState.date, currentDateKey),
+            or(
+              isNull(monitoringState.lastRunawayPingAt),
+              lte(monitoringState.lastRunawayPingAt, cooldownCutoff)
+            )
+          )
+        )
+        .returning({ date: monitoringState.date });
+      return rows.length > 0;
+    },
+
     async markPingSent({ pingSentAt, blockCode, telegramMsgId }) {
       await db
         .update(monitoringState)
@@ -1372,14 +1734,20 @@ export function createProductionMonitoringDeps(
     },
 
     async insertNeglect(input) {
-      await db.insert(neglectLogs).values({
-        date: input.dateKey,
-        blockCode: input.blockCode,
-        detectedAt: input.detectedAt,
-        minutesMissed: input.minutesMissed,
-        reason: input.reason,
-        friendAlerted: input.friendAlerted,
-      });
+      await db
+        .insert(neglectLogs)
+        .values({
+          date: input.dateKey,
+          blockCode: input.blockCode,
+          detectedAt: input.detectedAt,
+          minutesMissed: input.minutesMissed,
+          reason: input.reason,
+          friendAlerted: input.friendAlerted,
+          dedupKey:
+            input.dedupKey ??
+            buildNeglectDedupKey(input.dateKey, input.blockCode, input.detectedAt),
+        })
+        .onConflictDoNothing();
     },
 
     async setCooldownUntil(until) {
@@ -1418,6 +1786,8 @@ export function createProductionMonitoringDeps(
           date: dateKey,
           sentAt: now,
           payloadJson,
+          deliveryStatus: 'pending',
+          deliveryAttempts: 0,
         })
         .onConflictDoNothing({ target: dailyReports.date })
         .returning({ id: dailyReports.id });
@@ -1429,6 +1799,20 @@ export function createProductionMonitoringDeps(
       await db
         .update(dailyReports)
         .set({ telegramMessageId: messageId })
+        .where(eq(dailyReports.date, dateKey));
+    },
+
+    async recordDailyReportDeliveryResult({ dateKey, sent, messageId, error, now }) {
+      await db
+        .update(dailyReports)
+        .set({
+          deliveryStatus: sent ? 'sent' : 'failed',
+          deliveryAttempts: sql`${dailyReports.deliveryAttempts} + 1`,
+          lastDeliveryAttemptAt: now,
+          lastDeliveryError: sent ? null : (error ?? 'delivery_failed').slice(0, 500),
+          ...(sent ? { deliveredAt: now } : {}),
+          ...(messageId !== null ? { telegramMessageId: messageId } : {}),
+        })
         .where(eq(dailyReports.date, dateKey));
     },
 
@@ -1509,7 +1893,7 @@ export function createProductionMonitoringDeps(
     async startExcusePrompt(now, dateKey) {
       const expireBefore = new Date(now.getTime() - EXCUSE_PROMPT_TIMEOUT_MS);
       const effectiveDateKey = dateKey ?? currentDateKey;
-      await db
+      const rows = await db
         .update(monitoringState)
         .set({
           awaitingExcuseReason: true,
@@ -1524,7 +1908,9 @@ export function createProductionMonitoringDeps(
               lte(monitoringState.excusePromptSentAt, expireBefore)
             )
           )
-        );
+        )
+        .returning({ date: monitoringState.date });
+      return rows.length > 0;
     },
 
     async confirmExcuseFromBot({ dateKey, reason, now }) {
@@ -1538,19 +1924,82 @@ export function createProductionMonitoringDeps(
       );
     },
 
-    async bindTelegramChat({ role, chatId }) {
+    async bindTelegramChat({ role, chatId, userId, now }) {
+      const effectiveNow = now ?? new Date();
       if (role === 'user') {
         cachedUserChatId = chatId;
         await db
           .update(appSettings)
-          .set({ userTelegramChatId: chatId, pairTokenUser: null })
+          .set({
+            userTelegramChatId: chatId,
+            pairTokenUser: null,
+            ...(userId ? { ownerTelegramUserId: userId } : {}),
+          })
           .where(eq(appSettings.id, 1));
-      } else {
-        cachedFriendChatId = chatId;
+        return { status: 'bound' };
+      }
+
+      const [settingsRow] = await db
+        .select({ friendTelegramChatId: appSettings.friendTelegramChatId })
+        .from(appSettings)
+        .where(eq(appSettings.id, 1))
+        .limit(1);
+      const existingFriendChatId = settingsRow?.friendTelegramChatId ?? null;
+
+      // Anti-Disarm D2-01: changing an already-paired friend via `/start <token>`
+      // MUST go through the 72h cooling-off period instead of overwriting immediately.
+      if (existingFriendChatId && existingFriendChatId !== chatId) {
         await db
           .update(appSettings)
-          .set({ friendTelegramChatId: chatId, pairTokenFriend: null })
+          .set({ pairTokenFriend: null })
           .where(eq(appSettings.id, 1));
+        await requestRuleChange(
+          { friendTelegramChatId: chatId },
+          {
+            db,
+            now: effectiveNow,
+            currentFriendChatId: existingFriendChatId,
+            onDisarmNotice: async (message) => {
+              await sendTelegramMessage(existingFriendChatId, message, {
+                token: options.botToken,
+                fetchImpl: options.fetchImpl,
+              }).catch(() => {});
+            },
+          }
+        );
+        return {
+          status: 'cooling_off',
+          message:
+            '⏳ يوجد شريك متابعة مربوط بالفعل. تم تسجيل طلب استبدال الشريك في فترة تبريد 72 ساعة وإرسال إشعار محايد للشريك الحالي.',
+        };
+      }
+
+      cachedFriendChatId = chatId;
+      const consentAlertId = `fc_${randomUUID().slice(0, 8)}`;
+      await db
+        .update(appSettings)
+        .set({
+          friendTelegramChatId: chatId,
+          pairTokenFriend: null,
+          friendConsentStatus: 'pending_consent',
+          friendConsentAt: null,
+          ...(userId ? { friendTelegramUserId: userId } : {}),
+        })
+        .where(eq(appSettings.id, 1));
+      return { status: 'bound', consentAlertId };
+    },
+
+    async backfillTelegramUserId({ role, userId }) {
+      if (role === 'user') {
+        await db
+          .update(appSettings)
+          .set({ ownerTelegramUserId: userId })
+          .where(and(eq(appSettings.id, 1), isNull(appSettings.ownerTelegramUserId)));
+      } else {
+        await db
+          .update(appSettings)
+          .set({ friendTelegramUserId: userId })
+          .where(and(eq(appSettings.id, 1), isNull(appSettings.friendTelegramUserId)));
       }
     },
 
@@ -1569,6 +2018,7 @@ export function createProductionMonitoringDeps(
         primaryMessageId: delivery.userMessageId,
         sentToUser: delivery.sentToUser,
         sentToFriend: false,
+        error: delivery.userError,
       };
     },
 
@@ -1629,6 +2079,13 @@ export function createProductionMonitoringDeps(
 
       if (action === 'fr_ac') {
         await db
+          .update(appSettings)
+          .set({
+            friendConsentStatus: 'consented',
+            friendConsentAt: now,
+          })
+          .where(eq(appSettings.id, 1));
+        await db
           .update(monitoringState)
           .set({ friendConsentStatus: 'consented' })
           .where(eq(monitoringState.date, currentDateKey))
@@ -1659,7 +2116,11 @@ export function createProductionMonitoringDeps(
           consumedAt: now,
         })
         .where(and(eq(friendAlertEvents.shortId, alertId), isNull(friendAlertEvents.consumedAt)))
-        .returning({ id: friendAlertEvents.id })
+        .returning({
+          id: friendAlertEvents.id,
+          alertType: friendAlertEvents.alertType,
+          dateRangeKey: friendAlertEvents.dateRangeKey,
+        })
         .catch(() => []);
 
       if (consumedRows.length === 0) {
@@ -1678,7 +2139,53 @@ export function createProductionMonitoringDeps(
         };
       }
 
-      // fr_nr: neutral acknowledgment without revealing private metrics
+      // fr_nr (D2-17): escalate once to Level 2 follow-up per streak without revealing private metrics.
+      const consumedAlert = consumedRows[0];
+      if (consumedAlert.alertType === 'level1_missed') {
+        const level2ShortId = `dm2_${randomUUID().slice(0, 8)}`;
+        const reservedLevel2 = await db
+          .insert(friendAlertEvents)
+          .values({
+            shortId: level2ShortId,
+            alertType: 'level2_followup',
+            dateRangeKey: consumedAlert.dateRangeKey,
+            status: 'followup_sent',
+            createdAt: now,
+          })
+          .onConflictDoNothing()
+          .returning({ id: friendAlertEvents.id })
+          .catch(() => []);
+
+        if (reservedLevel2.length > 0) {
+          const sentLevel2 = await sendTelegramMessage(
+            chatId,
+            [
+              '📌 ميزان — تذكير واحد أخير (متابعة المستوى الثاني)',
+              'بما إن المحاولة الأولى ما ردّش عليها، لو متاح معاك جرّب محاولة اتصال صوتي واحدة أخرى فقط للاطمئنان عليه.',
+              'بعد الرسالة دي البوت هيسكت تمامًا لنفس الفترة.',
+            ].join('\n'),
+            { token: options.botToken, fetchImpl: options.fetchImpl }
+          );
+          if (sentLevel2.ok && sentLevel2.messageId !== null) {
+            await db
+              .update(friendAlertEvents)
+              .set({ telegramMessageId: sentLevel2.messageId })
+              .where(eq(friendAlertEvents.id, reservedLevel2[0].id))
+              .catch(() => {});
+          } else {
+            await db
+              .delete(friendAlertEvents)
+              .where(eq(friendAlertEvents.id, reservedLevel2[0].id))
+              .catch(() => {});
+          }
+          return {
+            callbackText: 'تم التصعيد للتذكير الأخير ✓',
+            replyText: '',
+            clearKeyboard: true,
+          };
+        }
+      }
+
       await sendTelegramMessage(
         chatId,
         'تم التسجيل — جرّب محاولة اتصال صوتي واحدة أخرى فقط لو مناسب ليك.',
@@ -1695,7 +2202,13 @@ export function createProductionMonitoringDeps(
       cachedFriendChatId = null;
       await db
         .update(appSettings)
-        .set({ friendTelegramChatId: null, pairTokenFriend: null })
+        .set({
+          friendTelegramChatId: null,
+          friendTelegramUserId: null,
+          friendConsentStatus: 'stopped',
+          friendConsentAt: now,
+          pairTokenFriend: null,
+        })
         .where(eq(appSettings.id, 1));
       await db
         .update(monitoringState)
@@ -1764,117 +2277,74 @@ export function createProductionMonitoringDeps(
       const state = await ensureConsequenceState(db);
       if (!state.deadManEnabled) return;
 
-      const friendChatId = await resolveFriendChatId();
+      const [settingsRow] = await db
+        .select({
+          friendTelegramChatId: appSettings.friendTelegramChatId,
+          friendConsentStatus: appSettings.friendConsentStatus,
+        })
+        .from(appSettings)
+        .where(eq(appSettings.id, 1))
+        .limit(1);
+      const friendChatId = settingsRow?.friendTelegramChatId ?? (await resolveFriendChatId());
       if (!friendChatId) return;
+      // Enforce persistent explicit partner consent (D2-13).
+      if (settingsRow?.friendConsentStatus !== 'consented') return;
 
       const { dateKey: currentMuhasabaKey } = await resolveMuhasabaDateKey(now, { db });
-      const lookbackDays = Math.max(state.deadManThresholdDays + 2, 7);
-      const closedDates: string[] = [];
-      for (let i = 1; i <= lookbackDays; i += 1) {
-        closedDates.push(addDaysToDateKey(currentMuhasabaKey, -i));
-      }
-      const monthPrefix = closedDates[0].slice(0, 7);
-      const weekCutoff = addDaysToDateKey(currentMuhasabaKey, -7);
+      const existingAlerts = await db.select().from(friendAlertEvents);
+      const preliminary = await evaluateDeadManSwitch(currentMuhasabaKey, { db });
+      if (!preliminary.triggered || !preliminary.dateRangeKey) return;
 
-      const [reports, scores, pDays, standards, branches, existingAlerts] = await Promise.all([
-        db.select().from(dailyMuhasabaReports),
-        db.select().from(muhasabaBranchScores),
-        db.select().from(prayerDays),
-        db.select().from(muhasabaStandards),
-        db.select().from(muhasabaBranches),
-        db.select().from(friendAlertEvents),
-      ]);
-
-      // Hydrate branchId -> standardSlug accurately (never hardcode 'worship')
-      const standardSlugById = new Map(standards.map((s) => [s.id, s.slug]));
-      const standardSlugByBranchId = new Map<string, string>();
-      for (const b of branches) {
-        const slug = standardSlugById.get(b.standardId);
-        if (slug) standardSlugByBranchId.set(b.id, slug);
-      }
-
-      const activeStandardsCount = Math.max(1, standards.filter((s) => !s.isArchived).length);
-      const reportByDate = new Map(reports.map((r) => [r.date, r]));
-      const prayerDayByDate = new Map(pDays.map((p) => [p.date, p]));
-      const scoresByReport = new Map<
-        string,
-        Array<{ standardSlug: string; state: 'scored' | 'unmentioned' | 'not_applicable'; score: number | null }>
-      >();
-      for (const sc of scores) {
-        const standardSlug = standardSlugByBranchId.get(sc.branchId);
-        if (!standardSlug) continue;
-        const list = scoresByReport.get(sc.reportId) ?? [];
-        list.push({ standardSlug, state: sc.state, score: sc.score });
-        scoresByReport.set(sc.reportId, list);
-      }
-
-      const usedExcusedThisMonth = pDays.filter(
-        (p) => p.isExcused && p.date.startsWith(monthPrefix) && p.date < currentMuhasabaKey
-      ).length;
-      const usedMinimalThisWeek = reports.filter(
-        (r) => r.status === 'minimal' && r.date >= weekCutoff && r.date < currentMuhasabaKey
-      ).length;
-
-      let consecutiveMissedDays = 0;
-      for (let idx = 0; idx < closedDates.length; idx += 1) {
-        const dk = closedDates[idx];
-        const pd = prayerDayByDate.get(dk);
-        const rep = reportByDate.get(dk);
-        let safe = false;
-
-        if (pd?.isExcused) {
-          safe = usedExcusedThisMonth <= state.excuseDeadManMonthlyCap;
-        } else if (rep?.status === 'evaluated') {
-          const summary = computeDayEvaluationSummary({
-            branchScores: scoresByReport.get(rep.id) ?? [],
-            activeStandardsCount,
-            passThresholdPct: state.passThresholdPct,
-            minStandardsCovered: state.minStandardsCovered,
-          });
-          safe = summary.isPassing;
-        } else if (rep?.status === 'minimal') {
-          safe = isMinimalDayWithinWeeklyCap(
-            Math.max(0, usedMinimalThisWeek - 1),
-            state.minDayCapPerWeek
-          );
-        }
-
-        if (!safe && consecutiveMissedDays === idx) {
-          consecutiveMissedDays += 1;
-        } else {
-          break;
-        }
-      }
-
-      if (consecutiveMissedDays < state.deadManThresholdDays) return;
-
-      const latestClosed = closedDates[0];
-      const streakStart = closedDates[consecutiveMissedDays - 1];
-      const alertType =
-        consecutiveMissedDays >= state.deadManThresholdDays + 1
-          ? 'level2_followup'
-          : 'level1_missed';
-      const streakRangeKey = `${streakStart}..${latestClosed}`;
-
-      // Cap Level 1 & Level 2 to at most 1 alert per streak.
-      const alreadySentForLevel = existingAlerts.some(
-        (a) => a.alertType === alertType && a.dateRangeKey.startsWith(streakStart)
+      const streakStart = preliminary.dateRangeKey.split('..')[0];
+      const latestClosed = preliminary.dateRangeKey.split('..')[1] ?? streakStart;
+      const level1AlreadySentForStreak = existingAlerts.some(
+        (a) => a.alertType === 'level1_missed' && a.dateRangeKey.startsWith(streakStart)
       );
-      if (alreadySentForLevel || state.deadManLastAlertDate === latestClosed) return;
+      const level2AlreadySentForStreak = existingAlerts.some(
+        (a) => a.alertType === 'level2_followup' && a.dateRangeKey.startsWith(streakStart)
+      );
+      const evaluation = await evaluateDeadManSwitch(currentMuhasabaKey, {
+        db,
+        level1AlreadySentForStreak,
+        level2AlreadySentForStreak,
+      });
 
-      const alertId = `dm_${Date.now().toString(36).slice(-8)}`;
+      const alertType = evaluation.shouldSendLevel2
+        ? 'level2_followup'
+        : evaluation.shouldSendLevel1
+          ? 'level1_missed'
+          : null;
+      if (!alertType) return;
+
+      const streakRangeKey = evaluation.dateRangeKey;
+      const alertId = `dm_${randomUUID().slice(0, 8)}`;
+
+      // Atomic claim BEFORE sending to prevent duplicate friend alerts on overlapping ticks.
+      const reserved = await db
+        .insert(friendAlertEvents)
+        .values({
+          shortId: alertId,
+          alertType,
+          dateRangeKey: streakRangeKey,
+          status: 'sent',
+          createdAt: now,
+        })
+        .onConflictDoNothing()
+        .returning({ id: friendAlertEvents.id });
+      if (reserved.length === 0) return;
+
       const msgText =
         alertType === 'level1_missed'
           ? [
               '📌 ميزان — متابعة محايدة',
-              `مصطفى مشغول عن متابعة ميزان بقاله ${consecutiveMissedDays} يوم متتالي (بدون عذر مسجّل).`,
+              `مصطفى مشغول عن متابعة ميزان بقاله ${evaluation.consecutiveMissedDays} يوم متتالي (بدون عذر مسجّل).`,
               'لو مناسب معاك، مكالمة صوت 3 دقايق تسأله بس:',
               '1) إيه أكتر حاجة شاغلاك اليومين دول؟',
               '2) إيه خطوة صغيرة واحدة هتعملها خلال 24 ساعة؟',
             ].join('\n')
           : [
               '📌 ميزان — تذكير واحد أخير',
-              `مستمر انشغال مصطفى عن المتابعة (${consecutiveMissedDays} يوم متتالي).`,
+              `مستمر انشغال مصطفى عن المتابعة (${evaluation.consecutiveMissedDays} يوم متتالي).`,
               'لو متاح، اطمّن عليه بمكالمة صوت قصيرة — وبعد كده البوت هيسكت تمامًا لنفس الفترة.',
             ].join('\n');
 
@@ -1884,44 +2354,42 @@ export function createProductionMonitoringDeps(
         fetchImpl: options.fetchImpl,
       });
 
-      if (!sent.ok && (sent.httpStatus === 403 || sent.errorCode === 403)) {
+      if (!sent.ok) {
+        // Release claim so a transient failure retries on the next tick.
         await db
-          .update(monitoringState)
-          .set({
-            lastFriendDeliveryError: `HTTP ${sent.httpStatus ?? sent.errorCode}: ${sent.description ?? 'forbidden'}`,
-            lastFriendDeliveryAt: now,
-          })
-          .where(eq(monitoringState.date, currentDateKey))
+          .delete(friendAlertEvents)
+          .where(eq(friendAlertEvents.id, reserved[0].id))
           .catch(() => {});
-        await sendWebPushToAll(
-          {
-            title: 'تنبيه الميزان',
-            body: 'تعذر وصول التنبيه المحايد لحساب شريك المتابعة (تحقق من عدم عمل block للبوت).',
-            tag: 'mizan-friend-delivery-error',
-            url: '/',
-          },
-          { db }
-        ).catch(() => {});
+        if (sent.httpStatus === 403 || sent.errorCode === 403) {
+          await db
+            .update(monitoringState)
+            .set({
+              lastFriendDeliveryError: `HTTP ${sent.httpStatus ?? sent.errorCode}: ${sent.description ?? 'forbidden'}`,
+              lastFriendDeliveryAt: now,
+            })
+            .where(eq(monitoringState.date, currentDateKey))
+            .catch(() => {});
+          await sendWebPushToAll(
+            {
+              title: 'تنبيه الميزان',
+              body: 'تعذر وصول التنبيه المحايد لحساب شريك المتابعة (تحقق من عدم عمل block للبوت).',
+              tag: 'mizan-friend-delivery-error',
+              url: '/',
+            },
+            { db }
+          ).catch(() => {});
+        }
         return;
       }
 
-      if (sent.ok) {
-        await db
-          .insert(friendAlertEvents)
-          .values({
-            shortId: alertId,
-            alertType,
-            dateRangeKey: streakRangeKey,
-            telegramMessageId: sent.messageId,
-            status: 'sent',
-            createdAt: now,
-          })
-          .onConflictDoNothing();
-        await db
-          .update(consequenceState)
-          .set({ deadManLastAlertDate: latestClosed, updatedAt: now })
-          .where(eq(consequenceState.id, 1));
-      }
+      await db
+        .update(friendAlertEvents)
+        .set({ telegramMessageId: sent.messageId })
+        .where(eq(friendAlertEvents.id, reserved[0].id));
+      await db
+        .update(consequenceState)
+        .set({ deadManLastAlertDate: latestClosed, updatedAt: now })
+        .where(eq(consequenceState.id, 1));
     },
   };
 }
@@ -1933,7 +2401,7 @@ async function sendReportPhotoOrTextToChat(input: {
   pngBuffer?: Buffer | null;
   botToken?: string;
   fetchImpl?: typeof fetch;
-}): Promise<{ messageId: number | null; photoSent: boolean }> {
+}): Promise<{ messageId: number | null; photoSent: boolean; error: string | null }> {
   let png = input.pngBuffer ?? null;
   if (!png) {
     try {
@@ -1953,7 +2421,7 @@ async function sendReportPhotoOrTextToChat(input: {
         fetchImpl: input.fetchImpl,
       });
       if (photoRes.ok) {
-        return { messageId: photoRes.messageId, photoSent: true };
+        return { messageId: photoRes.messageId, photoSent: true, error: null };
       }
     } else {
       const shortCaption = `📊 اسكرين تقرير الميزان — ${input.preview.dateKey} (${input.preview.percentage}%)`;
@@ -1971,6 +2439,7 @@ async function sendReportPhotoOrTextToChat(input: {
         return {
           messageId: photoRes.messageId ?? msgRes.messageId,
           photoSent: photoRes.ok,
+          error: null,
         };
       }
     }
@@ -1980,7 +2449,13 @@ async function sendReportPhotoOrTextToChat(input: {
     token: input.botToken,
     fetchImpl: input.fetchImpl,
   });
-  return { messageId: fallback.messageId, photoSent: false };
+  return {
+    messageId: fallback.messageId,
+    photoSent: false,
+    error: fallback.ok
+      ? null
+      : fallback.description ?? (fallback.httpStatus ? `HTTP ${fallback.httpStatus}` : 'send_failed'),
+  };
 }
 
 export interface DeliverTelegramReportOptions {
@@ -1989,6 +2464,7 @@ export interface DeliverTelegramReportOptions {
   pngBuffer?: Buffer | null;
   autoPausedAtReport?: boolean;
   captionPrefix?: string;
+  manualResendAwareness?: boolean;
   db?: Database;
   now?: Date;
   botToken?: string;
@@ -2003,7 +2479,10 @@ export interface DeliverTelegramReportResult {
   sentToFriend: boolean;
   userMessageId: number | null;
   friendMessageId: number | null;
+  userError: string | null;
+  friendError: string | null;
   photoSent: boolean;
+  alreadyDelivered?: boolean;
   preview: NightlyReportPreviewPayload;
 }
 
@@ -2030,6 +2509,21 @@ export async function deliverReportToTelegramTargets(
     }),
   ]);
 
+  let existingReport: { id: string; deliveryStatus: 'pending' | 'sent' | 'failed' } | null = null;
+  let alreadyDelivered = false;
+  if (options.manualResendAwareness) {
+    const [rep] = await db
+      .select({
+        id: dailyReports.id,
+        deliveryStatus: dailyReports.deliveryStatus,
+      })
+      .from(dailyReports)
+      .where(eq(dailyReports.date, preview.dateKey))
+      .limit(1);
+    existingReport = rep ?? null;
+    alreadyDelivered = rep?.deliveryStatus === 'sent';
+  }
+
   const settings = settingsRows[0];
   const userChatId = settings?.userTelegramChatId ?? null;
   const friendChatId = settings?.friendTelegramChatId ?? null;
@@ -2043,12 +2537,17 @@ export async function deliverReportToTelegramTargets(
     }
   }
 
-  const fullText = options.captionPrefix
-    ? `${options.captionPrefix}\n\n${preview.previewText}`
-    : preview.previewText;
+  const effectivePrefix =
+    options.captionPrefix ??
+    (alreadyDelivered && (target === 'user' || target === 'both')
+      ? '📋 نسخة يدوية من التقرير المحفوظ'
+      : undefined);
+  const fullText = effectivePrefix ? `${effectivePrefix}\n\n${preview.previewText}` : preview.previewText;
 
   let userMessageId: number | null = null;
   let friendMessageId: number | null = null;
+  let userError: string | null = null;
+  let friendError: string | null = null;
   let sentToUser = false;
   let sentToFriend = false;
   let photoSent = false;
@@ -2064,7 +2563,10 @@ export async function deliverReportToTelegramTargets(
     });
     friendMessageId = res.messageId;
     sentToFriend = res.messageId !== null;
+    friendError = res.error;
     if (res.photoSent) photoSent = true;
+  } else if (target === 'both' || target === 'friend') {
+    friendError = 'friend_unpaired';
   }
 
   if ((target === 'both' || target === 'user') && userChatId) {
@@ -2078,7 +2580,31 @@ export async function deliverReportToTelegramTargets(
     });
     userMessageId = res.messageId;
     sentToUser = res.messageId !== null;
+    userError = res.error;
     if (res.photoSent) photoSent = true;
+  } else if (target === 'both' || target === 'user') {
+    userError = 'user_unpaired';
+  }
+
+  if (
+    options.manualResendAwareness &&
+    existingReport &&
+    !alreadyDelivered &&
+    (target === 'user' || target === 'both')
+  ) {
+    await db
+      .update(dailyReports)
+      .set({
+        deliveryStatus: sentToUser ? 'sent' : 'failed',
+        deliveryAttempts: sql`${dailyReports.deliveryAttempts} + 1`,
+        lastDeliveryAttemptAt: now,
+        lastDeliveryError: sentToUser
+          ? null
+          : (userError ?? 'telegram_delivery_failed').slice(0, 500),
+        ...(sentToUser ? { deliveredAt: now } : {}),
+        ...(userMessageId !== null ? { telegramMessageId: userMessageId } : {}),
+      })
+      .where(eq(dailyReports.id, existingReport.id));
   }
 
   return {
@@ -2089,9 +2615,125 @@ export async function deliverReportToTelegramTargets(
     sentToFriend,
     userMessageId,
     friendMessageId,
+    userError,
+    friendError,
     photoSent,
+    ...(options.manualResendAwareness ? { alreadyDelivered } : {}),
     preview,
   };
+}
+
+/**
+ * Retries reserved `daily_reports` rows whose Telegram delivery is still `pending` or `failed`,
+ * with exponential backoff and a capped retry limit.
+ */
+export async function retryPendingDailyReports(
+  now: Date = new Date(),
+  options: ProductionMonitoringOptions = {}
+): Promise<{ attempted: number; sent: number; failed: number }> {
+  const db = options.db ?? getDb();
+  await ensureSeeded(db);
+
+  const [settingsRow] = await db
+    .select({ userTelegramChatId: appSettings.userTelegramChatId })
+    .from(appSettings)
+    .where(eq(appSettings.id, 1))
+    .limit(1);
+  if (!settingsRow?.userTelegramChatId) {
+    return { attempted: 0, sent: 0, failed: 0 };
+  }
+
+  const pendingRows = await db
+    .select()
+    .from(dailyReports)
+    .where(
+      and(
+        inArray(dailyReports.deliveryStatus, ['pending', 'failed']),
+        lt(dailyReports.deliveryAttempts, MAX_REPORT_DELIVERY_ATTEMPTS)
+      )
+    );
+
+  let attempted = 0;
+  let sent = 0;
+  let failed = 0;
+
+  for (const row of pendingRows) {
+    if (row.lastDeliveryAttemptAt) {
+      const backoffMs = computeReportRetryBackoffMs(row.deliveryAttempts);
+      if (now.getTime() - row.lastDeliveryAttemptAt.getTime() < backoffMs) {
+        continue;
+      }
+    }
+
+    const claimedRows = await db
+      .update(dailyReports)
+      .set({
+        deliveryAttempts: sql`${dailyReports.deliveryAttempts} + 1`,
+        lastDeliveryAttemptAt: now,
+      })
+      .where(
+        and(
+          eq(dailyReports.id, row.id),
+          ne(dailyReports.deliveryStatus, 'sent'),
+          lt(dailyReports.deliveryAttempts, MAX_REPORT_DELIVERY_ATTEMPTS)
+        )
+      )
+      .returning({ deliveryAttempts: dailyReports.deliveryAttempts });
+    if (claimedRows.length === 0) {
+      continue;
+    }
+
+    attempted += 1;
+    const nextAttemptCount = claimedRows[0].deliveryAttempts;
+    const delivery = await deliverReportToTelegramTargets({
+      dateKey: row.date,
+      target: 'user',
+      captionPrefix: '🔁 إعادة إرسال تلقائية لتقرير محفوظ',
+      db,
+      now,
+      botToken: options.botToken,
+      fetchImpl: options.fetchImpl,
+    });
+
+    if (delivery.sentToUser) {
+      sent += 1;
+      await db
+        .update(dailyReports)
+        .set({
+          deliveryStatus: 'sent',
+          deliveredAt: now,
+          lastDeliveryError: null,
+          ...(delivery.userMessageId !== null
+            ? { telegramMessageId: delivery.userMessageId }
+            : {}),
+        })
+        .where(eq(dailyReports.id, row.id));
+    } else {
+      failed += 1;
+      const errMsg = (delivery.userError ?? 'telegram_delivery_failed').slice(0, 500);
+      await db
+        .update(dailyReports)
+        .set({
+          deliveryStatus: 'failed',
+          lastDeliveryError: errMsg,
+        })
+        .where(eq(dailyReports.id, row.id));
+
+      if (nextAttemptCount >= MAX_REPORT_DELIVERY_ATTEMPTS) {
+        await sendWebPushToAll(
+          {
+            title: 'تنبيه الميزان',
+            body: `تعذر إرسال تقرير ${row.date} إلى تيليجرام بعد ${MAX_REPORT_DELIVERY_ATTEMPTS} محاولات — افتح التطبيق لمراجعته.`,
+            tag: `mizan-report-failed-${row.date}`,
+            url: '/',
+          },
+          { db }
+        ).catch(() => {});
+      }
+    }
+  }
+
+  return { attempted, sent, failed };
 }
 
 /**
@@ -2183,6 +2825,8 @@ export async function catchUpMissedPreviousDayReport(
       date: yesterdayKey,
       sentAt: now,
       payloadJson: assembled.data as unknown as Record<string, unknown>,
+      deliveryStatus: 'pending',
+      deliveryAttempts: 0,
     })
     .onConflictDoNothing({ target: dailyReports.date })
     .returning({ id: dailyReports.id });
@@ -2204,12 +2848,19 @@ export async function catchUpMissedPreviousDayReport(
   });
 
   const primaryMsgId = delivery.userMessageId;
-  if (primaryMsgId !== null) {
-    await db
-      .update(dailyReports)
-      .set({ telegramMessageId: primaryMsgId })
-      .where(eq(dailyReports.date, yesterdayKey));
-  }
+  await db
+    .update(dailyReports)
+    .set({
+      deliveryStatus: delivery.sentToUser ? 'sent' : 'failed',
+      deliveryAttempts: 1,
+      lastDeliveryAttemptAt: now,
+      lastDeliveryError: delivery.sentToUser
+        ? null
+        : (delivery.userError ?? 'telegram_delivery_failed').slice(0, 500),
+      ...(delivery.sentToUser ? { deliveredAt: now } : {}),
+      ...(primaryMsgId !== null ? { telegramMessageId: primaryMsgId } : {}),
+    })
+    .where(eq(dailyReports.date, yesterdayKey));
 
   return { caughtUp: true, dateKey: yesterdayKey };
 }
@@ -2221,74 +2872,95 @@ export async function catchUpMissedPreviousDayReport(
 export async function autoCheckOverdueReportDelivery(
   now: Date = new Date(),
   options: ProductionMonitoringOptions = {}
-): Promise<{ caughtUpYesterday: boolean; sentToday: boolean }> {
+): Promise<{ caughtUpYesterday: boolean; sentToday: boolean; skippedLocked?: boolean }> {
   const db = options.db ?? getDb();
-
-  await ensureSeeded(db);
-
-  const settingsRows = await db
-    .select()
-    .from(appSettings)
-    .where(eq(appSettings.id, 1))
-    .limit(1);
-  const settings = settingsRows[0];
-
-  // Unified logical day (Fajr-to-Fajr + shifted window). Between midnight and
-  // Fajr this still points at yesterday's logical day, so the overdue check
-  // never starts a new day's report early.
-  const logicalDay = await resolveLogicalDay(now, {
-    db,
-    prefetchedSettings: settings,
-    ensurePrayerDayImpl: ensurePrayerDay,
-    fetchImpl: options.fetchImpl,
-  });
-  const nowMinutes = getLogicalMinutes(now, logicalDay.key);
-
-  const catchUpRes = await catchUpMissedPreviousDayReport(now, { ...options, db });
-
-  const targetDateKey = logicalDay.key;
-  const shiftedDay =
-    logicalDay.source === 'shift'
-      ? (logicalDay.activeShifted ?? logicalDay.pendingShifted)
-      : null;
-
-  const [existingReport] = await db
-    .select({ id: dailyReports.id })
-    .from(dailyReports)
-    .where(eq(dailyReports.date, targetDateKey))
-    .limit(1);
-
-  let sentToday = false;
-  if (!existingReport) {
-    if (shiftedDay) {
-      // Only the Fajr boundary can finalize a shifted day.
-      if (now.getTime() >= shiftedDay.endsAt.getTime()) {
-        const deps = createProductionMonitoringDeps({ ...options, db, now });
-        const tickRes = await evaluateMonitoringTick(now, deps);
-        sentToday = tickRes.action === 'nightly_report_sent';
-      }
-    } else {
-      const prayerDay = await ensurePrayerDay(targetDateKey, {
-        db,
-        fetchImpl: options.fetchImpl,
-      });
-      const resolvedReportMin = resolveNightlyReportMinutes(
-        settings?.reportMode ?? 'before_sleep',
-        settings?.reportFixedTime ?? '21:00',
-        prayerDay.sleepMin
-      );
-      if (nowMinutes >= resolvedReportMin) {
-        const deps = createProductionMonitoringDeps({ ...options, db, now });
-        const tickRes = await evaluateMonitoringTick(now, deps);
-        sentToday = tickRes.action === 'nightly_report_sent';
-      }
+  const lockOwner = options.skipLock ? null : `auto_${randomUUID()}`;
+  if (lockOwner) {
+    const acquired = await acquireMonitorTickLock(db, lockOwner, now);
+    if (!acquired) {
+      return { caughtUpYesterday: false, sentToday: false, skippedLocked: true };
     }
   }
 
-  return {
-    caughtUpYesterday: catchUpRes.caughtUp,
-    sentToday,
-  };
+  try {
+    await ensureSeeded(db);
+
+    const settingsRows = await db
+      .select()
+      .from(appSettings)
+      .where(eq(appSettings.id, 1))
+      .limit(1);
+    const settings = settingsRows[0];
+
+    // Unified logical day (Fajr-to-Fajr + shifted window). Between midnight and
+    // Fajr this still points at yesterday's logical day, so the overdue check
+    // never starts a new day's report early.
+    const logicalDay = await resolveLogicalDay(now, {
+      db,
+      prefetchedSettings: settings,
+      ensurePrayerDayImpl: ensurePrayerDay,
+      fetchImpl: options.fetchImpl,
+    });
+    const nowMinutes = getLogicalMinutes(now, logicalDay.key);
+
+    const catchUpRes = await catchUpMissedPreviousDayReport(now, {
+      ...options,
+      db,
+      skipLock: true,
+    });
+
+    await retryPendingDailyReports(now, { ...options, db, skipLock: true }).catch((error) => {
+      console.error('Pending report retry failed:', error);
+    });
+
+    const targetDateKey = logicalDay.key;
+    const shiftedDay =
+      logicalDay.source === 'shift'
+        ? (logicalDay.activeShifted ?? logicalDay.pendingShifted)
+        : null;
+
+    const [existingReport] = await db
+      .select({ id: dailyReports.id })
+      .from(dailyReports)
+      .where(eq(dailyReports.date, targetDateKey))
+      .limit(1);
+
+    let sentToday = false;
+    if (!existingReport) {
+      if (shiftedDay) {
+        // Only the Fajr boundary can finalize a shifted day.
+        if (now.getTime() >= shiftedDay.endsAt.getTime()) {
+          const deps = createProductionMonitoringDeps({ ...options, db, now });
+          const tickRes = await evaluateMonitoringTick(now, deps);
+          sentToday = tickRes.action === 'nightly_report_sent';
+        }
+      } else {
+        const prayerDay = await ensurePrayerDay(targetDateKey, {
+          db,
+          fetchImpl: options.fetchImpl,
+        });
+        const resolvedReportMin = resolveNightlyReportMinutes(
+          settings?.reportMode ?? 'before_sleep',
+          settings?.reportFixedTime ?? '21:00',
+          prayerDay.sleepMin
+        );
+        if (nowMinutes >= resolvedReportMin) {
+          const deps = createProductionMonitoringDeps({ ...options, db, now });
+          const tickRes = await evaluateMonitoringTick(now, deps);
+          sentToday = tickRes.action === 'nightly_report_sent';
+        }
+      }
+    }
+
+    return {
+      caughtUpYesterday: catchUpRes.caughtUp,
+      sentToday,
+    };
+  } finally {
+    if (lockOwner) {
+      await releaseMonitorTickLock(db, lockOwner);
+    }
+  }
 }
 
 /** Runs a full production monitoring cron tick using Neon Postgres, Telegram, and Web Push. */
@@ -2296,21 +2968,41 @@ export async function runProductionMonitorTick(
   now: Date = new Date(),
   options: ProductionMonitoringOptions = {}
 ): Promise<MonitorTickOutcome> {
-  try {
-    await catchUpMissedPreviousDayReport(now, options);
-  } catch (error) {
-    console.error('Previous-day report catch-up failed:', error);
-  }
-  const deps = createProductionMonitoringDeps({ ...options, now });
-  // Phase 2: Dead-Man runs idempotently inside the existing 2 daily crons even on zero-activity days.
-  if (deps.checkDeadManSwitch) {
-    try {
-      await deps.checkDeadManSwitch(now);
-    } catch (error) {
-      console.error('Dead-Man switch check failed:', error);
+  const db = options.db ?? getDb();
+  const lockOwner = options.skipLock ? null : `tick_${randomUUID()}`;
+  if (lockOwner) {
+    const acquired = await acquireMonitorTickLock(db, lockOwner, now);
+    if (!acquired) {
+      return { action: 'tick_skipped_locked', dateKey: getCairoDateKey(now) };
     }
   }
-  return evaluateMonitoringTick(now, deps);
+
+  try {
+    try {
+      await catchUpMissedPreviousDayReport(now, { ...options, db, skipLock: true });
+    } catch (error) {
+      console.error('Previous-day report catch-up failed:', error);
+    }
+    try {
+      await retryPendingDailyReports(now, { ...options, db, skipLock: true });
+    } catch (error) {
+      console.error('Pending report retry failed:', error);
+    }
+    const deps = createProductionMonitoringDeps({ ...options, db, now });
+    // Phase 2: Dead-Man runs idempotently inside the existing 2 daily crons even on zero-activity days.
+    if (deps.checkDeadManSwitch) {
+      try {
+        await deps.checkDeadManSwitch(now);
+      } catch (error) {
+        console.error('Dead-Man switch check failed:', error);
+      }
+    }
+    return await evaluateMonitoringTick(now, deps);
+  } finally {
+    if (lockOwner) {
+      await releaseMonitorTickLock(db, lockOwner);
+    }
+  }
 }
 
 let spyInvocationCounter = 0;
@@ -2402,6 +3094,7 @@ export function createTestMonitoringDeps(overrides: TestMonitoringOverrides = {}
     dayEndsAt: overrides.dayEndsAt ?? null,
     isExcused: overrides.isExcused ?? false,
     isStopwatchRunning: overrides.isStopwatchRunning ?? false,
+    activeSessionStartedAt: overrides.activeSessionStartedAt ?? null,
     activeSessionLastActivityAt:
       overrides.activeSessionLastActivityAt !== undefined
         ? overrides.activeSessionLastActivityAt
@@ -2424,6 +3117,9 @@ export function createTestMonitoringDeps(overrides: TestMonitoringOverrides = {}
       overrides.userChatId !== undefined ? overrides.userChatId : 'user-chat-1',
     friendTelegramChatId:
       overrides.friendChatId !== undefined ? overrides.friendChatId : 'friend-chat-1',
+    ownerTelegramUserId: overrides.ownerTelegramUserId ?? null,
+    friendTelegramUserId: overrides.friendTelegramUserId ?? null,
+    friendConsentStatus: overrides.friendConsentStatus ?? 'none',
     pairTokenUser: overrides.pairTokenUser ?? null,
     pairTokenFriend: overrides.pairTokenFriend ?? null,
   };
@@ -2547,6 +3243,7 @@ export function createTestMonitoringDeps(overrides: TestMonitoringOverrides = {}
         dayEndsAt: state.dayEndsAt,
         isExcused: state.isExcused,
         isStopwatchRunning: state.isStopwatchRunning,
+        activeSessionStartedAt: state.activeSessionStartedAt,
         activeSessionLastActivityAt: state.activeSessionLastActivityAt,
         strictWindow: state.strictWindow,
         lastActivityAt: state.lastActivityAt,
@@ -2562,6 +3259,9 @@ export function createTestMonitoringDeps(overrides: TestMonitoringOverrides = {}
         lastRunawayPingAt: state.lastRunawayPingAt,
         userTelegramChatId: state.userTelegramChatId,
         friendTelegramChatId: state.friendTelegramChatId,
+        ownerTelegramUserId: state.ownerTelegramUserId,
+        friendTelegramUserId: state.friendTelegramUserId,
+        friendConsentStatus: state.friendConsentStatus,
         pairTokenUser: state.pairTokenUser,
         pairTokenFriend: state.pairTokenFriend,
       };

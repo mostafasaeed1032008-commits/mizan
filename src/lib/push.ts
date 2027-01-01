@@ -234,7 +234,7 @@ export async function sendWebPushToAll(
             },
           },
           serialized,
-          { vapidDetails: vapid }
+          { vapidDetails: vapid, timeout: 10_000 }
         );
         sent++;
       } catch (error) {

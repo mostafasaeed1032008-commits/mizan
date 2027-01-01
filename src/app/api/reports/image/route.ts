@@ -7,6 +7,8 @@ import {
 import { formatReportImageFilename } from '@/lib/report-image';
 import { renderServerReportCardPng } from '@/lib/report-server-image';
 
+export const maxDuration = 60;
+
 export async function GET(request: Request) {
   if (!(await isAuthenticatedRequest())) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });

@@ -21,6 +21,8 @@ import { buildMuhasabaPrompt } from '@/lib/muhasaba/prompt';
 import { computeDayEvaluationSummary } from '@/lib/muhasaba/scoring';
 import type { MinimalCheckinPayload } from '@/lib/muhasaba/types';
 
+export const maxDuration = 60;
+
 function mapError(err: unknown) {
   if (err instanceof MuhasabaValidationError) {
     return NextResponse.json({ error: err.message }, { status: 400 });

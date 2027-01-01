@@ -505,6 +505,11 @@ describe('getDailyHabitsAndTasks, toggleHabitLog, and custom habits', () => {
       sentAt: new Date('2026-11-29T19:00:00Z'),
       payloadJson: {},
       telegramMessageId: 99,
+      deliveryStatus: 'sent',
+      deliveryAttempts: 1,
+      lastDeliveryError: null,
+      deliveredAt: new Date('2026-11-29T19:00:00Z'),
+      lastDeliveryAttemptAt: new Date('2026-11-29T19:00:00Z'),
     });
 
     const fajrLogged = await toggleHabitLog(
@@ -643,6 +648,11 @@ describe('setDayExcuse lock and monitoring state clearing', () => {
       sentAt: now,
       payloadJson: {},
       telegramMessageId: 42,
+      deliveryStatus: 'sent',
+      deliveryAttempts: 1,
+      lastDeliveryError: null,
+      deliveredAt: now,
+      lastDeliveryAttemptAt: now,
     });
     await expect(
       setDayExcuse(

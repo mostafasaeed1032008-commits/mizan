@@ -4,13 +4,24 @@ import {
   applyMaturedRuleChanges,
   classifyRuleChanges,
   completeKaffaraTask,
+  countPriorMinimalDaysInWeek,
+  evaluateDeadManSwitch,
   recordUrgeEvent,
   requestRuleChange,
   STRICT_LOCK_DURATION_MS,
 } from '../consequences';
 import { MuhasabaValidationError } from '../engine';
 import { findForbiddenMobileKey } from '@/app/api/v1/mobile/events/route';
-import { appSettings, consequenceState, urgeEvents } from '@/db/schema';
+import {
+  appSettings,
+  consequenceState,
+  dailyMuhasabaReports,
+  muhasabaBranches,
+  muhasabaBranchScores,
+  muhasabaStandards,
+  prayerDays,
+  urgeEvents,
+} from '@/db/schema';
 import type { Database } from '@/db';
 
 function makeConsequenceFakeDb(initialState: Record<string, unknown> = {}) {
@@ -259,5 +270,72 @@ describe('consequences & Anti-Disarm & mobile denylist', () => {
     expect(() =>
       classifyRuleChanges(current, { deadManEnabled: 'true' as unknown as boolean }),
     ).toThrow(MuhasabaValidationError);
+  });
+
+  it('ranks minimal days per rolling 7-day window so only the 3rd+ exceeds cap=2 (E-02/D2-14)', async () => {
+    const minimalDates = ['2026-12-27', '2026-12-28', '2026-12-29'];
+    expect(countPriorMinimalDaysInWeek(minimalDates, '2026-12-27')).toBe(0);
+    expect(countPriorMinimalDaysInWeek(minimalDates, '2026-12-28')).toBe(1);
+    expect(countPriorMinimalDaysInWeek(minimalDates, '2026-12-29')).toBe(2);
+
+    const state = {
+      id: 1,
+      leisureBalanceMin: 0,
+      strictLockUntil: null,
+      pendingKaffaraJson: null,
+      futureSelfPledge: 'قوم',
+      deadManEnabled: true,
+      deadManThresholdDays: 2,
+      passThresholdPct: 60,
+      minStandardsCovered: 4,
+      excuseDeadManMonthlyCap: 3,
+      minDayCapPerWeek: 2,
+      maxRewardedResistsPerDay: 2,
+      deadManLastAlertDate: null,
+      nightCurfewOffsetMin: 30,
+      pendingRuleChangesJson: [],
+      friendDeliveryFailCount: 0,
+      friendLastDeliveryError: null,
+      friendLastDeliveryErrorAt: null,
+      updatedAt: new Date('2026-12-30T10:00:00Z'),
+    };
+    const reports = minimalDates.map((d, i) => ({ id: `r-${i}`, date: d, status: 'minimal' }));
+    const db = {
+      select: () => ({
+        from: (table: unknown) => {
+          const list = () => {
+            if (table === consequenceState) return [state];
+            if (table === dailyMuhasabaReports) return reports;
+            if (table === prayerDays) return [];
+            if (table === muhasabaStandards) return [{ id: 's1', slug: 'worship', isArchived: false, sortOrder: 0 }];
+            if (table === muhasabaBranches) return [];
+            if (table === muhasabaBranchScores) return [];
+            return [];
+          };
+          const chain = {
+            where: () => chain,
+            orderBy: () => chain,
+            limit: (n: number) => Promise.resolve(list().slice(0, n)),
+            then: (res: (v: unknown) => unknown, rej?: (e: unknown) => unknown) =>
+              Promise.resolve(list()).then(res, rej),
+          };
+          return chain;
+        },
+      }),
+      insert: () => ({
+        values: () => ({
+          onConflictDoNothing: async () => undefined,
+        }),
+      }),
+    } as unknown as Database;
+
+    const result = await evaluateDeadManSwitch('2026-12-30', { db });
+    const byDate = new Map(result.verdicts.map((v) => [v.dateKey, v]));
+    // Only the 3rd minimal day (Dec 29) fails; Dec 28 and Dec 27 stay safe within cap=2.
+    expect(byDate.get('2026-12-27')?.reason).toBe('minimal_within_cap');
+    expect(byDate.get('2026-12-28')?.reason).toBe('minimal_within_cap');
+    expect(byDate.get('2026-12-29')?.reason).toBe('minimal_over_cap');
+    expect(result.consecutiveMissedDays).toBe(1);
+    expect(result.triggered).toBe(false);
   });
 });

@@ -609,6 +609,20 @@ export async function completeKaffaraTask(
   return updated ?? state;
 }
 
+export function countPriorMinimalDaysInWeek(
+  minimalDates: Iterable<string>,
+  targetDateKey: string,
+): number {
+  const windowStart = addDaysToDateKey(targetDateKey, -6);
+  let count = 0;
+  for (const dk of minimalDates) {
+    if (dk >= windowStart && dk < targetDateKey) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 /**
  * Evaluates Dead-Man's Switch strictly over CLOSED Fajr-to-Fajr days (`dateKey < currentDateKey`).
  * Honors:
@@ -641,10 +655,9 @@ export async function evaluateDeadManSwitch(
     closedDates.push(addDaysToDateKey(currentDateKey, -i));
   }
   const monthPrefix = closedDates[0].slice(0, 7);
-  const windowStart =
-    closedDates[closedDates.length - 1] < `${monthPrefix}-01`
-      ? closedDates[closedDates.length - 1]
-      : `${monthPrefix}-01`;
+  const minimalWindowFloor = addDaysToDateKey(closedDates[closedDates.length - 1], -6);
+  const monthFloor = `${monthPrefix}-01`;
+  const windowStart = minimalWindowFloor < monthFloor ? minimalWindowFloor : monthFloor;
 
   const [reports, pDays, standards, branches] = await Promise.all([
     db
@@ -696,10 +709,9 @@ export async function evaluateDeadManSwitch(
   const usedExcusedThisMonth = pDays.filter(
     (p) => p.isExcused && p.date.startsWith(monthPrefix) && p.date < currentDateKey,
   ).length;
-  const weekCutoff = addDaysToDateKey(currentDateKey, -7);
-  const usedMinimalThisWeek = reports.filter(
-    (r) => r.status === 'minimal' && r.date >= weekCutoff && r.date < currentDateKey,
-  ).length;
+  const minimalDates = new Set(
+    reports.filter((r) => r.status === 'minimal' && r.date < currentDateKey).map((r) => r.date),
+  );
 
   const verdicts: DeadManDayVerdict[] = [];
   let consecutiveMissedDays = 0;
@@ -725,8 +737,9 @@ export async function evaluateDeadManSwitch(
         ? { dateKey: dk, safe: true, reason: 'evaluated_pass' }
         : { dateKey: dk, safe: false, reason: 'evaluated_fail' };
     } else if (rep?.status === 'minimal') {
-      // Check minimal day count excluding this date so day #1 & #2 pass and #3 fails.
-      const earlierMinimals = Math.max(0, usedMinimalThisWeek - 1);
+      // Count strictly earlier minimal days within the rolling 7-day window ending on `dk`,
+      // so the 1st and 2nd minimal days pass when cap=2 and only the 3rd+ fails.
+      const earlierMinimals = countPriorMinimalDaysInWeek(minimalDates, dk);
       verdict = isMinimalDayWithinWeeklyCap(earlierMinimals, state.minDayCapPerWeek)
         ? { dateKey: dk, safe: true, reason: 'minimal_within_cap' }
         : { dateKey: dk, safe: false, reason: 'minimal_over_cap' };

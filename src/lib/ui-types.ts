@@ -306,7 +306,8 @@ export type MonitoringTickAction =
   | 'ping_waiting'
   | 'cooldown'
   | 'ping_sent'
-  | 'idle_below_threshold';
+  | 'idle_below_threshold'
+  | 'tick_skipped_locked';
 
 export interface MonitoringTickPayload {
   ok: boolean;
@@ -328,12 +329,15 @@ export interface MonitoringClientStatus {
 export type MonitoringTone = 'success' | 'warning' | 'danger' | 'neutral';
 
 /** Arabic explanation for the latest monitoring tick result. */
-export function describeMonitoringAction(action: MonitoringTickAction | null | undefined): string {
+export function describeMonitoringAction(
+  action: MonitoringTickAction | null | undefined,
+  friendAlerted?: boolean
+): string {
   switch (action) {
     case 'ping_sent':
       return 'تم إرسال تنبيه متابعة الآن';
     case 'escalated':
-      return 'تم التصعيد وإبلاغ الصديق';
+      return friendAlerted ? 'تم التصعيد وإبلاغ الصديق' : 'تم تسجيل حالة إهمال وتنبيهك';
     case 'stopwatch_running':
       return 'عداد المذاكرة شغال — كل شيء تحت السيطرة';
     case 'runaway_ping_sent':
@@ -350,6 +354,8 @@ export function describeMonitoringAction(action: MonitoringTickAction | null | u
       return 'فترة تهدئة بعد تصعيد سابق';
     case 'idle_below_threshold':
       return 'داخل وقت الالتزام ولا يوجد تأخير يستدعي تنبيهًا';
+    case 'tick_skipped_locked':
+      return 'تم تخطي الفحص — هناك فحص آخر قيد التنفيذ حاليًا';
     case 'nightly_report_sent':
       return 'تم إرسال التقرير الليلي';
     case 'day_already_reported':

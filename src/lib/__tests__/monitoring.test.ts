@@ -278,7 +278,9 @@ describe('monitoring state machine & endpoint guards', () => {
       },
       deps
     );
-    expect(spies.bindTelegramChat).toHaveBeenCalledWith({ role: 'user', chatId: '1001' });
+    expect(spies.bindTelegramChat).toHaveBeenCalledWith(
+      expect.objectContaining({ role: 'user', chatId: '1001' })
+    );
 
     await handleTelegramUpdate(
       {
@@ -287,7 +289,9 @@ describe('monitoring state machine & endpoint guards', () => {
       },
       deps
     );
-    expect(spies.bindTelegramChat).toHaveBeenCalledWith({ role: 'friend', chatId: '2002' });
+    expect(spies.bindTelegramChat).toHaveBeenCalledWith(
+      expect.objectContaining({ role: 'friend', chatId: '2002' })
+    );
 
     // Inline callbacks from paired user
     await handleTelegramUpdate(
@@ -771,7 +775,13 @@ describe('monitoring state machine & endpoint guards', () => {
       token: '',
       caption: 'تقرير',
     });
-    expect(missing).toEqual({ ok: false, messageId: null });
+    expect(missing).toEqual({
+      ok: false,
+      messageId: null,
+      httpStatus: null,
+      errorCode: null,
+      description: 'missing_token',
+    });
 
     let capturedUrl = '';
     let capturedBody: FormData | null = null;

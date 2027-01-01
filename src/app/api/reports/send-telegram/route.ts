@@ -7,6 +7,8 @@ import {
 import { getEffectiveDateKey } from '@/lib/day-window';
 import { ReportValidationError } from '@/lib/report-builder';
 
+export const maxDuration = 60;
+
 export async function POST(request: Request) {
   if (!(await isAuthenticatedRequest())) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -56,10 +58,12 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true, mode: 'auto_check', ...autoRes });
     }
 
+    const resolvedDateKey = dateKey ?? (await getEffectiveDateKey());
     const result = await deliverReportToTelegramTargets({
-      dateKey: dateKey ?? (await getEffectiveDateKey()),
+      dateKey: resolvedDateKey,
       target,
       pngBuffer,
+      manualResendAwareness: true,
     });
 
     if (!result.userPaired && !result.friendPaired) {
@@ -92,6 +96,7 @@ export async function POST(request: Request) {
       photoSent: result.photoSent,
       userPaired: result.userPaired,
       friendPaired: result.friendPaired,
+      alreadyDelivered: Boolean(result.alreadyDelivered),
     });
   } catch (error) {
     if (error instanceof ReportValidationError) {

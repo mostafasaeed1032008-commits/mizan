@@ -142,4 +142,11 @@ For an explicitly configured always-on scheduler, call `/api/cron/monitor`:
 - **Method:** `GET` (or `POST`)
 - **Header:** `Authorization: Bearer <CRON_SECRET>`
 
-This evaluates active strict study windows (`Block 1`, `Block 3`, and explicit `study_plan` slots inside `Block 2`), skips `Block 4` protected rest and scheduled lessons, triggers 10m idle pings / 15m neglect escalations, watches for 180m runaway stopwatch sessions, and locks & dispatches the Nightly Report before sleep.
+This evaluates active strict study windows (`Block 1`, `Block 3`, and explicit `study_plan` slots inside `Block 2`), skips `Block 4` protected rest and scheduled lessons, triggers 10m idle pings / 15m neglect escalations, watches for 180m runaway stopwatch sessions (by session age), retries pending nightly report deliveries, and locks & dispatches the Nightly Report before sleep.
+
+`vercel.json` defines daily fallback jobs only:
+- `/api/cron/monitor` at `15 19 * * *` (UTC, ~21:15 Cairo winter)
+- `/api/cron/catchup` at `0 4 * * *` (UTC, ~06:00 Cairo winter / 07:00 summer, post-Fajr catch-up & shifted-day finalization)
+
+### Database migration order (additive & idempotent)
+Apply SQL files in `drizzle/` in order against Neon Postgres (take a backup first): `0001_mizan_unified.sql` → `0002_shifted_day_start_now.sql` → `0003_muhasaba_phase1.sql` → `0004_muhasaba_phases2_4.sql` → `0005_fix_mobile_telemetry_fk.sql` (manual telemetry FK fix) → `0006_monitoring_reliability.sql` (tick lease, report delivery state, webhook dedupe, neglect/alert uniqueness, persistent friend consent).

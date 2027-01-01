@@ -1,5 +1,6 @@
 import { relations, sql } from 'drizzle-orm';
 import {
+  bigint,
   boolean,
   doublePrecision,
   index,
@@ -89,6 +90,14 @@ export const appSettings = pgTable('app_settings', {
   theme: text('theme').$type<'dark' | 'light'>().notNull().default('dark'),
   userTelegramChatId: text('user_telegram_chat_id'),
   friendTelegramChatId: text('friend_telegram_chat_id'),
+  ownerTelegramUserId: text('owner_telegram_user_id'),
+  friendTelegramUserId: text('friend_telegram_user_id'),
+  /** Persistent friend-consent state (not reset per day like monitoring_state). */
+  friendConsentStatus: text('friend_consent_status')
+    .$type<'none' | 'pending_consent' | 'consented' | 'stopped'>()
+    .notNull()
+    .default('none'),
+  friendConsentAt: timestamp('friend_consent_at', { withTimezone: true }),
   pairTokenUser: text('pair_token_user'),
   pairTokenFriend: text('pair_token_friend'),
   /** Logical day started via «ابدأ من الآن»: dateKey, real start, and the Fajr that ends it. */
@@ -253,18 +262,37 @@ export const neglectLogs = pgTable(
     minutesMissed: integer('minutes_missed').notNull(),
     reason: text('reason').notNull(),
     friendAlerted: boolean('friend_alerted').notNull().default(false),
+    /** Idempotency key such as `date:block:bucket15m`; null for legacy rows. */
+    dedupKey: text('dedup_key'),
   },
-  (table) => [index('neglect_logs_date_idx').on(table.date)],
+  (table) => [
+    index('neglect_logs_date_idx').on(table.date),
+    uniqueIndex('neglect_logs_dedup_key_uidx')
+      .on(table.dedupKey)
+      .where(sql`${table.dedupKey} IS NOT NULL`),
+  ],
 );
 
 /** Idempotent nightly accountability reports sent to the friend; existence locks study edits. */
-export const dailyReports = pgTable('daily_reports', {
-  id: uuid('id').defaultRandom().primaryKey(),
-  date: text('date').notNull().unique(),
-  sentAt: timestamp('sent_at', { withTimezone: true }).notNull().defaultNow(),
-  payloadJson: jsonb('payload_json').$type<Record<string, unknown>>().notNull(),
-  telegramMessageId: integer('telegram_message_id'),
-});
+export const dailyReports = pgTable(
+  'daily_reports',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    date: text('date').notNull().unique(),
+    sentAt: timestamp('sent_at', { withTimezone: true }).notNull().defaultNow(),
+    payloadJson: jsonb('payload_json').$type<Record<string, unknown>>().notNull(),
+    telegramMessageId: integer('telegram_message_id'),
+    deliveryStatus: text('delivery_status')
+      .$type<'pending' | 'sent' | 'failed'>()
+      .notNull()
+      .default('pending'),
+    deliveryAttempts: integer('delivery_attempts').notNull().default(0),
+    lastDeliveryError: text('last_delivery_error'),
+    deliveredAt: timestamp('delivered_at', { withTimezone: true }),
+    lastDeliveryAttemptAt: timestamp('last_delivery_attempt_at', { withTimezone: true }),
+  },
+  (table) => [index('daily_reports_delivery_status_idx').on(table.deliveryStatus)],
+);
 
 /** Web Push VAPID browser subscriptions for user accountability alerts. */
 export const pushSubscriptions = pgTable('push_subscriptions', {
@@ -726,16 +754,39 @@ export const consequenceState = pgTable('consequence_state', {
 });
 
 /** Process-only friend alert log supporting compact `<=64 byte` idempotent Telegram callbacks. */
-export const friendAlertEvents = pgTable('friend_alert_events', {
-  id: uuid('id').defaultRandom().primaryKey(),
-  shortId: text('short_id').notNull().unique(),
-  alertType: text('alert_type').$type<FriendAlertType>().notNull(),
-  dateRangeKey: text('date_range_key').notNull(),
-  telegramMessageId: integer('telegram_message_id'),
-  status: text('status').$type<FriendAlertStatus>().notNull().default('sent'),
-  consumedAt: timestamp('consumed_at', { withTimezone: true }),
-  respondedAt: timestamp('responded_at', { withTimezone: true }),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+export const friendAlertEvents = pgTable(
+  'friend_alert_events',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    shortId: text('short_id').notNull().unique(),
+    alertType: text('alert_type').$type<FriendAlertType>().notNull(),
+    dateRangeKey: text('date_range_key').notNull(),
+    telegramMessageId: integer('telegram_message_id'),
+    status: text('status').$type<FriendAlertStatus>().notNull().default('sent'),
+    consumedAt: timestamp('consumed_at', { withTimezone: true }),
+    respondedAt: timestamp('responded_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('friend_alert_events_type_range_uidx').on(
+      table.alertType,
+      table.dateRangeKey
+    ),
+  ]
+);
+
+/** Single-row atomic lease preventing concurrent monitoring ticks/reports. */
+export const monitorTickLock = pgTable('monitor_tick_lock', {
+  id: integer('id').primaryKey().default(1),
+  lockedAt: timestamp('locked_at', { withTimezone: true }).notNull().defaultNow(),
+  lockedBy: text('locked_by'),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+});
+
+/** Deduplication ledger for Telegram webhook `update_id` retries. */
+export const telegramProcessedUpdates = pgTable('telegram_processed_updates', {
+  updateId: bigint('update_id', { mode: 'number' }).primaryKey(),
+  processedAt: timestamp('processed_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
 /** Phase 3 Notion-lite strategies decoupled from daily standard scores. */

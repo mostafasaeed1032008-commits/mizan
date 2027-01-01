@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import { X } from 'lucide-react';
 import {
@@ -49,15 +50,24 @@ import { DayStrip } from './DayStrip';
 import { PrayerGate } from './PrayerGate';
 import { BlockModal, type BlockModalDraft } from './BlockModal';
 import { CalendarCanvas, type CalendarMode } from './CalendarCanvas';
-import { FocusOverlay } from './FocusOverlay';
+const FocusOverlay = dynamic(() => import('./FocusOverlay').then((m) => m.FocusOverlay), {
+  ssr: false,
+});
 import { HabitsView } from './HabitsView';
 import '@/app/muhasaba.css';
 import { MuhasabaView } from './muhasaba/MuhasabaView';
 import { QuoteCard } from './QuoteCard';
-import { ReportShareCard } from './ReportShareCard';
+const ReportShareCard = dynamic(
+  () => import('./ReportShareCard').then((m) => m.ReportShareCard),
+  { ssr: false }
+);
 import { ReportsAndSettingsView } from './ReportsAndSettingsView';
 import { SleepRhythmCard } from './SleepRhythmCard';
-import { StickerAlbumModal, StickerRewardToast } from './StickerAlbumModal';
+import { StickerRewardToast } from './StickerAlbumModal';
+const StickerAlbumModal = dynamic(
+  () => import('./StickerAlbumModal').then((m) => m.StickerAlbumModal),
+  { ssr: false }
+);
 import { StopwatchSidebar } from './StopwatchSidebar';
 import { TodayAgenda } from './TodayAgenda';
 import { TodayHero } from './TodayHero';
@@ -686,6 +696,9 @@ export function DashboardClient() {
     }
     const tickIntervalMs = isStopwatchRunning ? 1000 : 15_000;
     const id = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
       const now = Date.now();
       setNowMs(now);
       const currentCairoKey = getCairoDateKey(new Date(now));
@@ -1417,9 +1430,23 @@ export function DashboardClient() {
           await fetchHabits(todayDateKey);
         }
       } catch (error) {
-        if (prevHabits) {
-          habitsDataRef.current = prevHabits;
-          setHabitsData(prevHabits);
+        // Per-item rollback so failing one habit never clobbers another successful toggle (F-07).
+        const prevItem =
+          prevHabits?.allHabits.find((h) => h.id === input.habitId) ??
+          prevHabits?.habits.find((h) => h.id === input.habitId);
+        if (prevItem) {
+          setHabitsData((curr) => {
+            if (!curr) return curr;
+            const rollback = (h: DailyHabitItem): DailyHabitItem =>
+              h.id === prevItem.id ? prevItem : h;
+            const restored: DailyHabitsAndTasksPayload = {
+              ...curr,
+              habits: curr.habits.map(rollback),
+              allHabits: curr.allHabits.map(rollback),
+            };
+            habitsDataRef.current = restored;
+            return restored;
+          });
         }
         throw error;
       }
@@ -1483,9 +1510,18 @@ export function DashboardClient() {
           });
         }
       } catch (error) {
-        if (prevHabits) {
-          habitsDataRef.current = prevHabits;
-          setHabitsData(prevHabits);
+        // Per-task rollback so failing one toggle never clobbers unrelated task updates (F-07).
+        const prevTask = prevHabits?.todayTasks.find((t) => t.id === taskId);
+        if (prevTask) {
+          setHabitsData((curr) => {
+            if (!curr) return curr;
+            const restored: DailyHabitsAndTasksPayload = {
+              ...curr,
+              todayTasks: curr.todayTasks.map((t) => (t.id === prevTask.id ? prevTask : t)),
+            };
+            habitsDataRef.current = restored;
+            return restored;
+          });
         }
         throw error;
       }
@@ -2100,11 +2136,32 @@ export function DashboardClient() {
               nowMs={effectiveNowMs}
               onSaveSettings={handleSaveSettings}
             />
+
+            <div className="flex justify-center pt-1 pb-2">
+              <button
+                type="button"
+                data-testid="open-focus-tab-btn"
+                onClick={() => handleChangeTab('focus')}
+                className="mz-pill-btn text-xs sm:text-sm font-bold"
+              >
+                📅 فتح التقويم الكامل ومساحة التركيز والعداد
+              </button>
+            </div>
           </div>
         )}
 
         {activeTab === 'focus' && (
           <>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                data-testid="back-to-today-btn"
+                onClick={() => handleChangeTab('calendar')}
+                className="mz-pill-btn text-xs font-bold"
+              >
+                → رجوع لملخص اليوم
+              </button>
+            </div>
             <div className="mb-2">
               <QuoteCard />
             </div>
@@ -2185,7 +2242,7 @@ export function DashboardClient() {
             </div>
 
             {activeTab === 'focus' && (
-              <div className="md:hidden">
+              <div className="lg:hidden space-y-4">
                 <StopwatchSidebar
                   variant="mobile-focus"
                   snapshot={stopwatch}

@@ -318,11 +318,24 @@ export function ConsequencesPanel({
 
   async function revokeDevice(id: string) {
     setBusy(true);
+    setStatus(null);
     try {
-      await fetch(`/api/v1/mobile/devices/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const res = await fetch(`/api/v1/mobile/devices/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(data.error || 'تعذر إلغاء ربط الجهاز');
+      }
       setDevices((prev) =>
         prev.map((d) => (d.id === id ? { ...d, revokedAt: new Date().toISOString() } : d)),
       );
+      setStatus({ kind: 'ok', text: 'تم إلغاء ربط الجهاز بنجاح ✓' });
+    } catch (err) {
+      setStatus({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'تعذر إلغاء ربط الجهاز',
+      });
     } finally {
       setBusy(false);
     }

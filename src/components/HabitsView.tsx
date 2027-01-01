@@ -362,7 +362,9 @@ export function HabitsView({
               <span>الصلوات الخمس</span>
             </h2>
             <span className="text-xs font-bold tabular-nums text-[var(--tone-emerald-strong)]">
-              {prayerHabits.filter((p) => p.completed).length} / {prayerHabits.length}
+              <bdi dir="ltr">
+                {prayerHabits.filter((p) => p.completed).length} / {prayerHabits.length}
+              </bdi>
             </span>
           </div>
 
@@ -407,11 +409,13 @@ export function HabitsView({
                   {isLockedRow ? (
                     <div
                       className="mz-prayer-lock"
+                      role="status"
+                      aria-disabled="true"
                       title={prayerLock.reason ?? undefined}
                       data-testid={`prayer-toggle-${prayer.key}`}
                     >
                       <Lock className="h-3 w-3 shrink-0" />
-                      <span>{adhanLabel ? `يفتح مع الأذان (${adhanLabel})` : 'مقفل قبل الأذان'}</span>
+                      <span>{adhanLabel ? 'يفتح مع الأذان' : 'مقفل قبل الأذان'}</span>
                     </div>
                   ) : (
                     <div
@@ -581,7 +585,9 @@ export function HabitsView({
           <div className="flex items-center justify-between">
             <h2 className="text-base font-extrabold">الصحة والعادات المخصصة</h2>
             <span className="text-xs font-bold tabular-nums text-[var(--text-muted)]">
-              {wellnessAndCustomHabits.filter((h) => h.completed).length} / {wellnessAndCustomHabits.length}
+              <bdi dir="ltr">
+                {wellnessAndCustomHabits.filter((h) => h.completed).length} / {wellnessAndCustomHabits.length}
+              </bdi>
             </span>
           </div>
 
@@ -725,7 +731,9 @@ export function HabitsView({
             </h2>
             {todayTasks.length > 0 && (
               <span className="text-xs font-bold tabular-nums text-[var(--tone-blue-strong)]">
-                {todayTasks.filter((t) => t.completed).length} / {todayTasks.length}
+                <bdi dir="ltr">
+                  {todayTasks.filter((t) => t.completed).length} / {todayTasks.length}
+                </bdi>
               </span>
             )}
           </div>
@@ -733,7 +741,16 @@ export function HabitsView({
           {/* Today's Top 3 Tasks */}
           <div className="space-y-2">
             <div className="text-xs font-bold text-[var(--text-secondary)]">
-              مهام اليوم ({dateKey})
+              مهام اليوم ({(() => {
+                const parsed = new Date(`${dateKey}T12:00:00Z`);
+                if (Number.isNaN(parsed.getTime())) return dateKey;
+                return new Intl.DateTimeFormat('ar-EG', {
+                  weekday: 'long',
+                  day: 'numeric',
+                  month: 'long',
+                  timeZone: 'Africa/Cairo',
+                }).format(parsed);
+              })()})
             </div>
             {todayTasks.length === 0 ? (
               <p className="text-xs text-[var(--text-muted)]">

@@ -1023,8 +1023,8 @@ describe('monitoring state machine & endpoint guards', () => {
 
     // An option tap merges the other dimension carried in callback_data and
     // re-renders the keyboard with a fully-encoded save button.
-    const editMarkupSpy = vi.fn(
-      async (_chatId: string, _messageId: number, _markup: unknown) => true
+    const editMarkupSpy = vi.fn<(...args: unknown[]) => Promise<boolean>>(
+      async () => true
     );
     (deps as { editMessageReplyMarkup?: unknown }).editMessageReplyMarkup = editMarkupSpy;
     await handleTelegramUpdate(

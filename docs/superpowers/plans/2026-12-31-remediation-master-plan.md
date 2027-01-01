@@ -779,6 +779,36 @@ npx drizzle-kit check        # أو مقارنة schema مع قاعدة فرع �
 - **حالة الهجرة وgit:** ملف `drizzle/0006_monitoring_reliability.sql` جاهز ونسخة Neon الاحتياطية موجودة في `.backups/`، لكن الهجرة **لم تُطبَّق على Neon بعد** والتعديلات **غير مُلتزمة** بانتظار موافقة المالك.
 - **التحقق:** `npx tsc --noEmit` = 0 أخطاء؛ `npm test` = **49 ملف / 291 اختبار ناجح**؛ `npm run lint` = 0 أخطاء (3 تحذيرات `_` قديمة في `monitoring.test.ts:1027`)؛ `npm run build` = **63 مسار بنجاح**.
 
+### 2027-01-01 — اكتمال Waves 2، 3 (مُلتزم ومُهاجَر على Neon)، 4، 5، 6، 8 (الأساسيات)
+
+- **Wave 3 مُلتزم ومُهاجَر على Neon:** commit `427a1e6` + تطبيق `drizzle/0006_monitoring_reliability.sql` بنجاح (19 عبارة SQL، الجداول الجديدة `monitor_tick_lock` و`telegram_processed_updates`، 10 أعمدة جديدة، 3 فهارس، 0 فقد بيانات، backfill لحالة موافقة الصديق الحالية إلى `consented` و31 تقرير تاريخي إلى `sent`).
+- **Wave 2 مُلتزم ومُهاجَر على Neon:** commit `6b29021` + تطبيق `drizzle/0007_wave2_constraints_and_indexes.sql` بنجاح (3 فهارس بعد التأكد من صفر تكرار: `milestone_runs_active_subject_uidx`, `earned_stickers_run_stage_uidx`, `mobile_daily_telemetry_date_idx`).
+  - إنشاء `src/db/uow.ts` (`runAtomicBatch` + `isUniqueViolation` + `getPgErrorCode`).
+  - أحداث الموبايل (`T2.2`): إزالة التحديث المزدوج عبر `skipTouch`، حد أقصى 50 عملية لكل دفعة، نافذة تاريخ telemetry ±7 أيام، تحديث شرطي `updated_at <= now`، وتحرير قيد `mobile_applied_ops` عند فشل `recordUrgeEvent` مع إرجاع `207` وتفاصيل `failedOps` لإعادة المحاولة دون فقد.
+  - المحاسبة (`T2.3`/`T2.9`): مسح `minimalCheckinJson` عند الترقية لتقييم كامل، منع إسقاط `evaluated` إلى `minimal` ذرياً في `WHERE`، إرجاع `409` عند تضارب `slug` وتوليده خادمياً من العنوان، وdedupe العنوان عند غياب `createdDateKey` في الاستيراد المحلي.
+  - XP والستريك وMilestones والعواقب والعداد (`T2.4`–`T2.8`): زيادة ذرية `total_xp` و`leisure_balance_min`، تسجيل تحذيرات `runXpHookBestEffort`، ربط XP المراحل بـ`(todayKey, subject, stage)` لمنع الحلب عبر reset، `onConflictDoNothing` على `earned_stickers`، ودعم `expectedSessionId` في `pauseStopwatch` لمنع سباق `lap/pause`.
+- **Wave 4 (الأداء والسلاسة):** تقليص أوزان خط `Alexandria` في `layout.tsx` من 9 أوزان إلى `400..800`؛ تحميل ديناميكي (`next/dynamic`) لـ`FocusOverlay` و`ReportShareCard` و`StickerAlbumModal`؛ جعل مؤقتات `DashboardClient` و`TopStatusBar` و`TodayAgenda` واعية بـ`document.visibilityState === 'visible'`؛ وتوحيد memoization للـseed (`WeakMap` موجودة ومؤكدة في `seed.ts` و`seed-muhasaba.ts`).
+- **Wave 5 (الواجهة والموبايل الحرجة):**
+  - `F-01`: زر فتح تبويب `focus` (التقويم الكامل ومساحة التركيز) وزر رجوع لملخص اليوم في `DashboardClient.tsx`؛ وإصلاح فجوة التابلت (`md:hidden` → `lg:hidden`) حتى لا تختفي لوحة العداد والتقويم بين `768px` و`1023px`.
+  - `F-03`: مزامنة وتحديث `MuhasabaView` عند تغيّر `todayDateKey` وعند عودة التبويب (`visibilitychange`).
+  - `F-05` + `T5.2`: عزل عدادات RTL بـ`<bdi dir="ltr">` في `HabitsView.tsx`، عرض التاريخ بصيغة عربية، إزالة تكرار وقت الأذان في الصف المقفل، وإضافة `role="status"` و`aria-disabled="true"` للوصول.
+  - `F-07`: تراجع متفائل لكل عادة/مهمة منفردة بدل التراجع الجماعي في `DashboardClient.tsx`.
+  - `F-09`: التحقق من `res.ok` عند إلغاء ربط الجهاز في `ConsequencesPanel.tsx` مع رسالة خطأ/نجاح واضحة.
+  - `F-21`: توحيد `theme_color` و`background_color` في `manifest.ts` مع `layout.tsx` (`#0C1714`).
+  - `T5.0`: تنظيف التكرار في `.mz-dock` بـ`mizan.css` وإضافة `env(safe-area-inset-bottom, 0px)` إلى `.mz-main` و`.mu-shell` مع `scroll-margin-bottom` لأزرار الحفظ.
+  - `T5.1`/`C-06`: تصحيح نص «يومك قرب يخلص» قبل الفجر في `TodayAgenda.tsx`.
+  - `T5.3`: جعل لصق رد الـAI (JSON) وأسئلة الفروع غير المذكورة أقسام `<details>` قابلة للطي في `MuhasabaDailyTab.tsx`.
+  - `T5.4`: منع تمدد كارت «سجل الإهمال» بإضافة `self-start` في `ReportsAndSettingsView.tsx`.
+- **Wave 6 (E2E + CI):** تحديث `tests/e2e/smoke.spec.ts` (`F-02`) ليتوافق مع شاشة اليوم الجديدة والـ`<details>` المطوية و`stopwatch-card`/`mobile-stopwatch-card` و`aria-disabled`، وإضافة `.github/workflows/ci.yml` (`tsc`, `lint`, `test`, `build`).
+- **Wave 8 (أمان خفيف ونظافة):** تشديد `resolveSafeNext*` في `login/page.tsx` و`auth/callback/route.ts` ضد `\` وCRLF (`A-03`)، إضافة ترويسات الأمان الأساسية (`X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`) في `next.config.ts`، نقل اللوجو الشارد من `src/app/` إلى `docs/audit/2026-12-31/assets/` (`T0.4`)، وتحديث ترتيب الهجرات `0001..0007` في `README.md`، وإزالة تحذيرات ESLint في `monitoring.test.ts`.
+- **التحقق النهائي:**
+  - `npx tsc --noEmit`: **0 أخطاء**
+  - `npm run lint`: **0 أخطاء و0 تحذيرات**
+  - `npm test`: **49 ملف / 293 اختبار ناجح**
+  - `npm run build`: **63/63 مسار بنجاح**
+  - `npx playwright test tests/e2e/smoke.spec.ts`: **7/7 اختبارات ناجحة (28.4s)**
+- **مؤجّل بقرار المالك / نشر:** دفع الفروع لـGitHub ونشر Vercel، ضبط الكرون الخارجي ومراجعة `getWebhookInfo` بعد النشر (`T0.3`/`13.3`)، قرار إكمال أو تجميد مزامنة Supabase (`T14.3`)، قرار تسوية البيانات التاريخية القديمة، وإعادة التقاط لقطات الموبايل/الديسكتوب بعد النشر ومراجعة المالك.
+
 ### الترتيب التالي المقترح للتنفيذ
 1. **Wave 1 (T1.1–T1.5):** خدمة `LogicalDay` موحدة + ترحيل مفاتيح اليوم في العادات/المهام/XP/المراقبة/التقارير + إصلاح عبور منتصف الليل/الفجر والـshift، مع اختبارات الحدود. (الأكبر أثراً ويحتاج تركيزاً؛ البيانات التاريخية تُترك كما هي في المرحلة الأولى ويُطبّق التوحيد على الكتابات الجديدة بلا هجرة مدمرة.)
 2. **Wave 3 الجزئي:** قفل التيك الذري (T3.1/T3.2) ثم outbox/إعادة تسليم التقرير (T3.3).

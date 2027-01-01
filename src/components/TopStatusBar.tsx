@@ -99,9 +99,20 @@ function NextPrayerCountdown({
 
   useEffect(() => {
     const id = window.setInterval(() => {
-      setTickMs(Date.now());
+      if (document.visibilityState === 'visible') {
+        setTickMs(Date.now());
+      }
     }, 1000);
-    return () => window.clearInterval(id);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        setTickMs(Date.now());
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, []);
 
   const nextPrayer = computeNextPrayer(prayers, tickMs);

@@ -9,7 +9,7 @@
   gap: 12px;
   max-width: 920px;
   margin-inline: auto;
-  padding: 10px 0 96px;
+  padding: 10px 0 calc(116px + env(safe-area-inset-bottom, 0px));
   font-family: var(--font-cairo), system-ui, sans-serif;
 }
 
@@ -793,6 +793,11 @@
   nav.mz-dock button {
     font-size: 12.5px;
     padding: 0 2px;
+  }
+
+  .mu-actions,
+  .mu-btn {
+    scroll-margin-bottom: calc(110px + env(safe-area-inset-bottom, 0px));
   }
 }
 

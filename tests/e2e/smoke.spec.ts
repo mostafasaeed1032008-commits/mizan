@@ -1004,6 +1004,7 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     await expect(prayerStrip).toContainText('العشاء');
     await expect(page.getByTestId('next-prayer-countdown')).toBeVisible();
 
+    await page.getByTestId('open-focus-tab-btn').click();
     const todayLane = page.getByTestId(`calendar-day-lane-${getCairoDateKey()}`);
     await expect(todayLane.getByTestId('dynamic-block-block_1')).toBeVisible();
     await expect(todayLane.getByTestId('dynamic-block-block_4')).toBeVisible();
@@ -1022,22 +1023,23 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     ).toContainText('محمي للراحة والأسرة');
 
     // 4. Live Stopwatch synced directly with planned block -> stays synced across date browsing -> Lap -> Pause + Focus Overlay
-    const timerDisplay = page.getByTestId('stopwatch-display');
+    const sidebarCard = page.getByTestId('stopwatch-card');
+    const timerDisplay = sidebarCard.getByTestId('stopwatch-display');
     await expect(timerDisplay).toHaveText('04:00:00');
     await page.getByTestId('calendar-block-play-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa').click();
-    await expect(page.getByTestId('stopwatch-pause-btn')).toBeVisible();
-    await expect(page.getByTestId('stopwatch-block-sync-card')).toContainText('مراجعة الكيمياء العضوية');
+    await expect(sidebarCard.getByTestId('stopwatch-pause-btn')).toBeVisible();
+    await expect(sidebarCard.getByTestId('stopwatch-block-sync-card')).toContainText('مراجعة الكيمياء العضوية');
     await expect(page.getByTestId('calendar-block-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')).toContainText('متزامن');
 
     // Navigating calendar to tomorrow preserves today's live synced block card in sidebar
     await page.getByRole('button', { name: 'الفترة التالية' }).click();
-    await expect(page.getByTestId('stopwatch-block-sync-card')).toContainText('مراجعة الكيمياء العضوية');
+    await expect(sidebarCard.getByTestId('stopwatch-block-sync-card')).toContainText('مراجعة الكيمياء العضوية');
     await page.getByRole('button', { name: 'اليوم', exact: true }).click();
 
     // Wait briefly so timer advances and increments XP
     await page.waitForTimeout(1300);
-    await page.getByTestId('stopwatch-lap-btn').click();
-    await expect(page.getByTestId('stopwatch-card')).toContainText('جلسات اليوم (2)');
+    await sidebarCard.getByTestId('stopwatch-lap-btn').click();
+    await expect(sidebarCard).toContainText('جلسات اليوم (2)');
 
     // Focus Overlay stays open across >1.5s timer ticks without exiting fullscreen
     await page.evaluate(() => {
@@ -1059,7 +1061,7 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
         w.__mizanFakeFsActive = false;
       };
     });
-    await page.getByTestId('focus-fullscreen-btn').click();
+    await sidebarCard.getByTestId('focus-fullscreen-btn').click();
     await expect(page.getByTestId('focus-overlay')).toBeVisible();
     await page.waitForTimeout(1600);
     await expect(page.getByTestId('focus-overlay')).toBeVisible();
@@ -1073,8 +1075,8 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     await expect(page.getByTestId('focus-overlay')).toBeHidden();
 
     // Pause stopwatch
-    await page.getByTestId('stopwatch-pause-btn').click();
-    await expect(page.getByTestId('stopwatch-start-btn')).toBeVisible();
+    await sidebarCard.getByTestId('stopwatch-pause-btn').click();
+    await expect(sidebarCard.getByTestId('stopwatch-start-btn')).toBeVisible();
     await expect(timerDisplay).not.toHaveText('04:00:00');
 
     // 5. Excuse Modal Validation (empty blocked, valid saved)
@@ -1140,7 +1142,9 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     await page.getByTestId('report-send-telegram-btn').click();
     await expect(page.getByTestId('report-image-feedback')).toContainText('لحسابك على تيليجرام');
 
+    await page.getByTestId('reports-archive-vault').locator('summary').click();
     await expect(page.getByTestId('reports-archive-vault')).toContainText('07:51');
+    await page.locator('summary').filter({ hasText: 'تفاصيل الأسبوع وتصفّح الأيام' }).click();
     await page.getByTestId('report-jump-yesterday-btn').click();
     await expect(page.getByTestId('historical-report-banner')).toBeVisible();
     await expect(visualCard).toContainText('07:51');
@@ -1167,7 +1171,8 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     const topWaHref = await page.getByTestId('topbar-whatsapp-report-btn').getAttribute('href');
     expect(topWaHref?.startsWith('https://wa.me/?text=')).toBe(true);
 
-    // Saved WhatsApp friends form lives inside a collapsed <details> panel.
+    // Saved WhatsApp friends form lives inside nested collapsed <details> panels.
+    await page.locator('summary').filter({ hasText: 'ربط تيليجرام وتنبيهات هذا الجهاز' }).click();
     await page.locator('summary').filter({ hasText: 'أصدقاء واتساب السريعون' }).click();
     await page.locator('#wa-friend-name').fill('أحمد');
     await page.locator('#wa-friend-phone').fill('01012345678');
@@ -1216,12 +1221,12 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
     mockHandle.setNextHabitLogFailure(500);
-    await page.getByRole('button', { name: /صلّيت في وقتها/ }).first().click();
+    await page.getByTestId('prayer-toggle-prayer_fajr').click();
     await expect(page.getByTestId('global-error-banner')).toBeVisible();
     await page.getByTestId('global-error-banner').getByRole('button', { name: 'إغلاق' }).click();
 
     mockHandle.setNextHabitLogFailure(401);
-    await page.getByRole('button', { name: /صلّيت في وقتها/ }).first().click();
+    await page.getByTestId('prayer-toggle-prayer_fajr').click();
     await expect(page).toHaveURL(/\/login/);
     expect(pageErrors).toEqual([]);
   });
@@ -1248,8 +1253,10 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
 
     await loginWithPasscode(page, '1234');
     await expect(page).toHaveURL(/\/$/);
+    await page.getByTestId('open-focus-tab-btn').click();
 
-    await page.getByRole('button', { name: 'نافذة عائمة' }).click();
+    const sidebarCard = page.getByTestId('stopwatch-card');
+    await sidebarCard.getByRole('button', { name: 'نافذة عائمة' }).click();
     const pipFrame = page.frameLocator('#mizan-pip-test-frame');
     const pipToggle = pipFrame.locator('#mizan-pip-toggle');
     await expect(pipToggle).toHaveText('▶ ابدأ');
@@ -1257,12 +1264,12 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     // First click starts stopwatch
     await pipToggle.click();
     await expect(pipToggle).toHaveText('⏸ إيقاف');
-    await expect(page.getByTestId('stopwatch-pause-btn')).toBeVisible();
+    await expect(sidebarCard.getByTestId('stopwatch-pause-btn')).toBeVisible();
 
     // Second click pauses stopwatch (verifies no stale closure)
     await pipToggle.click();
     await expect(pipToggle).toHaveText('▶ ابدأ');
-    await expect(page.getByTestId('stopwatch-start-btn')).toBeVisible();
+    await expect(sidebarCard.getByTestId('stopwatch-start-btn')).toBeVisible();
   });
 
   test('disables stopwatch controls and manual adjustments when day is locked after report', async ({
@@ -1271,10 +1278,12 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     await installStatefulApiMocks(page, { isLocked: true });
     await loginWithPasscode(page, '1234');
     await expect(page).toHaveURL(/\/$/);
+    await page.getByTestId('open-focus-tab-btn').click();
 
-    await expect(page.getByTestId('stopwatch-locked-badge')).toBeVisible();
-    await expect(page.getByTestId('stopwatch-start-btn')).toBeDisabled();
-    await expect(page.getByTestId('manual-adjust-btn')).toBeDisabled();
+    const sidebarCard = page.getByTestId('stopwatch-card');
+    await expect(sidebarCard.getByTestId('stopwatch-locked-badge')).toBeVisible();
+    await expect(sidebarCard.getByTestId('stopwatch-start-btn')).toBeDisabled();
+    await expect(sidebarCard.getByTestId('manual-adjust-btn')).toBeDisabled();
     await expect(page.getByTestId('calendar-block-play-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')).toHaveCount(0);
   });
 
@@ -1287,10 +1296,12 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     });
     await loginWithPasscode(page, '1234');
     await expect(page).toHaveURL(/\/$/);
+    await page.getByTestId('open-focus-tab-btn').click();
 
     // Summer nap warning & Block 4 gentle rest warning
+    const sidebarCard = page.getByTestId('stopwatch-card');
     await expect(page.getByTestId('summer-nap-banner')).toBeVisible();
-    await expect(page.getByTestId('block4-gentle-warning')).toBeVisible();
+    await expect(sidebarCard.getByTestId('block4-gentle-warning')).toBeVisible();
 
     // Create new calendar block via BlockModal using Notion-style quick duration button
     await page.getByRole('button', { name: 'إضافة بلوك أو درس' }).click();
@@ -1301,12 +1312,12 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     await expect(page.getByText('حل نماذج أحياء')).toBeVisible();
 
     // Manual XP adjustment modal validation & save + Session Inspector popover
-    await page.getByTestId('manual-adjust-btn').click();
+    await sidebarCard.getByTestId('manual-adjust-btn').click();
     await page.getByRole('button', { name: 'حفظ التعديل اليدوي' }).click();
     await expect(page.getByRole('dialog').getByRole('alert')).toContainText('سبب التعديل اليدوي إلزامي');
     await page.locator('#manual-reason').fill('مذاكرة ورقية بدون إنترنت');
     await page.getByRole('button', { name: 'حفظ التعديل اليدوي' }).click();
-    await expect(page.getByTestId('stopwatch-display')).toHaveText('04:30:00');
+    await expect(sidebarCard.getByTestId('stopwatch-display')).toHaveText('04:30:00');
 
     // Click actual session bar on 1:1 lane -> inspects manual reason cleanly
     await page.locator('[data-testid^="actual-session-"]').first().click();
@@ -1314,43 +1325,16 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('session-inspector-modal')).toBeHidden();
 
-    // Mobile viewport (< 768px): compact sticky stopwatch bar + 4 bottom tabs
+    // Mobile viewport (< 1024px): mobile focus stopwatch card + 5 bottom dock tabs
     await page.setViewportSize({ width: 390, height: 844 });
-    const mobileBar = page.getByTestId('mobile-stopwatch-bar');
-    await expect(mobileBar).toBeVisible();
-
-    // Scroll down on mobile and assert sticky mobile stopwatch bar stays visible & unobstructed over CalendarCanvas
-    await page.evaluate(() => {
-      window.scrollTo(0, document.documentElement.scrollHeight);
-    });
-    await expect(mobileBar).toBeVisible();
-    const mobileBarCheck = await mobileBar.evaluate((el) => {
-      const rect = el.getBoundingClientRect();
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
-      const hit = document.elementFromPoint(cx, cy);
-      const calendarSection = document.querySelector('section[aria-label="التقويم التفاعلي"]');
-      const calRect = calendarSection ? calendarSection.getBoundingClientRect() : null;
-      const calStyle = calendarSection ? getComputedStyle(calendarSection) : null;
-      return {
-        scrollY: window.scrollY,
-        hitInsideMobileBar: Boolean(hit && (el === hit || el.contains(hit))),
-        rectTop: rect.top,
-        rectBottom: rect.bottom,
-        calendarSectionTop: calRect ? calRect.top : Infinity,
-        calendarIsolation: calStyle?.isolation ?? '',
-        calendarZIndex: calStyle?.zIndex ?? '',
-      };
-    });
-    expect(mobileBarCheck.scrollY).toBeGreaterThan(0);
-    expect(mobileBarCheck.calendarSectionTop).toBeLessThanOrEqual(mobileBarCheck.rectBottom);
-    expect(mobileBarCheck.calendarIsolation).toBe('isolate');
-    expect(mobileBarCheck.calendarZIndex).toBe('0');
-    expect(mobileBarCheck.hitInsideMobileBar).toBe(true);
+    const mobileCard = page.getByTestId('mobile-stopwatch-card');
+    await expect(mobileCard).toBeVisible();
+    await expect(mobileCard.getByTestId('stopwatch-display')).toBeVisible();
 
     const mobileNav = page.getByRole('navigation', { name: 'التنقل السفلي للهاتف' });
     await expect(mobileNav).toContainText('اليوم');
     await expect(mobileNav).toContainText('العادات');
+    await expect(mobileNav).toContainText('المحاسبة');
     await expect(mobileNav).toContainText('التقارير');
     await expect(mobileNav).toContainText('الإنجازات');
 
@@ -1401,6 +1385,7 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
 
     await loginWithPasscode(page, '1234');
     await expect(page).toHaveURL(/\/$/);
+    await page.getByTestId('open-focus-tab-btn').click();
 
     // Archived running subject stays visible in select with (مؤرشفة)
     const subjectSelect = page.locator('#stopwatch-subject-select-sidebar');
@@ -1470,16 +1455,18 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     await installStatefulApiMocks(page);
     await loginWithPasscode(page, '1234');
     await expect(page).toHaveURL(/\/$/);
+    await page.getByTestId('open-focus-tab-btn').click();
 
     // 1. Slim Solve Milestones Strip inside Stopwatch sidebar (الشكل 1)
-    const strip = page.getByTestId('solve-milestones-strip');
+    const sidebarCard = page.getByTestId('stopwatch-card');
+    const strip = sidebarCard.getByTestId('solve-milestones-strip');
     await expect(strip).toBeVisible();
     await expect(strip).toContainText('كيمياء');
 
-    const btn1 = page.getByTestId('milestone-btn-1');
-    const btn2 = page.getByTestId('milestone-btn-2');
-    const btn3 = page.getByTestId('milestone-btn-3');
-    const btn4 = page.getByTestId('milestone-btn-4');
+    const btn1 = sidebarCard.getByTestId('milestone-btn-1');
+    const btn2 = sidebarCard.getByTestId('milestone-btn-2');
+    const btn3 = sidebarCard.getByTestId('milestone-btn-3');
+    const btn4 = sidebarCard.getByTestId('milestone-btn-4');
 
     // Stage 1 enabled, 2/3/Bonus locked initially
     await expect(btn1).toBeEnabled();
@@ -1504,7 +1491,7 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     await expect(strip).toContainText('100%+');
 
     // Open organized Meme Sticker Album Modal
-    await page.getByTestId('open-sticker-album-btn').click();
+    await sidebarCard.getByTestId('open-sticker-album-btn').click();
     const albumModal = page.getByTestId('sticker-album-modal');
     await expect(albumModal).toBeVisible();
     await expect(albumModal).toContainText('كيمياء');
@@ -1515,10 +1502,10 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     await expect(albumModal).toBeHidden();
 
     // Start a fresh round for same subject while preserving all 4 earned stickers
-    await page.getByTestId('milestone-reset-btn').click();
+    await sidebarCard.getByTestId('milestone-reset-btn').click();
     await expect(btn1).toBeEnabled();
     await expect(btn4).toBeDisabled();
-    await expect(page.getByTestId('open-sticker-album-btn')).toContainText('4');
+    await expect(sidebarCard.getByTestId('open-sticker-album-btn')).toContainText('4');
 
     // 2. Pre-Adhan Prayer Lock & Tomorrow Top 3 Planning clarity on Habits view
     await page.getByRole('button', { name: /العادات والمهام/ }).click();
@@ -1527,8 +1514,8 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     );
     await expect(page.getByTestId('prayer-toggle-prayer_fajr')).toBeEnabled();
     const ishaToggle = page.getByTestId('prayer-toggle-prayer_isha');
-    await expect(ishaToggle).toBeDisabled();
-    await expect(ishaToggle).toContainText('23:59');
+    await expect(ishaToggle).toHaveAttribute('aria-disabled', 'true');
+    await expect(ishaToggle).toHaveAttribute('title', /23:59/);
   });
 });
 
@@ -1541,6 +1528,7 @@ test('prayer lock stays until the prayer is confirmed, then the day strip counts
   await expect(gate).toContainText('الفجر');
   await gate.getByRole('button', { name: 'صلّيت الحمد لله' }).click();
   await expect(gate).toBeHidden();
+  await page.getByTestId('open-focus-tab-btn').click();
   await expect(page.getByTestId('day-strip')).toContainText('1/');
   await expect(page.getByTestId('xp-chip')).toContainText('مستوى 4');
 });

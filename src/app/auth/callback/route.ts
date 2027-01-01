@@ -5,7 +5,13 @@ import { isMizanOwnerEmail, isSupabaseAuthEnabled } from '@/lib/supabase/config'
 const EMAIL_OTP_TYPES = new Set(['email', 'magiclink', 'signup', 'invite', 'recovery', 'email_change']);
 
 function resolveSafeNext(rawNext: string | null): string {
-  if (!rawNext || !rawNext.startsWith('/') || rawNext.startsWith('//')) {
+  if (
+    !rawNext ||
+    !rawNext.startsWith('/') ||
+    rawNext.startsWith('//') ||
+    rawNext.includes('\\') ||
+    /[\r\n]/.test(rawNext)
+  ) {
     return '/';
   }
   return rawNext;

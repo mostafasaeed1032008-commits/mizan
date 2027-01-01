@@ -1288,7 +1288,7 @@ export function ReportsAndSettingsView({
         </section>
 
         {/* Immutable Neglect Logs Table */}
-        <section className="rounded-2xl mizan-card p-4 space-y-3">
+        <section className="rounded-2xl mizan-card p-4 space-y-3 self-start">
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-sm font-extrabold flex items-center gap-2">
               <AlertOctagon className="h-4 w-4 text-[var(--tone-red-strong)]" />

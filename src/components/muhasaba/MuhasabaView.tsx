@@ -101,6 +101,17 @@ export function MuhasabaView({
       void loadAll();
     }, 0);
     return () => window.clearTimeout(t);
+  }, [loadAll, todayDateKey]);
+
+  // Keep logical dateKey fresh if Fajr crosses while tab is hidden (F-03).
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void loadAll();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
   }, [loadAll]);
 
   // Local-first update on draft save (zero redundant GET round-trips!)

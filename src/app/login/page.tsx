@@ -8,7 +8,13 @@ import { Lock } from 'lucide-react';
 const SUPABASE_AUTH_ENABLED = process.env.NEXT_PUBLIC_SUPABASE_AUTH_ENABLED === 'true';
 
 function resolveSafeNextPath(rawNext: string | null): string {
-  if (!rawNext || !rawNext.startsWith('/') || rawNext.startsWith('//')) {
+  if (
+    !rawNext ||
+    !rawNext.startsWith('/') ||
+    rawNext.startsWith('//') ||
+    rawNext.includes('\\') ||
+    /[\r\n]/.test(rawNext)
+  ) {
     return '/';
   }
   return rawNext;

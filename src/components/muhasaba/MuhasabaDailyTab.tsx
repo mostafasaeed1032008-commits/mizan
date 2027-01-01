@@ -343,10 +343,10 @@ export function MuhasabaDailyTab({
         </details>
       </article>
 
-      {/* 2. Paste AI JSON Reply */}
-      <article className="mu-card">
-        <div className="mu-card-head">
-          <h2 className="mu-card-title">التقييم (JSON)</h2>
+      {/* 2. Paste AI JSON Reply (collapsible advanced section, T5.3) */}
+      <details className="mu-card mu-collapse-card" open={Boolean(aiReply.trim())}>
+        <summary className="mu-collapse-sum">
+          <h2 className="mu-card-title">لصق رد الـAI (JSON متقدم)</h2>
           <span className="mu-meta">
             {report?.status === 'evaluated'
               ? 'مُقيَّم ✓'
@@ -354,27 +354,29 @@ export function MuhasabaDailyTab({
                 ? 'حد أدنى'
                 : 'بانتظار الرد'}
           </span>
-        </div>
+        </summary>
 
-        <textarea
-          className="mu-textarea"
-          rows={3}
-          value={aiReply}
-          onChange={(e) => setAiReply(e.target.value)}
-          placeholder="الصق رد الـAI كاملًا هنا..."
-        />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 10 }}>
+          <textarea
+            className="mu-textarea"
+            rows={4}
+            value={aiReply}
+            onChange={(e) => setAiReply(e.target.value)}
+            placeholder="الصق رد الـAI كاملًا هنا..."
+          />
 
-        <div className="mu-actions">
-          <button
-            type="button"
-            className="mu-btn mu-btn--primary"
-            onClick={handleEvaluate}
-            disabled={evalBusy || !aiReply.trim()}
-          >
-            {evalBusy ? 'جارٍ الحفظ...' : 'حفظ التقييم'}
-          </button>
+          <div className="mu-actions">
+            <button
+              type="button"
+              className="mu-btn mu-btn--primary"
+              onClick={handleEvaluate}
+              disabled={evalBusy || !aiReply.trim()}
+            >
+              {evalBusy ? 'جارٍ الحفظ...' : 'حفظ التقييم'}
+            </button>
+          </div>
         </div>
-      </article>
+      </details>
 
       {/* 3. Summary Card */}
       {report && (report.status === 'evaluated' || report.aiSummary || report.tomorrowAction) && (
@@ -430,14 +432,16 @@ export function MuhasabaDailyTab({
           )}
 
           {followUpQuestions.length > 0 && (
-            <div className="mu-callout is-miss">
-              <strong>أسئلة الفروع غير المذكورة:</strong>
-              <ul style={{ margin: '6px 0 0', paddingInlineStart: 18 }}>
+            <details className="mu-callout is-miss">
+              <summary style={{ cursor: 'pointer', fontWeight: 700 }}>
+                أسئلة الفروع غير المذكورة ({followUpQuestions.length})
+              </summary>
+              <ul style={{ margin: '8px 0 0', paddingInlineStart: 18 }}>
                 {followUpQuestions.map((q) => (
                   <li key={q}>{q}</li>
                 ))}
               </ul>
-            </div>
+            </details>
           )}
 
           {report.tomorrowAction && (

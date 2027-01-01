@@ -167,11 +167,24 @@ export function TodayAgenda({
   onQuickStartBlock,
   onPauseStopwatch,
 }: TodayAgendaProps) {
-  // Isolated 1-second local clock so live seconds tick smoothly without re-rendering DashboardClient.
+  // Isolated 1-second local clock (paused while tab is hidden) so live seconds tick smoothly.
   const [clockTickMs, setClockTickMs] = useState<number>(nowMs);
   useEffect(() => {
-    const id = window.setInterval(() => setClockTickMs(Date.now()), 1000);
-    return () => window.clearInterval(id);
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        setClockTickMs(Date.now());
+      }
+    }, 1000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        setClockTickMs(Date.now());
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, []);
   const liveClockMs = Math.max(clockTickMs, nowMs);
 
@@ -522,6 +535,8 @@ export function TodayAgenda({
                 <strong dir="ltr">{formatMinutesToHHMM(nextPrayer.min)}</strong> (بعد{' '}
                 {fmtDurationMinutes(nextPrayer.inMin)})
               </span>
+            ) : effectivePrayerDay && rawNowMin < effectivePrayerDay.prayers.fajr ? (
+              <span>وقت قبل الفجر — اليوم الفجري الحالي مستمر حتى أذان الفجر القادم.</span>
             ) : (
               <span>يومك قرب يخلص — وقت مناسب تدوّن يومك أو تجهز لبكرة.</span>
             )}

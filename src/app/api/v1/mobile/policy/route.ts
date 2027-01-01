@@ -1,12 +1,14 @@
 import { eq } from 'drizzle-orm';
 import { NextResponse } from 'next/server';
-import { achievementDaily, getDb, mobileDevices } from '@/db';
+import { achievementDaily, getDb, mobileDevices, studySessions } from '@/db';
 import {
   buildShieldPolicySection,
+  computeAiAccess,
   loadScoreConfig,
   mergeWithDefaultDaiConfig,
   settleDailyDebt,
   signPolicyPayload,
+  sumStudyMinutesForPolicy,
 } from '@/lib/achievement';
 import { authenticateMobileDevice } from '@/lib/mobile-auth';
 import { ensureConsequenceState } from '@/lib/muhasaba/consequences';
@@ -26,13 +28,19 @@ export async function buildMobilePolicyPayload(now: Date = new Date()) {
   let daiToday: number | null = null;
   let tier: 'excellent' | 'good' | 'pass' | 'weak' | 'failing' = 'pass';
   let daiConfig = mergeWithDefaultDaiConfig(null);
+  let studiedMinToday = 0;
   try {
     const db = getDb();
-    const [cfg, achRows] = await Promise.all([
+    const [cfg, achRows, sessionRows] = await Promise.all([
       loadScoreConfig(db).catch(() => mergeWithDefaultDaiConfig(null)),
       db.select().from(achievementDaily).where(eq(achievementDaily.date, dateKey)).limit(1),
+      db
+        .select({ startedAt: studySessions.startedAt, endedAt: studySessions.endedAt })
+        .from(studySessions)
+        .where(eq(studySessions.date, dateKey)),
     ]);
     daiConfig = cfg;
+    studiedMinToday = sumStudyMinutesForPolicy(sessionRows, now);
     if (achRows[0]) {
       daiToday = achRows[0].score;
       tier = achRows[0].tier;
@@ -84,6 +92,11 @@ export async function buildMobilePolicyPayload(now: Date = new Date()) {
     focusBlockDomains: daiConfig.blocklistTierRules.focusBlockDomains,
   });
 
+  // Earn-before-use gate: AI/distraction apps stay locked until the owner
+  // has studied enough today (synced smoothly: version buckets every 15
+  // studied minutes so clients refetch as progress accrues, not per minute).
+  const aiAccess = computeAiAccess({ studiedMinToday });
+
   const policyVersion = [
     strictLockUntil ?? 'none',
     state.leisureBalanceMin,
@@ -91,6 +104,7 @@ export async function buildMobilePolicyPayload(now: Date = new Date()) {
     debtBalanceMin,
     tier,
     shieldPolicy.rulesVersion,
+    `studied15:${Math.floor(studiedMinToday / 15)}`,
     dateKey,
   ].join('|');
 
@@ -103,6 +117,12 @@ export async function buildMobilePolicyPayload(now: Date = new Date()) {
     effectiveDailyCap,
     daiToday,
     tier,
+    studiedMinToday,
+    studyTargetMin: daiConfig.studyTargetMin,
+    studyUnlockMin: aiAccess.studyUnlockMin,
+    aiLockedByStudy: aiAccess.aiLockedByStudy,
+    aiUnlocked: aiAccess.aiUnlocked,
+    minutesToUnlock: aiAccess.minutesToUnlock,
     debtBalanceMin,
     leisureCapMin,
     distractionBudgetMin,

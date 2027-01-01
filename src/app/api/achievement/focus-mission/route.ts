@@ -34,16 +34,9 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const rawTrigger = (url.searchParams.get('trigger') ?? '').trim() as UrgeTriggerKey;
   const triggerTag = ALLOWED_TRIGGERS.has(rawTrigger) ? rawTrigger : null;
-  // `?exclude=id1,id2` lets the simple view rotate to a fresh mission on demand.
-  const excludeIds = (url.searchParams.get('exclude') ?? '')
-    .split(',')
-    .map((value) => value.trim())
-    .filter((value) => /^[A-Za-z0-9_-]{1,48}$/.test(value))
-    .slice(0, 12);
   const mission = pickUrgeMission({
     triggerTag,
     cairoHour: getCairoHour(new Date()),
-    excludeIds,
   });
 
   return NextResponse.json({ mission });

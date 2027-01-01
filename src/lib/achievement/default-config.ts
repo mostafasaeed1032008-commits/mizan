@@ -36,6 +36,20 @@ export const DEFAULT_FOCUS_BLOCK_DOMAINS: readonly string[] = [
   'x.com',
   'twitter.com',
   'reddit.com',
+  // Consumer AI-chat apps count against the same daily distraction budget;
+  // devices block them once the budget is exhausted (shield overLimit).
+  'chatgpt.com',
+  'chat.openai.com',
+  'claude.ai',
+  'gemini.google.com',
+  'aistudio.google.com',
+  'perplexity.ai',
+  'deepseek.com',
+  'copilot.microsoft.com',
+  'character.ai',
+  'poe.com',
+  'grok.com',
+  'x.ai',
 ];
 
 export const DEFAULT_RULES_VERSION = 'rules-2027-01-01-v1';

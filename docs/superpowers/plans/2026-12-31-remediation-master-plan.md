@@ -809,6 +809,16 @@ npx drizzle-kit check        # أو مقارنة schema مع قاعدة فرع �
   - `npx playwright test tests/e2e/smoke.spec.ts`: **7/7 اختبارات ناجحة (28.4s)**
 - **مؤجّل بقرار المالك / نشر:** دفع الفروع لـGitHub ونشر Vercel، ضبط الكرون الخارجي ومراجعة `getWebhookInfo` بعد النشر (`T0.3`/`13.3`)، قرار إكمال أو تجميد مزامنة Supabase (`T14.3`)، قرار تسوية البيانات التاريخية القديمة، وإعادة التقاط لقطات الموبايل/الديسكتوب بعد النشر ومراجعة المالك.
 
+### 2027-01-02 — Post-deploy verification + Wave 9 logged (Wave 7 basics)
+
+- **Deployment:** `main` at `8d38666` (Wave 9 unified: DAI v1 + debt + signed policy + shield telemetry + unified report) pushed to origin; Vercel serves the new routes (live probe: `/api/achievement*` returns 401 without a session instead of 404).
+- **Migrations:** `0006`, `0007`, `0008` applied on Neon (monitoring-reliability, Wave-2 constraints, unified score/shield tables present; `daily_reports` still 31 rows). Fresh backup `.backups/neon-backup-2027-01-01T23-16-25-077Z.json.gz` (42 tables, 967 rows; git-excluded).
+- **Telegram:** `getWebhookInfo` host `mizan-accountability.vercel.app`, pending updates 0, no recorded errors.
+- **Laptop shield (separate folder):** Go tests all green; JS filter tests 0 failures; installed `mizan-shield.exe` matches the current build (sha256) and is running; smart filtering (productive-domain allowlist priority) is implemented in the extension, Go filter, and window classifier.
+- **Android (separate repo):** `testDebugUnitTest` = 95 tests passed, but the bridge/shield changes are **not committed yet** in the Android repo (pending owner review + APK build).
+- **Still pending on owner:** actually pair shield/Android devices (`mobile_devices` is empty), confirm the external 5-minute cron, Supabase sync decision (T14.3), historical day-key normalization. Details: `docs/audit/2026-12-31/post-deploy-check.md`.
+- **Verification:** `tsc` clean; 303 tests passed; `lint` clean; `build` succeeded.
+
 ### الترتيب التالي المقترح للتنفيذ
 1. **Wave 1 (T1.1–T1.5):** خدمة `LogicalDay` موحدة + ترحيل مفاتيح اليوم في العادات/المهام/XP/المراقبة/التقارير + إصلاح عبور منتصف الليل/الفجر والـshift، مع اختبارات الحدود. (الأكبر أثراً ويحتاج تركيزاً؛ البيانات التاريخية تُترك كما هي في المرحلة الأولى ويُطبّق التوحيد على الكتابات الجديدة بلا هجرة مدمرة.)
 2. **Wave 3 الجزئي:** قفل التيك الذري (T3.1/T3.2) ثم outbox/إعادة تسليم التقرير (T3.3).

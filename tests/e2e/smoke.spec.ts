@@ -1020,6 +1020,13 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     await expect(prayerStrip).toContainText('العشاء');
     await expect(page.getByTestId('next-prayer-countdown')).toBeVisible();
 
+    // Simple anti-procrastination view leads the today tab: one next step,
+    // big focus CTA, resist mission, and today's checklist.
+    await expect(page.getByTestId('simple-today-view')).toBeVisible();
+    await expect(page.getByTestId('simple-primary-action-btn')).toBeVisible();
+    await expect(page.getByTestId('simple-resist-btn')).toBeVisible();
+    await expect(page.getByTestId('simple-open-focus-btn')).toBeVisible();
+
     await page.getByTestId('open-focus-tab-btn').click();
     const todayLane = page.getByTestId(`calendar-day-lane-${getCairoDateKey()}`);
     await expect(todayLane.getByTestId('dynamic-block-block_1')).toBeVisible();

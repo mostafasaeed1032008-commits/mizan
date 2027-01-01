@@ -819,6 +819,13 @@ npx drizzle-kit check        # أو مقارنة schema مع قاعدة فرع �
 - **Still pending on owner:** actually pair shield/Android devices (`mobile_devices` is empty), confirm the external 5-minute cron, Supabase sync decision (T14.3), historical day-key normalization. Details: `docs/audit/2026-12-31/post-deploy-check.md`.
 - **Verification:** `tsc` clean; 303 tests passed; `lint` clean; `build` succeeded.
 
+### 2027-01-02 (later) — SimpleTodayView shipped + laptop shield paired
+
+- **Simple anti-procrastination view (U5):** new `src/components/SimpleTodayView.tsx` leads the today tab: one next action (overdue prayer > running timer > top task > evening muhasaba > single study session) with a big focus CTA, resist-urgency mission card (`/api/achievement/focus-mission` with new `exclude` rotation, records `resisted` via `/api/muhasaba/consequences`), today's prayer/top-task/habit checklist with large toggles, and the DAI/shield card embedded as its slot (no duplicate fetch). Unit tests for the pure next-action logic + render (6 tests), E2E assertions added.
+- **blocked.html:** rotating reset missions (4, escalated during focus windows) + resist CTA back to the app; syntax-checked, JS filter test suite still 0 failures.
+- **Shield pairing completed:** one-time code inserted (hash only, 10-min TTL) and redeemed through the agent loopback `/api/pair`; agent now heartbeats (v1.8.0, windows), acks policy, and uploads `shield_daily_telemetry` (hosts active). Edge extension still on old 1.1.0 on disk: signed CRX 1.2.0 rebuilt with the existing key and published to the local file update channel; takes effect on Edge restart/update check. Brave loads the repo extension directly (reload it in `brave://extensions`). Android phone pairing remains an owner action.
+- **Verification:** `tsc` clean; `lint` clean; 309 unit tests passed (51 files); production build OK; Playwright smoke 7/7.
+
 ### الترتيب التالي المقترح للتنفيذ
 1. **Wave 1 (T1.1–T1.5):** خدمة `LogicalDay` موحدة + ترحيل مفاتيح اليوم في العادات/المهام/XP/المراقبة/التقارير + إصلاح عبور منتصف الليل/الفجر والـshift، مع اختبارات الحدود. (الأكبر أثراً ويحتاج تركيزاً؛ البيانات التاريخية تُترك كما هي في المرحلة الأولى ويُطبّق التوحيد على الكتابات الجديدة بلا هجرة مدمرة.)
 2. **Wave 3 الجزئي:** قفل التيك الذري (T3.1/T3.2) ثم outbox/إعادة تسليم التقرير (T3.3).

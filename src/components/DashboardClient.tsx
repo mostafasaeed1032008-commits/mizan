@@ -70,6 +70,7 @@ const StickerAlbumModal = dynamic(
 );
 import { StopwatchSidebar } from './StopwatchSidebar';
 import { DaiShieldCard } from './DaiShieldCard';
+import { SimpleTodayView } from './SimpleTodayView';
 import { TodayAgenda } from './TodayAgenda';
 import { TodayHero } from './TodayHero';
 import { TopStatusBar, type ActiveTab } from './TopStatusBar';
@@ -2087,6 +2088,24 @@ export function DashboardClient() {
       <main className="mz-main flex-1">
         {activeTab === 'calendar' && (
           <div className="mz-today-sheet">
+            <SimpleTodayView
+              dateKey={todayDateKey}
+              prayerDay={todayPrayerDay}
+              habits={todayHabits}
+              topTasks={habitsData?.dateKey === todayDateKey ? habitsData.todayTasks : []}
+              nowMs={effectiveNowMs}
+              isRunning={isStopwatchRunning}
+              isLocked={isLocked}
+              busy={stopwatchBusy}
+              onStart={() => void handleStartStopwatch()}
+              onPause={() => void handlePauseStopwatch()}
+              onOpenFocus={() => handleChangeTab('focus')}
+              onOpenMuhasaba={() => handleChangeTab('journal')}
+              onToggleHabit={(habitId, completed) => toggleTodayHabit(habitId, completed)}
+              onToggleTask={(taskId, completed) => void handleToggleTodayTask(taskId, completed)}
+              daiSlot={<DaiShieldCard dateKey={todayDateKey} />}
+            />
+
             <TodayHero
               dateKey={todayDateKey}
               prayerDay={todayPrayerDay}
@@ -2137,8 +2156,6 @@ export function DashboardClient() {
               nowMs={effectiveNowMs}
               onSaveSettings={handleSaveSettings}
             />
-
-            <DaiShieldCard dateKey={todayDateKey} />
 
             <div className="flex justify-center pt-1 pb-2">
               <button

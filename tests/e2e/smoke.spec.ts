@@ -995,6 +995,22 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     await expect(page.locator('html')).toHaveAttribute('lang', 'ar');
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
 
+    // Desktop floating navigation bar must stay fixed at the bottom center of the viewport.
+    const desktopNav = page.getByRole('navigation', { name: 'التنقل الرئيسي' });
+    await expect(desktopNav).toBeVisible();
+    const navPos = await desktopNav.evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      return {
+        position: getComputedStyle(el).position,
+        top: rect.top,
+        bottom: rect.bottom,
+        viewportHeight: window.innerHeight,
+      };
+    });
+    expect(navPos.position).toBe('fixed');
+    expect(navPos.bottom).toBeLessThanOrEqual(navPos.viewportHeight);
+    expect(navPos.top).toBeGreaterThan(navPos.viewportHeight - 100);
+
     // 3. El Mahmoudia Prayer Strip + 5 Blocks + Day/Week switcher
     const prayerStrip = page.getByTestId('prayer-pills-strip');
     await expect(prayerStrip).toContainText('الفجر');

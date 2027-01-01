@@ -473,7 +473,9 @@ export const TopStatusBar = memo(function TopStatusBar({
             </div>
           )}
         </div>
-      {/* Desktop navigation stays with the header while scrolling. */}
+      </header>
+
+      {/* Desktop floating bottom navigation stays outside the blurred sticky header. */}
       <nav className="mz-desktop-nav" aria-label="التنقل الرئيسي">
         {DESKTOP_TABS.map((item) => (
           <button
@@ -488,7 +490,6 @@ export const TopStatusBar = memo(function TopStatusBar({
           </button>
         ))}
       </nav>
-      </header>
 
       {/* Excuse Day Modal */}
       {excuseModalOpen && (

@@ -1514,7 +1514,7 @@ test.describe('Mizan Layout C E2E Smoke Suite', () => {
     );
     await expect(page.getByTestId('prayer-toggle-prayer_fajr')).toBeEnabled();
     const ishaToggle = page.getByTestId('prayer-toggle-prayer_isha');
-    await expect(ishaToggle).toHaveAttribute('aria-disabled', 'true');
+    await expect(ishaToggle).toBeDisabled();
     await expect(ishaToggle).toHaveAttribute('title', /23:59/);
   });
 });

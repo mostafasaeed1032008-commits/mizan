@@ -407,16 +407,16 @@ export function HabitsView({
                   </div>
 
                   {isLockedRow ? (
-                    <div
-                      className="mz-prayer-lock"
-                      role="status"
-                      aria-disabled="true"
+                    <button
+                      type="button"
+                      disabled
+                      className="mz-prayer-lock cursor-not-allowed"
                       title={prayerLock.reason ?? undefined}
                       data-testid={`prayer-toggle-${prayer.key}`}
                     >
                       <Lock className="h-3 w-3 shrink-0" />
                       <span>{adhanLabel ? 'يفتح مع الأذان' : 'مقفل قبل الأذان'}</span>
-                    </div>
+                    </button>
                   ) : (
                     <div
                       className="mz-prayer-seg"

@@ -320,6 +320,9 @@ export const milestoneRuns = pgTable(
   },
   (table) => [
     index('milestone_runs_active_subject_idx').on(table.isActive, table.subjectId),
+    uniqueIndex('milestone_runs_active_subject_uidx')
+      .on(table.subjectId)
+      .where(sql`${table.isActive} = true AND ${table.subjectId} IS NOT NULL`),
   ],
 );
 
@@ -339,6 +342,9 @@ export const earnedStickers = pgTable(
   (table) => [
     index('earned_stickers_subject_idx').on(table.subjectId),
     index('earned_stickers_unlocked_idx').on(table.unlockedAt),
+    uniqueIndex('earned_stickers_run_stage_uidx')
+      .on(table.runId, table.stage)
+      .where(sql`${table.runId} IS NOT NULL`),
   ],
 );
 
@@ -441,7 +447,10 @@ export const mobileDailyTelemetry = pgTable(
       .default({}),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [primaryKey({ columns: [table.date, table.deviceId] })],
+  (table) => [
+    primaryKey({ columns: [table.date, table.deviceId] }),
+    index('mobile_daily_telemetry_date_idx').on(table.date),
+  ],
 );
 
 /** Deduplication log for offline-first mobile sync operations. */

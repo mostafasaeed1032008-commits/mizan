@@ -177,7 +177,14 @@ function createFakeHealthDb() {
       set: (patch: Record<string, unknown>) => ({
         where: () => {
           if (table === xpState) {
-            stateRow = { ...stateRow, ...patch } as typeof xpState.$inferSelect;
+            const nextPatch = { ...patch };
+            const totalExpr = patch.totalXp as { queryChunks?: unknown[] } | number | undefined;
+            if (totalExpr && typeof totalExpr === 'object' && Array.isArray(totalExpr.queryChunks)) {
+              const numericChunk = totalExpr.queryChunks.find((c) => typeof c === 'number');
+              const delta = typeof numericChunk === 'number' ? numericChunk : 0;
+              nextPatch.totalXp = Math.max(0, stateRow.totalXp + delta);
+            }
+            stateRow = { ...stateRow, ...nextPatch } as typeof xpState.$inferSelect;
           }
           return { returning: async () => [stateRow] };
         },

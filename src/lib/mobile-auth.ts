@@ -145,7 +145,7 @@ export async function pairMobileDevice(
 /** Authenticates an incoming `/api/v1/mobile/*` request using `Authorization: Bearer <token>`. */
 export async function authenticateMobileDevice(
   request: Request,
-  options: MobileAuthOptions = {}
+  options: MobileAuthOptions & { skipTouch?: boolean } = {}
 ): Promise<MobileDeviceAuthResult> {
   const header = request.headers.get('authorization');
   const match = header?.match(/^Bearer\s+([^\s]+)$/i);
@@ -179,11 +179,13 @@ export async function authenticateMobileDevice(
     return { ok: false, status: 403, error: 'Device has been revoked.' };
   }
 
-  const now = options.now ?? new Date();
-  await db
-    .update(mobileDevices)
-    .set({ lastSeenAt: now })
-    .where(eq(mobileDevices.id, device.id));
+  if (!options.skipTouch) {
+    const now = options.now ?? new Date();
+    await db
+      .update(mobileDevices)
+      .set({ lastSeenAt: now })
+      .where(eq(mobileDevices.id, device.id));
+  }
 
   return { ok: true, deviceId: device.id };
 }

@@ -1,4 +1,4 @@
-import { asc, desc, eq, gte, inArray } from 'drizzle-orm';
+import { asc, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import {
   appSettings,
   consequenceState,
@@ -558,10 +558,11 @@ export async function recordUrgeEvent(
       .returning();
     if (next) updatedState = next;
   } else if (rewarded && rewardedMinutes > 0) {
+    // Atomic relative credit avoids lost updates under concurrent resisted urges (T2.6/B-07).
     const [next] = await db
       .update(consequenceState)
       .set({
-        leisureBalanceMin: Math.min(180, state.leisureBalanceMin + rewardedMinutes),
+        leisureBalanceMin: sql`LEAST(180, ${consequenceState.leisureBalanceMin} + ${rewardedMinutes})`,
         updatedAt: now,
       })
       .where(eq(consequenceState.id, 1))

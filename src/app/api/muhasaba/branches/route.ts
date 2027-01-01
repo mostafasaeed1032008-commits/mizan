@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { isAuthenticatedRequest } from '@/lib/auth';
 import {
   createBranch,
+  MuhasabaConflictError,
   MuhasabaNotFoundError,
   MuhasabaValidationError,
   updateBranch,
@@ -13,6 +14,9 @@ function mapError(err: unknown) {
   }
   if (err instanceof MuhasabaNotFoundError) {
     return NextResponse.json({ error: err.message }, { status: 404 });
+  }
+  if (err instanceof MuhasabaConflictError) {
+    return NextResponse.json({ error: err.message }, { status: 409 });
   }
   return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
 }
@@ -40,7 +44,6 @@ export async function POST(request: Request) {
       title: typeof rec.title === 'string' ? rec.title : '',
       description: typeof rec.description === 'string' ? rec.description : undefined,
       sortOrder: typeof rec.sortOrder === 'number' ? rec.sortOrder : undefined,
-      slug: typeof rec.slug === 'string' ? rec.slug : undefined,
     });
     return NextResponse.json({ branch }, { status: 201 });
   } catch (err) {

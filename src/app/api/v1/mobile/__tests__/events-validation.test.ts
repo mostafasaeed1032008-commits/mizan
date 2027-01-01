@@ -35,6 +35,24 @@ const mocks = vi.hoisted(() => {
         };
       },
     }),
+    delete: (table: unknown) => ({
+      where: (cond: unknown) => {
+        if (table === mobileAppliedOps) {
+          const chunks = (cond as { queryChunks?: Array<{ value?: unknown } | unknown> })
+            ?.queryChunks;
+          if (Array.isArray(chunks)) {
+            for (const c of chunks) {
+              if (typeof c === 'string' && state.applied.has(c)) {
+                state.applied.delete(c);
+              } else if (c && typeof c === 'object' && 'value' in c && typeof (c as { value?: unknown }).value === 'string') {
+                state.applied.delete((c as { value: string }).value);
+              }
+            }
+          }
+        }
+        return Promise.resolve([]);
+      },
+    }),
   }));
   const authenticateMobileDevice = vi.fn();
   const touchMobileDevice = vi.fn();
@@ -352,5 +370,50 @@ describe('POST /api/v1/mobile/events pre-validation', () => {
       },
       { db: expect.anything(), now: expect.any(Date) },
     );
+  });
+
+  it('releases mobile_applied_ops claim on recordUrgeEvent failure so retries never drop events (B-01/D2-15)', async () => {
+    mocks.recordUrgeEvent.mockRejectedValueOnce(new Error('transient_db_blip'));
+
+    const partialRes = await POST(
+      postRequest({
+        ops: [
+          { opId: OP1, opType: 'urge_event', payload: { kind: 'rumination', outcome: 'resisted' } },
+          { opId: OP2, opType: 'curfew_ack' },
+        ],
+      }),
+    );
+    expect(partialRes.status).toBe(207);
+    const partialBody = await partialRes.json();
+    expect(partialBody.acceptedOpIds).toEqual([OP2]);
+    expect(partialBody.failedOps).toHaveLength(1);
+    expect(partialBody.failedOps[0].opId).toBe(OP1);
+
+    // Retry succeeds because OP1 claim was released
+    const retryRes = await POST(
+      postRequest({
+        ops: [
+          { opId: OP1, opType: 'urge_event', payload: { kind: 'rumination', outcome: 'resisted' } },
+        ],
+      }),
+    );
+    expect(retryRes.status).toBe(200);
+    const retryBody = await retryRes.json();
+    expect(retryBody.acceptedOpIds).toEqual([OP1]);
+    expect(retryBody.failedOps).toEqual([]);
+  });
+
+  it('rejects oversized op batches (>50) and out-of-window telemetry dates (>7 days)', async () => {
+    const tooManyOps = Array.from({ length: 51 }, (_, i) => ({
+      opId: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+      opType: 'curfew_ack',
+    }));
+    const batchRes = await POST(postRequest({ ops: tooManyOps }));
+    expect(batchRes.status).toBe(400);
+
+    const staleTelRes = await POST(
+      postRequest({ dailyTelemetry: { date: '2025-01-01', totalScreenMin: 10 } }),
+    );
+    expect(staleTelRes.status).toBe(400);
   });
 });

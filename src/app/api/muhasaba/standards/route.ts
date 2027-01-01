@@ -3,6 +3,7 @@ import { isAuthenticatedRequest } from '@/lib/auth';
 import {
   createStandard,
   listStandardsWithBranches,
+  MuhasabaConflictError,
   MuhasabaNotFoundError,
   MuhasabaValidationError,
   updateStandard,
@@ -14,6 +15,9 @@ function mapError(err: unknown) {
   }
   if (err instanceof MuhasabaNotFoundError) {
     return NextResponse.json({ error: err.message }, { status: 404 });
+  }
+  if (err instanceof MuhasabaConflictError) {
+    return NextResponse.json({ error: err.message }, { status: 409 });
   }
   return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
 }
@@ -56,7 +60,6 @@ export async function POST(request: Request) {
       description: typeof rec.description === 'string' ? rec.description : undefined,
       colorToken: typeof rec.colorToken === 'string' ? rec.colorToken : undefined,
       sortOrder: typeof rec.sortOrder === 'number' ? rec.sortOrder : undefined,
-      slug: typeof rec.slug === 'string' ? rec.slug : undefined,
     });
     return NextResponse.json({ standard }, { status: 201 });
   } catch (err) {

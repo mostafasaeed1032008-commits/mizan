@@ -1,4 +1,4 @@
-import { desc, eq } from 'drizzle-orm';
+import { desc, eq, sql } from 'drizzle-orm';
 import { getDb, xpLedger, xpState, type Database, type XpSourceType } from '@/db';
 import { resolveLogicalDayKey } from './logical-day';
 import { addDaysToDateKey } from './time';
@@ -219,8 +219,6 @@ export async function awardXpEvent(
     return { awarded: false, summary: toSummary(stateRow, todayEarnedXp) };
   }
 
-  const nextTotal = Math.max(0, stateRow.totalXp + deltaXp);
-  const levelInfo = computeLevelFromTotalXp(nextTotal);
   const streak =
     deltaXp > 0
       ? computeNextStreak(
@@ -235,13 +233,11 @@ export async function awardXpEvent(
           lastActiveDate: stateRow.lastActiveDate,
         };
 
+  // Atomic relative increment prevents lost XP under concurrent awards (T2.4/E-09).
   const [updated] = await db
     .update(xpState)
     .set({
-      totalXp: nextTotal,
-      level: levelInfo.level,
-      currentLevelXp: levelInfo.currentLevelXp,
-      nextLevelXp: levelInfo.nextLevelXp,
+      totalXp: sql`GREATEST(0, ${xpState.totalXp} + ${deltaXp})`,
       currentStreakDays: streak.currentStreakDays,
       bestStreakDays: streak.bestStreakDays,
       lastActiveDate: streak.lastActiveDate,
@@ -252,6 +248,25 @@ export async function awardXpEvent(
 
   if (updated) {
     stateRow = updated;
+    const levelInfo = computeLevelFromTotalXp(stateRow.totalXp);
+    if (
+      stateRow.level !== levelInfo.level ||
+      stateRow.currentLevelXp !== levelInfo.currentLevelXp ||
+      stateRow.nextLevelXp !== levelInfo.nextLevelXp
+    ) {
+      const [levelUpdated] = await db
+        .update(xpState)
+        .set({
+          level: levelInfo.level,
+          currentLevelXp: levelInfo.currentLevelXp,
+          nextLevelXp: levelInfo.nextLevelXp,
+        })
+        .where(eq(xpState.id, 1))
+        .returning();
+      if (levelUpdated) {
+        stateRow = levelUpdated;
+      }
+    }
   }
 
   const todayEarnedXp = await readTodayEarnedXp(db, input.dateKey);
@@ -321,7 +336,10 @@ export async function syncStudyDayXp(
 export async function runXpHookBestEffort(fn: () => Promise<unknown>): Promise<void> {
   try {
     await fn();
-  } catch {
-    // Non-fatal in minimal test doubles; real Neon paths execute cleanly.
+  } catch (error) {
+    console.warn(
+      '[xp-hook] non-fatal XP sync failure:',
+      error instanceof Error ? error.message : String(error)
+    );
   }
 }

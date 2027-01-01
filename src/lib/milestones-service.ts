@@ -248,10 +248,11 @@ export async function completeSolveMilestone(
       date: todayKey,
       unlockedAt: now,
     })
+    .onConflictDoNothing()
     .returning();
 
   if (!insertedSticker) {
-    throw new Error('Failed to save unlocked meme sticker');
+    throw new MilestonesValidationError('تم منح ملصق هذه المرحلة في هذه الجولة بالفعل');
   }
 
   const [freshRuns, freshStickers] = await Promise.all([
@@ -271,10 +272,12 @@ export async function completeSolveMilestone(
   );
 
   const stageXp = stage === 4 ? 30 : stage === 3 ? 20 : stage === 2 ? 15 : 10;
+  // Tie milestone XP to (logicalDay, subject, stage) so resetting rounds cannot
+  // farm infinite XP for the same subject/stage within the same day (E-10/B-08).
   await runXpHookBestEffort(() =>
     awardXpEvent(
       {
-        idempotencyKey: `milestone:${currentRun.id}:stage${stage}`,
+        idempotencyKey: `milestone:${todayKey}:${subjectId ?? 'general'}:stage${stage}`,
         dateKey: todayKey,
         sourceType: 'milestone',
         sourceId: currentRun.id,

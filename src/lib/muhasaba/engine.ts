@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, notInArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, ne, notInArray } from 'drizzle-orm';
 import {
   dailyMuhasabaReports,
   getDb,
@@ -12,6 +12,7 @@ import {
   type Database,
 } from '@/db';
 import { ensureMuhasabaSeeded } from '@/db/seed-muhasaba';
+import { isUniqueViolation } from '@/db/uow';
 import { parseMuhasabaAiResponse } from './prompt';
 import type {
   DailyMuhasabaReportDTO,
@@ -51,6 +52,16 @@ export class MuhasabaNotFoundError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'MuhasabaNotFoundError';
+  }
+}
+
+/** Error thrown when a unique constraint or state transition conflicts (HTTP 409). */
+export class MuhasabaConflictError extends Error {
+  readonly status = 409;
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'MuhasabaConflictError';
   }
 }
 
@@ -237,19 +248,27 @@ export async function createStandard(
       ? input.slug.trim().toLowerCase().replace(/[^a-z0-9_]+/g, '_')
       : slugifyTitle(title, 'std');
 
-  const [created] = await db
-    .insert(muhasabaStandards)
-    .values({
-      slug: slugCandidate,
-      title,
-      description: typeof input.description === 'string' ? input.description.trim() : '',
-      colorToken:
-        typeof input.colorToken === 'string' && input.colorToken.trim()
-          ? input.colorToken.trim()
-          : 'emerald',
-      sortOrder: Number.isFinite(input.sortOrder) ? Math.trunc(input.sortOrder!) : 50,
-    })
-    .returning();
+  let created: typeof muhasabaStandards.$inferSelect;
+  try {
+    [created] = await db
+      .insert(muhasabaStandards)
+      .values({
+        slug: slugCandidate,
+        title,
+        description: typeof input.description === 'string' ? input.description.trim() : '',
+        colorToken:
+          typeof input.colorToken === 'string' && input.colorToken.trim()
+            ? input.colorToken.trim()
+            : 'emerald',
+        sortOrder: Number.isFinite(input.sortOrder) ? Math.trunc(input.sortOrder!) : 50,
+      })
+      .returning();
+  } catch (error) {
+    if (isUniqueViolation(error)) {
+      throw new MuhasabaConflictError('يوجد معيار بنفس المعرّف (slug) بالفعل.');
+    }
+    throw error;
+  }
 
   return mapStandardRow(created, []);
 }
@@ -344,16 +363,24 @@ export async function createBranch(
       ? input.slug.trim().toLowerCase().replace(/[^a-z0-9_]+/g, '_')
       : slugifyTitle(title, 'br');
 
-  const [created] = await db
-    .insert(muhasabaBranches)
-    .values({
-      standardId: input.standardId,
-      slug: slugCandidate,
-      title,
-      description: typeof input.description === 'string' ? input.description.trim() : '',
-      sortOrder: Number.isFinite(input.sortOrder) ? Math.trunc(input.sortOrder!) : 50,
-    })
-    .returning();
+  let created: typeof muhasabaBranches.$inferSelect;
+  try {
+    [created] = await db
+      .insert(muhasabaBranches)
+      .values({
+        standardId: input.standardId,
+        slug: slugCandidate,
+        title,
+        description: typeof input.description === 'string' ? input.description.trim() : '',
+        sortOrder: Number.isFinite(input.sortOrder) ? Math.trunc(input.sortOrder!) : 50,
+      })
+      .returning();
+  } catch (error) {
+    if (isUniqueViolation(error)) {
+      throw new MuhasabaConflictError('يوجد فرع بنفس المعرّف (slug) بالفعل.');
+    }
+    throw error;
+  }
 
   return mapBranchRow(created);
 }
@@ -567,6 +594,8 @@ export async function applyMuhasabaEvaluation(
       .update(dailyMuhasabaReports)
       .set({
         entryMode: 'full_ai',
+        // Clear any prior minimal check-in payload when upgrading to a full evaluation (E-07).
+        minimalCheckinJson: null,
         aiSummary: ai.summary || null,
         whatWorked: ai.whatWorked || null,
         biggestExcuse: ai.biggestExcuse || null,
@@ -586,6 +615,7 @@ export async function applyMuhasabaEvaluation(
       .values({
         date: dateKey,
         entryMode: 'full_ai',
+        minimalCheckinJson: null,
         journalText: '',
         aiSummary: ai.summary || null,
         whatWorked: ai.whatWorked || null,
@@ -743,8 +773,16 @@ export async function saveMinimalCheckin(
         minimalCheckinJson: normalizedCheckin,
         updatedAt: now,
       })
-      .where(eq(dailyMuhasabaReports.id, existing.id))
+      .where(
+        and(
+          eq(dailyMuhasabaReports.id, existing.id),
+          ne(dailyMuhasabaReports.status, 'evaluated'),
+        ),
+      )
       .returning();
+    if (!updated) {
+      throw new MuhasabaValidationError('لا يمكن استبدال يوم مُقيَّم بالكامل بيوم حد أدنى');
+    }
     reportRow = updated;
   } else {
     const [created] = await db
@@ -1003,6 +1041,9 @@ export async function importLocalMuhasabaData(
   const problemKeys = new Set(
     existingProblems.map((p) => `${p.title.trim().toLowerCase()}::${p.openedDate}`),
   );
+  const problemTitlesLower = new Set(
+    existingProblems.map((p) => p.title.trim().toLowerCase()),
+  );
   const reportByDate = new Map(existingReports.map((r) => [r.date, r]));
   const now = new Date();
 
@@ -1037,12 +1078,14 @@ export async function importLocalMuhasabaData(
         result.skippedProblems += 1;
         continue;
       }
-      const openedDate =
-        typeof rec.createdDateKey === 'string' && DATE_KEY_RE.test(rec.createdDateKey)
-          ? rec.createdDateKey
-          : todayDateKey;
-      const dedupeKey = `${title.toLowerCase()}::${openedDate}`;
-      if (problemKeys.has(dedupeKey)) {
+      const hasExplicitDate =
+        typeof rec.createdDateKey === 'string' && DATE_KEY_RE.test(rec.createdDateKey);
+      const openedDate = hasExplicitDate ? (rec.createdDateKey as string) : todayDateKey;
+      const lowerTitle = title.toLowerCase();
+      const dedupeKey = `${lowerTitle}::${openedDate}`;
+      // When a legacy node lacks createdDateKey, dedupe by title alone so re-importing
+      // on a different Fajr day cannot duplicate it (E-04).
+      if (problemKeys.has(dedupeKey) || (!hasExplicitDate && problemTitlesLower.has(lowerTitle))) {
         result.skippedProblems += 1;
         continue;
       }
@@ -1079,6 +1122,7 @@ export async function importLocalMuhasabaData(
         updatedAt: now,
       });
       problemKeys.add(dedupeKey);
+      problemTitlesLower.add(lowerTitle);
       result.importedProblems += 1;
     }
   }

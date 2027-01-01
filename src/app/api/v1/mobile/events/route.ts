@@ -1,11 +1,15 @@
+import { eq, sql } from 'drizzle-orm';
 import { NextResponse } from 'next/server';
 import { getDb, mobileAppliedOps, mobileDailyTelemetry } from '@/db';
 import { authenticateMobileDevice, touchMobileDevice } from '@/lib/mobile-auth';
 import { resolveMuhasabaDateKey } from '@/lib/muhasaba/day-key';
 import { recordUrgeEvent } from '@/lib/muhasaba/consequences';
+import { addDaysToDateKey } from '@/lib/time';
 import { buildMobilePolicyPayload } from '../policy/route';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const MAX_MOBILE_OPS_BATCH = 50;
+const MAX_TRIGGER_TAG_LENGTH = 64;
 
 export const maxDuration = 60;
 
@@ -63,6 +67,12 @@ export type MobileOpsValidationResult =
  */
 export function validateAndNormalizeMobileOps(rawOps: unknown): MobileOpsValidationResult {
   const ops = Array.isArray(rawOps) ? rawOps : [];
+  if (ops.length > MAX_MOBILE_OPS_BATCH) {
+    return {
+      ok: false,
+      error: `Too many mobile ops in one batch (max ${MAX_MOBILE_OPS_BATCH}).`,
+    };
+  }
   const normalized: NormalizedMobileOp[] = [];
 
   for (const rawOp of ops) {
@@ -93,7 +103,10 @@ export function validateAndNormalizeMobileOps(rawOps: unknown): MobileOpsValidat
         urge: {
           kind,
           outcome,
-          triggerTag: typeof payload.triggerTag === 'string' ? payload.triggerTag : null,
+          triggerTag:
+            typeof payload.triggerTag === 'string'
+              ? payload.triggerTag.trim().slice(0, MAX_TRIGGER_TAG_LENGTH) || null
+              : null,
           minutesToRecover:
             typeof payload.minutesToRecover === 'number' ? payload.minutesToRecover : null,
         },
@@ -127,7 +140,7 @@ export function findForbiddenMobileKey(value: unknown, depth: number = 0): strin
 }
 
 export async function POST(request: Request) {
-  const auth = await authenticateMobileDevice(request);
+  const auth = await authenticateMobileDevice(request, { skipTouch: true });
   if (!auth.ok) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });
   }
@@ -182,8 +195,17 @@ export async function POST(request: Request) {
           safeTotals[k] = Math.max(0, Math.round(v));
         }
       }
-      const telDate =
+      const rawTelDate =
         typeof tel.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(tel.date) ? tel.date : dateKey;
+      const minTelDate = addDaysToDateKey(dateKey, -7);
+      const maxTelDate = addDaysToDateKey(dateKey, 7);
+      if (rawTelDate < minTelDate || rawTelDate > maxTelDate) {
+        return NextResponse.json(
+          { error: 'Telemetry date is outside the allowed ±7 day window.' },
+          { status: 400 },
+        );
+      }
+      const telDate = rawTelDate;
       const toInt = (v: unknown) =>
         typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.round(v)) : 0;
 
@@ -219,11 +241,13 @@ export async function POST(request: Request) {
             categoryTotalsJson: safeTotals,
             updatedAt: now,
           },
+          where: sql`${mobileDailyTelemetry.updatedAt} <= ${now.toISOString()}::timestamptz`,
         });
     }
 
     const acceptedOpIds: string[] = [];
     const duplicateOpIds: string[] = [];
+    const failedOps: Array<{ opId: string; error: string }> = [];
 
     for (const op of validatedOps) {
       const inserted = await db
@@ -238,29 +262,52 @@ export async function POST(request: Request) {
       }
 
       if (op.opType === 'urge_event') {
-        await recordUrgeEvent(
-          {
-            dateKey,
-            kind: op.urge.kind,
-            outcome: op.urge.outcome,
-            triggerTag: op.urge.triggerTag,
-            minutesToRecover: op.urge.minutesToRecover,
-          },
-          { db, now },
-        );
+        try {
+          await recordUrgeEvent(
+            {
+              dateKey,
+              kind: op.urge.kind,
+              outcome: op.urge.outcome,
+              triggerTag: op.urge.triggerTag,
+              minutesToRecover: op.urge.minutesToRecover,
+            },
+            { db, now },
+          );
+        } catch (opError) {
+          // Release claim so device retries never drop the urge event (B-01/D2-15).
+          if (typeof (db as { delete?: unknown }).delete === 'function') {
+            await db
+              .delete(mobileAppliedOps)
+              .where(eq(mobileAppliedOps.opId, op.opId))
+              .catch(() => {});
+          }
+          failedOps.push({
+            opId: op.opId,
+            error: opError instanceof Error ? opError.message : 'urge_event_failed',
+          });
+          continue;
+        }
       }
 
       acceptedOpIds.push(op.opId);
     }
 
     const policy = await buildMobilePolicyPayload(now);
-    return NextResponse.json({
-      ok: true,
-      serverNow: now.toISOString(),
-      acceptedOpIds,
-      duplicateOpIds,
-      policy,
-    });
+    const hasFailures = failedOps.length > 0;
+    const hasSuccess = acceptedOpIds.length > 0 || duplicateOpIds.length > 0;
+    const status = hasFailures ? (hasSuccess ? 207 : 500) : 200;
+
+    return NextResponse.json(
+      {
+        ok: !hasFailures,
+        serverNow: now.toISOString(),
+        acceptedOpIds,
+        duplicateOpIds,
+        failedOps,
+        policy,
+      },
+      { status },
+    );
   } catch {
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }

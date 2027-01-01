@@ -96,7 +96,26 @@ function makeConsequenceFakeDb(initialState: Record<string, unknown> = {}) {
           return {
             returning: async () => {
               if (table === consequenceState) {
-                Object.assign(state, patch);
+                const nextPatch = { ...patch };
+                const balExpr = patch.leisureBalanceMin as
+                  | { queryChunks?: unknown[] }
+                  | number
+                  | undefined;
+                if (
+                  balExpr &&
+                  typeof balExpr === 'object' &&
+                  Array.isArray(balExpr.queryChunks)
+                ) {
+                  const numChunk = balExpr.queryChunks.find(
+                    (c) => typeof c === 'number',
+                  );
+                  const delta = typeof numChunk === 'number' ? numChunk : 0;
+                  nextPatch.leisureBalanceMin = Math.min(
+                    180,
+                    Number(state.leisureBalanceMin) + delta,
+                  );
+                }
+                Object.assign(state, nextPatch);
                 return [{ ...state }];
               }
               return [];

@@ -75,7 +75,9 @@ function createInMemoryMilestonesDb() {
         };
         const created = makeRow();
         return {
-          onConflictDoNothing: () => Promise.resolve([]),
+          onConflictDoNothing: () => ({
+            returning: () => Promise.resolve(created ? [created] : []),
+          }),
           returning: () => Promise.resolve(created ? [created] : []),
         };
       },

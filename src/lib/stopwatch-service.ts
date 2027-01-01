@@ -680,7 +680,7 @@ export async function startStopwatch(
  */
 export async function pauseStopwatch(
   now: Date = new Date(),
-  options: StopwatchServiceOptions = {}
+  options: StopwatchServiceOptions & { expectedSessionId?: string } = {}
 ): Promise<StopwatchSnapshot> {
   const db = options.db ?? getDb();
 
@@ -704,6 +704,11 @@ export async function pauseStopwatch(
     const hasTodayReport = await hasDailyReportForDate(db, todayDateKey);
     assertDayMutable(todayDateKey, todayDateKey, hasTodayReport);
     return getStopwatchSnapshot(todayDateKey, { ...options, db, now });
+  }
+
+  // Prevent a delayed pause request from closing a newer session created by lap (D1-11).
+  if (options.expectedSessionId && openRow.id !== options.expectedSessionId) {
+    throw new ConflictError('Active stopwatch session changed concurrently');
   }
 
   const hasOpenDayReport = await hasDailyReportForDate(db, openRow.date);

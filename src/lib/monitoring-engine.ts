@@ -32,6 +32,7 @@ import {
   getLogicalMinutes,
   parseStoredShiftedDay,
 } from './day-window';
+import { assembleUnifiedReportBundle } from './unified-report-service';
 import { getLogicalDayEnd, resolveLogicalDay } from './logical-day';
 import { ExcuseLockedError, setDayExcuse } from './habits-service';
 import { ensurePrayerDay } from './prayer-day-service';
@@ -2543,6 +2544,43 @@ export async function deliverReportToTelegramTargets(
       ? '📋 نسخة يدوية من التقرير المحفوظ'
       : undefined);
   const fullText = effectivePrefix ? `${effectivePrefix}\n\n${preview.previewText}` : preview.previewText;
+  let ownerFullText = fullText;
+  let friendFullText = fullText;
+  if (target === 'both' || target === 'user' || target === 'friend') {
+    try {
+      const unified = await assembleUnifiedReportBundle(options.dateKey, {
+        db,
+        now,
+        lockDay: !alreadyDelivered && target === 'user',
+      });
+      const ownerExtra = [
+        `🎯 مؤشر الإنجاز (DAI): ${unified.daiScore}/100${unified.debtBalanceAfter > 0 ? ` • دين: ${unified.debtBalanceAfter} د` : ''}`,
+      ];
+      if (unified.input.laptop) {
+        ownerExtra.push(
+          `💻 اللابتوب: تركيز ${unified.input.laptop.focusMinutes} د • مشتتات ${unified.input.laptop.distractionMinutes} د • صدّ ${unified.input.laptop.shieldBlocks ?? 0}`,
+        );
+      }
+      if (unified.input.android) {
+        ownerExtra.push(
+          `📱 الموبايل: تركيز ${unified.input.android.focusMinutes} د • مشتتات ${unified.input.android.distractionMinutes} د • صدّ ${unified.input.android.shieldBlocks ?? 0}`,
+        );
+      }
+      ownerFullText = `${fullText}\n\n${ownerExtra.join('\n')}`.slice(0, 4000);
+
+      const blocksTotal =
+        (unified.input.laptop?.shieldBlocks ?? 0) + (unified.input.android?.shieldBlocks ?? 0);
+      const tamperTotal =
+        (unified.input.laptop?.tamperAttempts ?? 0) + (unified.input.android?.tamperAttempts ?? 0);
+      const friendExtra = [`🎯 الإنجاز اليومي: ${unified.daiScore}/100`];
+      if (unified.input.laptop || unified.input.android) {
+        friendExtra.push(`🛡️ الدرع (لابتوب + موبايل): صدّ ${blocksTotal} • تعطيل ${tamperTotal}`);
+      }
+      friendFullText = `${fullText}\n\n${friendExtra.join('\n')}`.slice(0, 4000);
+    } catch {
+      // Keep base report text when unified tables are unavailable in isolated tests.
+    }
+  }
 
   let userMessageId: number | null = null;
   let friendMessageId: number | null = null;
@@ -2556,7 +2594,7 @@ export async function deliverReportToTelegramTargets(
     const res = await sendReportPhotoOrTextToChat({
       chatId: friendChatId,
       preview,
-      text: fullText,
+      text: friendFullText,
       pngBuffer,
       botToken: options.botToken,
       fetchImpl: options.fetchImpl,
@@ -2573,7 +2611,7 @@ export async function deliverReportToTelegramTargets(
     const res = await sendReportPhotoOrTextToChat({
       chatId: userChatId,
       preview,
-      text: fullText,
+      text: ownerFullText,
       pngBuffer,
       botToken: options.botToken,
       fetchImpl: options.fetchImpl,

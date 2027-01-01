@@ -69,6 +69,7 @@ const StickerAlbumModal = dynamic(
   { ssr: false }
 );
 import { StopwatchSidebar } from './StopwatchSidebar';
+import { DaiShieldCard } from './DaiShieldCard';
 import { TodayAgenda } from './TodayAgenda';
 import { TodayHero } from './TodayHero';
 import { TopStatusBar, type ActiveTab } from './TopStatusBar';
@@ -2136,6 +2137,8 @@ export function DashboardClient() {
               nowMs={effectiveNowMs}
               onSaveSettings={handleSaveSettings}
             />
+
+            <DaiShieldCard dateKey={todayDateKey} />
 
             <div className="flex justify-center pt-1 pb-2">
               <button

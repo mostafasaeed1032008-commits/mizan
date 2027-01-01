@@ -58,6 +58,8 @@ interface MizanAndroid {
   getState(): string;
   getPrayerTimes?(): string;
   refreshPrayers?(): void;
+  provisionPairing?(pairingCode: string, label?: string): boolean;
+  getMobileSyncStatus?(): string;
   openSettings(): void;
 }
 

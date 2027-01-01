@@ -16,7 +16,12 @@ export async function GET() {
         label: mobileDevices.label,
         platform: mobileDevices.platform,
         appVersion: mobileDevices.appVersion,
+        policyVersion: mobileDevices.policyVersion,
+        shieldVersion: mobileDevices.shieldVersion,
         lastSeenAt: mobileDevices.lastSeenAt,
+        lastHeartbeatAt: mobileDevices.lastHeartbeatAt,
+        protectionStatus: mobileDevices.protectionStatus,
+        metadataJson: mobileDevices.metadataJson,
         revokedAt: mobileDevices.revokedAt,
         createdAt: mobileDevices.createdAt,
       })

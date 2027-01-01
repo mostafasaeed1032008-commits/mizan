@@ -14,6 +14,9 @@ export interface UnifiedReportInput {
   webTargetMinutes: number;
   prayersDone?: number;
   prayersTotal?: number;
+  daiScore?: number | null;
+  daiTierLabel?: string | null;
+  debtBalanceMin?: number | null;
   laptop?: PlatformUsageSummary | null;
   android?: PlatformUsageSummary | null;
   /** Private owner journal entries. STRICTLY omitted from friend reports. */
@@ -71,6 +74,15 @@ export function buildOwnerUnifiedTelegramCaption(input: UnifiedReportInput): str
     lines.push(`🕌 الصلوات: ${input.prayersDone} / ${input.prayersTotal}`);
   }
 
+  if (typeof input.daiScore === 'number') {
+    const label = input.daiTierLabel ? ` (${input.daiTierLabel})` : '';
+    const debt =
+      typeof input.debtBalanceMin === 'number' && input.debtBalanceMin > 0
+        ? ` • دين: ${input.debtBalanceMin} د`
+        : '';
+    lines.push(`🎯 مؤشر الإنجاز: ${input.daiScore}/100${label}${debt}`);
+  }
+
   if (input.laptop) {
     const blocks = input.laptop.shieldBlocks ?? 0;
     const tamper = input.laptop.tamperAttempts ?? 0;
@@ -112,6 +124,11 @@ export function buildFriendUnifiedTelegramCaption(input: UnifiedReportInput): st
 
   if (typeof input.prayersDone === 'number' && typeof input.prayersTotal === 'number') {
     lines.push(`🕌 الصلوات: ${input.prayersDone} / ${input.prayersTotal}`);
+  }
+
+  if (typeof input.daiScore === 'number') {
+    const label = input.daiTierLabel ? ` (${input.daiTierLabel})` : '';
+    lines.push(`🎯 الإنجاز اليومي: ${input.daiScore}/100${label}`);
   }
 
   const totalShieldBlocks =

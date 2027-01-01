@@ -1,4 +1,13 @@
+import { eq } from 'drizzle-orm';
 import { NextResponse } from 'next/server';
+import { achievementDaily, getDb, mobileDevices } from '@/db';
+import {
+  buildShieldPolicySection,
+  loadScoreConfig,
+  mergeWithDefaultDaiConfig,
+  settleDailyDebt,
+  signPolicyPayload,
+} from '@/lib/achievement';
 import { authenticateMobileDevice } from '@/lib/mobile-auth';
 import { ensureConsequenceState } from '@/lib/muhasaba/consequences';
 import { resolveLogicalDay } from '@/lib/logical-day';
@@ -14,6 +23,32 @@ export async function buildMobilePolicyPayload(now: Date = new Date()) {
   ]);
   const dateKey = logicalDay.key;
 
+  let daiToday: number | null = null;
+  let tier: 'excellent' | 'good' | 'pass' | 'weak' | 'failing' = 'pass';
+  let daiConfig = mergeWithDefaultDaiConfig(null);
+  try {
+    const db = getDb();
+    const [cfg, achRows] = await Promise.all([
+      loadScoreConfig(db).catch(() => mergeWithDefaultDaiConfig(null)),
+      db.select().from(achievementDaily).where(eq(achievementDaily.date, dateKey)).limit(1),
+    ]);
+    daiConfig = cfg;
+    if (achRows[0]) {
+      daiToday = achRows[0].score;
+      tier = achRows[0].tier;
+    }
+  } catch {
+    // Gracefully fall back when DB tables are absent in isolated unit tests.
+  }
+
+  const debtBalanceMin = Math.max(0, state.debtBalanceMin ?? 0);
+  const settled = settleDailyDebt({
+    score: daiToday ?? daiConfig.passThreshold,
+    previousDebtMin: debtBalanceMin,
+    config: daiConfig,
+  });
+
+  const effectiveCurfewOffsetMin = state.nightCurfewOffsetMin + settled.curfewExtraOffsetMin;
   let nightCurfewAt: string | null = null;
   let curfewActive = false;
   try {
@@ -21,7 +56,7 @@ export async function buildMobilePolicyPayload(now: Date = new Date()) {
       logicalDay.todayPrayerDay && logicalDay.todayPrayerDay.date === dateKey
         ? logicalDay.todayPrayerDay
         : await ensurePrayerDay(dateKey);
-    const rawCurfewMin = day.sleepMin - state.nightCurfewOffsetMin;
+    const rawCurfewMin = day.sleepMin - effectiveCurfewOffsetMin;
     const dayShift = Math.floor(rawCurfewMin / 1440);
     const normalizedMin = ((rawCurfewMin % 1440) + 1440) % 1440;
     const curfewDateKey = dayShift !== 0 ? addDaysToDateKey(day.date, dayShift) : day.date;
@@ -40,24 +75,50 @@ export async function buildMobilePolicyPayload(now: Date = new Date()) {
     ? new Date(state.strictLockUntil).toISOString()
     : null;
   const effectiveDailyCap = Math.min(60, Math.max(0, state.leisureBalanceMin));
+  const leisureCapMin = settled.nextLeisureCapMin;
+  const distractionBudgetMin = settled.nextDistractionBudgetMin;
+  const shieldPolicy = buildShieldPolicySection({
+    tier,
+    distractionBudgetMin,
+    allowDomains: daiConfig.blocklistTierRules.allowDomains,
+    focusBlockDomains: daiConfig.blocklistTierRules.focusBlockDomains,
+  });
+
   const policyVersion = [
     strictLockUntil ?? 'none',
     state.leisureBalanceMin,
     state.nightCurfewOffsetMin,
+    debtBalanceMin,
+    tier,
+    shieldPolicy.rulesVersion,
     dateKey,
   ].join('|');
 
-  return {
+  const unsignedPayload: Record<string, unknown> = {
     serverNow: now.toISOString(),
     dateKey,
     policyVersion,
     strictLockUntil,
     leisureBalanceMin: state.leisureBalanceMin,
     effectiveDailyCap,
+    daiToday,
+    tier,
+    debtBalanceMin,
+    leisureCapMin,
+    distractionBudgetMin,
+    blocklistTier: shieldPolicy.blocklistTier,
+    shieldPolicy,
     nightCurfewAt,
     curfewActive,
     maxOfflineGraceHours: OFFLINE_DOZE_GRACE_HOURS,
     syncIntervalMin: 60,
+  };
+
+  const signature = signPolicyPayload(unsignedPayload);
+  return {
+    ...unsignedPayload,
+    policyVersion,
+    signature,
   };
 }
 
@@ -65,6 +126,22 @@ export async function GET(request: Request) {
   const auth = await authenticateMobileDevice(request);
   if (!auth.ok) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });
+  }
+
+  const agentVersion = request.headers.get('x-agent-version')?.trim().slice(0, 32) || null;
+  const shieldVersion = request.headers.get('x-shield-version')?.trim().slice(0, 32) || null;
+  if (agentVersion || shieldVersion) {
+    try {
+      const db = getDb();
+      const patch: Partial<typeof mobileDevices.$inferInsert> = {
+        lastHeartbeatAt: new Date(),
+      };
+      if (agentVersion) patch.appVersion = agentVersion;
+      if (shieldVersion) patch.shieldVersion = shieldVersion;
+      await db.update(mobileDevices).set(patch).where(eq(mobileDevices.id, auth.deviceId));
+    } catch {
+      // Metadata update is best-effort and must not fail policy delivery.
+    }
   }
 
   try {

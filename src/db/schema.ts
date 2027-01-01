@@ -404,14 +404,19 @@ export const habitLogsRelations = relations(habitLogs, ({ one }) => ({
   }),
 }));
 
-/** Paired Android / companion devices authenticated via hashed Bearer tokens. */
+/** Paired Android / companion (Windows shield) devices authenticated via hashed Bearer tokens. */
 export const mobileDevices = pgTable('mobile_devices', {
   id: uuid('id').defaultRandom().primaryKey(),
   label: text('label').notNull(),
   platform: text('platform').notNull().default('android'),
   tokenHash: text('token_hash').notNull().unique(),
   appVersion: text('app_version'),
+  policyVersion: text('policy_version'),
+  shieldVersion: text('shield_version'),
   lastSeenAt: timestamp('last_seen_at', { withTimezone: true }),
+  lastHeartbeatAt: timestamp('last_heartbeat_at', { withTimezone: true }),
+  protectionStatus: text('protection_status').notNull().default('unknown'),
+  metadataJson: jsonb('metadata_json').$type<Record<string, unknown>>().notNull().default({}),
   revokedAt: timestamp('revoked_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 });
@@ -738,6 +743,7 @@ export const urgeEvents = pgTable(
 export const consequenceState = pgTable('consequence_state', {
   id: integer('id').primaryKey().default(1),
   leisureBalanceMin: integer('leisure_balance_min').notNull().default(0),
+  debtBalanceMin: integer('debt_balance_min').notNull().default(0),
   strictLockUntil: timestamp('strict_lock_until', { withTimezone: true }),
   pendingKaffaraJson: jsonb('pending_kaffara_json').$type<PendingKaffara | null>(),
   futureSelfPledge: text('future_self_pledge')
@@ -837,5 +843,173 @@ export const muhasabaStrategyNotes = pgTable(
   (table) => [
     index('muhasaba_strategy_notes_strategy_idx').on(table.strategyId),
     index('muhasaba_strategy_notes_standard_idx').on(table.standardId),
+  ],
+);
+
+export type AchievementTier = 'excellent' | 'good' | 'pass' | 'weak' | 'failing';
+export type AchievementStatus = 'provisional' | 'locked';
+export type ShieldEventType =
+  | 'block'
+  | 'tamper'
+  | 'heartbeat'
+  | 'policy_ack'
+  | 'focus'
+  | 'false_positive';
+
+export interface ScoreWeights {
+  prayers: number;
+  study: number;
+  habits: number;
+  topTasks: number;
+  muhasaba: number;
+  discipline: number;
+}
+
+export interface CurfewTierOffsets {
+  standard: number;
+  weak: number;
+  failing: number;
+}
+
+export interface BlocklistTierRules {
+  allowDomains: string[];
+  focusBlockDomains: string[];
+}
+
+/** Singleton DAI v1 scoring & adaptive shield policy configuration (`id = 1`). */
+export const scoreConfig = pgTable('score_config', {
+  id: integer('id').primaryKey().default(1),
+  weightsJson: jsonb('weights_json')
+    .$type<ScoreWeights>()
+    .notNull()
+    .default({
+      prayers: 25,
+      study: 30,
+      habits: 15,
+      topTasks: 10,
+      muhasaba: 10,
+      discipline: 10,
+    }),
+  studyTargetMin: integer('study_target_min').notNull().default(360),
+  passThreshold: integer('pass_threshold').notNull().default(60),
+  debtPerPoint: doublePrecision('debt_per_point').notNull().default(1),
+  maxDailyRepay: integer('max_daily_repay').notNull().default(30),
+  baseLeisureCapMin: integer('base_leisure_cap_min').notNull().default(60),
+  floorLeisureCapMin: integer('floor_leisure_cap_min').notNull().default(10),
+  bonusCapMin: integer('bonus_cap_min').notNull().default(15),
+  curfewOffsetsJson: jsonb('curfew_offsets_json')
+    .$type<CurfewTierOffsets>()
+    .notNull()
+    .default({ standard: 0, weak: 30, failing: 60 }),
+  blocklistTierRulesJson: jsonb('blocklist_tier_rules_json')
+    .$type<BlocklistTierRules>()
+    .notNull()
+    .default({
+      allowDomains: [],
+      focusBlockDomains: [
+        'youtube.com/shorts',
+        'instagram.com',
+        'tiktok.com',
+        'facebook.com',
+        'x.com',
+        'twitter.com',
+        'reddit.com',
+      ],
+    }),
+  version: integer('version').notNull().default(1),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Daily Achievement Index (DAI v1) snapshots and debt settlement per logical Fajr day. */
+export const achievementDaily = pgTable('achievement_daily', {
+  date: text('date').primaryKey(),
+  score: integer('score').notNull().default(0),
+  tier: text('tier').$type<AchievementTier>().notNull().default('weak'),
+  breakdownJson: jsonb('breakdown_json').$type<Record<string, unknown>>().notNull().default({}),
+  shortfallPts: integer('shortfall_pts').notNull().default(0),
+  debtAddedMin: integer('debt_added_min').notNull().default(0),
+  debtRepaidMin: integer('debt_repaid_min').notNull().default(0),
+  debtForgivenMin: integer('debt_forgiven_min').notNull().default(0),
+  debtBalanceAfter: integer('debt_balance_after').notNull().default(0),
+  policyVersion: text('policy_version'),
+  status: text('status').$type<AchievementStatus>().notNull().default('provisional'),
+  version: integer('version').notNull().default(1),
+  computedAt: timestamp('computed_at', { withTimezone: true }).notNull().defaultNow(),
+  lockedAt: timestamp('locked_at', { withTimezone: true }),
+});
+
+/** Append-only audit log for DAI computations, corrections, locks, and rule changes. */
+export const achievementAudit = pgTable(
+  'achievement_audit',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    date: text('date').notNull(),
+    kind: text('kind').notNull(),
+    reason: text('reason').notNull().default(''),
+    payloadJson: jsonb('payload_json').$type<Record<string, unknown>>().notNull().default({}),
+    actor: text('actor').notNull().default('system'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('achievement_audit_date_idx').on(table.date)],
+);
+
+/** Append-only discipline debt ledger. */
+export const disciplineDebtLedger = pgTable(
+  'discipline_debt_ledger',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    date: text('date').notNull(),
+    deltaMin: integer('delta_min').notNull(),
+    reason: text('reason').notNull(),
+    balanceAfter: integer('balance_after').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('discipline_debt_ledger_date_idx').on(table.date)],
+);
+
+/** Idempotent shield events (tamper, heartbeat, policy_ack, false_positive). */
+export const shieldEvents = pgTable(
+  'shield_events',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    deviceId: uuid('device_id')
+      .notNull()
+      .references(() => mobileDevices.id, { onDelete: 'cascade' }),
+    opId: uuid('op_id').notNull().unique(),
+    eventType: text('event_type').$type<ShieldEventType>().notNull(),
+    occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull().defaultNow(),
+    payloadJson: jsonb('payload_json').$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('shield_events_device_occurred_idx').on(table.deviceId, table.occurredAt)],
+);
+
+/** Aggregate-only daily shield telemetry for Windows/companion agents; composite PK `(date, device_id)`. */
+export const shieldDailyTelemetry = pgTable(
+  'shield_daily_telemetry',
+  {
+    date: text('date').notNull(),
+    deviceId: uuid('device_id')
+      .notNull()
+      .references(() => mobileDevices.id, { onDelete: 'cascade' }),
+    focusMin: integer('focus_min').notNull().default(0),
+    distractionMin: integer('distraction_min').notNull().default(0),
+    communicationMin: integer('communication_min').notNull().default(0),
+    gamesMin: integer('games_min').notNull().default(0),
+    otherMin: integer('other_min').notNull().default(0),
+    keywordBlocks: integer('keyword_blocks').notNull().default(0),
+    mediaBlocks: integer('media_blocks').notNull().default(0),
+    tabCloses: integer('tab_closes').notNull().default(0),
+    tamperAttempts: integer('tamper_attempts').notNull().default(0),
+    hostsActive: boolean('hosts_active'),
+    extensionActive: boolean('extension_active'),
+    agentVersion: text('agent_version'),
+    rulesVersion: text('rules_version'),
+    policyVersionAcked: text('policy_version_acked'),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.date, table.deviceId] }),
+    index('shield_daily_telemetry_date_idx').on(table.date),
   ],
 );
